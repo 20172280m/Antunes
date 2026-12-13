@@ -30,7 +30,7 @@ final class StorageSpaceModel: ObservableObject {
         #if os(macOS)
         [KumoneDirectories.caches("Audio")]
         #else
-        [AudioCache.shared.directory, FLACFileStore.directory]
+        [AudioCache.shared.directory, FLACFileStore.directory, CustomSourceAudioFiles.cacheDirectory]
         #endif
     }
 
@@ -67,11 +67,24 @@ final class StorageSpaceModel: ObservableObject {
                 #if os(macOS)
                 await EngineAudioCache.shared.removeAll()
                 #else
+                let custom = try await CustomSourceAudioFiles.shared.clearUnused()
+                guard custom != .busy else {
+                    message = String(localized: "正在获取歌曲，请稍后再清理")
+                    return
+                }
                 try await AudioCache.shared.clear()
                 FLACFileStore.clearAll()
                 #endif
                 await DownloadManager.shared.refreshCachedTracks()
+                #if os(iOS)
+                if custom == .inUse {
+                    message = String(localized: "已清理可释放的缓存，正在使用的音频已保留")
+                } else {
+                    message = String(localized: "歌曲缓存已清除")
+                }
+                #else
                 message = String(localized: "歌曲缓存已清除")
+                #endif
             default: return
             }
         } catch { message = String(localized: "缓存清除失败") }

@@ -25,6 +25,8 @@ struct DeviceStorageCapacity: Equatable {
 
 struct StorageUsageSnapshot {
     var bytes: [StorageCategory: Int64] = [:]
+    var customAudioBytes: Int64 = 0
+    var appDataDetails: [String: Int64] = [:]
     var otherAccountDownloads: Int64 = 0
     var device: DeviceStorageCapacity?
     var partial = false
@@ -70,6 +72,17 @@ actor StorageUsageReader {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey,
                                         .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
 
+        let fm = FileManager.default
+        var roots: [(String, URL)] = [("应用本体", Bundle.main.bundleURL), ("临时文件", fm.temporaryDirectory)]
+        if let cache = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            roots.append(("其他缓存", cache))
+        }
+        if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            roots.append(("应用支持文件", support))
+        }
+        if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            roots.append(("文稿", docs))
+        }
         func count(_ url: URL) {
             let path = url.standardizedFileURL.path
             guard visited.insert(path).inserted else { return }
@@ -82,12 +95,21 @@ actor StorageUsageReader {
                     category = .imageCache
                 } else if musicCacheDirectories.contains(where: { Self.contains(url, in: $0) }) {
                     category = .musicCache
+                    #if os(iOS)
+                    if Self.contains(url, in: CustomSourceAudioFiles.cacheDirectory) {
+                        snapshot.customAudioBytes += size
+                    }
+                    #endif
                 } else if let asset = assets[path] {
                     category = .downloads
                     if asset.accountScope != accountScope { snapshot.otherAccountDownloads += size }
                 } else if Self.contains(url, in: downloadDirectory), ["audio", "resume"].contains(url.pathExtension) {
                     category = .downloads
-                } else { category = .appData }
+                } else {
+                    category = .appData
+                    let label = roots.first { Self.contains(url, in: $0.1) }?.0 ?? "偏好设置与其他资料"
+                    snapshot.appDataDetails[label, default: 0] += size
+                }
                 snapshot.bytes[category, default: 0] += size
             } catch {
                 let error = error as NSError
@@ -95,7 +117,7 @@ actor StorageUsageReader {
             }
         }
 
-        for root in roots {
+        for (_, root) in roots {
             guard FileManager.default.fileExists(atPath: root.path) else { continue }
             if (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { continue }
             count(root)

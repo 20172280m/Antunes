@@ -204,7 +204,11 @@ final class NowPlayingManager {
                 case .all:  .all
                 default:    nil
             }
+            #if os(iOS)
+            if let target { player.applyPlaybackMode(target == .one ? .loopOne : .loopAll) }
+            #else
             if let target, player.repeatMode != target { player.repeatMode = target }
+            #endif
             return .success
         }
 
@@ -301,6 +305,19 @@ final class NowPlayingManager {
                 apply(image)
             }
         }
+    }
+
+    /// iOS extrapolates elapsed time from the rate. Keep lyric/artwork updates current
+    /// without resending the entire lock-screen card on every progress sample.
+    func sampleElapsed(_ elapsed: TimeInterval, rate: Double) {
+        #if os(iOS)
+        guard !info.isEmpty else { return }
+        if info[MPNowPlayingInfoPropertyPlaybackRate] as? Double == rate {
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, elapsed)
+            return
+        }
+        #endif
+        updateElapsed(elapsed, rate: rate)
     }
 
     func updateElapsed(_ elapsed: TimeInterval, rate: Double) {

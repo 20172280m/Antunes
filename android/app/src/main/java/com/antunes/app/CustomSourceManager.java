@@ -611,6 +611,8 @@ final class CustomSourceManager {
     }
 
     /** 同曲同档位已经整首落在本地缓存里的文件（跨进程重启需索引配合），没有就返回 null。 */
+    void clearCachedAudio(String activePath) { audioFiles.clearCachedAudio(activePath); }
+
     CustomAudioFiles.Lease cachedAudio(JSONObject track, String requested, String owner) {
         try {
             if (track.has("pc") || !track.optString("kugouCloudAudioId").isEmpty()) return null;

@@ -646,7 +646,13 @@ final class MusicApi {
     }
 
     private JSONObject transport(String path, JSONObject payload, JSONObject jar, long generation, boolean forceEapi, boolean captureLogin) throws Exception {
-        boolean plain = Set.of("/sms/captcha/sent", "/w/login/cellphone", "/artist/sub", "/artist/unsub").contains(path);
+        return transport(path, payload, jar, generation, forceEapi, captureLogin, false);
+    }
+
+    private JSONObject transport(String path, JSONObject payload, JSONObject jar, long generation,
+                                 boolean forceEapi, boolean captureLogin, boolean webDetail) throws Exception {
+        boolean retryDetail = !webDetail && !captureLogin && path.matches("/v1/(album|artist)/[0-9]+");
+        boolean plain = webDetail || Set.of("/sms/captcha/sent", "/w/login/cellphone", "/artist/sub", "/artist/unsub").contains(path);
         boolean webEncrypted = !forceEapi && (path.equals("/nos/token/alloc") || path.equals("/playlist/cover/update"));
         boolean web = plain || webEncrypted;
         String host = web ? "music.163.com" : "interface.music.163.com";
@@ -676,6 +682,8 @@ final class MusicApi {
         con.setRequestProperty("Cookie", cookieHeader.toString());
         try {
             try (OutputStream out = con.getOutputStream()) { out.write(body.getBytes(StandardCharsets.UTF_8)); }
+            if (retryDetail && con.getResponseCode() == 404)
+                return transport(path, new JSONObject(), jar, generation, false, false, true);
             if (con.getResponseCode() != 200) throw new IOException("网络错误 ("+con.getResponseCode()+")");
             byte[] data;
             try (InputStream in = con.getInputStream()) { data = in.readNBytes(12 * 1024 * 1024 + 1); }
@@ -712,6 +720,8 @@ final class MusicApi {
                     }
                 }
             }
+            if (retryDetail && code == 404)
+                return transport(path, new JSONObject(), jar, generation, false, false, true);
             if (code != 200 && !(path.startsWith("/login/qrcode/") && code >= 800 && code <= 803)) throw new IOException(code == 301 ? "需要登录" : result.optString("message", result.optString("msg", "接口错误 ("+code+")")));
             return result;
         } finally { con.disconnect(); }

@@ -1215,7 +1215,12 @@ enum MusicAPI {
         if await ExtraPlatformRouter.shared.hasAlbum(id) {
             return try await ExtraPlatformRouter.shared.album(id: id)
         }
-        return try await eapi(AlbumDetailResponse.self, "/v1/album/\(id)")
+        do {
+            return try await eapi(AlbumDetailResponse.self, "/v1/album/\(id)")
+        } catch MusicAPIError.business(404, _), MusicAPIError.http(404) {
+            let data = try await client.api("/v1/album/\(id)")
+            return try client.decoded(AlbumDetailResponse.self, from: data)
+        }
     }
 
     struct NewAlbumsResponse: Decodable {
@@ -1262,7 +1267,12 @@ enum MusicAPI {
         if await ExtraPlatformRouter.shared.hasArtist(id) {
             return try await ExtraPlatformRouter.shared.artist(id: id)
         }
-        return try await eapi(ArtistResponse.self, "/v1/artist/\(id)")
+        do {
+            return try await eapi(ArtistResponse.self, "/v1/artist/\(id)")
+        } catch MusicAPIError.business(404, _), MusicAPIError.http(404) {
+            let data = try await client.api("/v1/artist/\(id)")
+            return try client.decoded(ArtistResponse.self, from: data)
+        }
     }
 
     struct ArtistAlbumsResponse: Decodable {

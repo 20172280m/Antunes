@@ -162,19 +162,18 @@ struct QQHomeView: View {
                 if columns != .right, showsHomeSection(HomeFeedSlot.regionalHits.rawValue), !newSongs.isEmpty {
                     Shelf(title: "新歌首发", rowHeight: Theme.Layout.coverShelfHeight) {
                         ForEach(newSongs.prefix(16)) { track in
-                            Button {
-                                player.play(tracks: newSongs, source: .none, startAt: track)
-                            } label: {
+                            let play = { player.play(tracks: newSongs, source: .none, startAt: track) }
+                            Button(action: play) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     CachedAsyncImage(url: URL(string: track.album.picUrl ?? ""), animated: false)
                                         .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
                                         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
                                     Text(track.name)
-                                        .font(.system(size: 13, weight: .medium))
+                                        .font(.system(size: 14, weight: .medium))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                     Text(track.artistNames)
-                                        .font(.system(size: 11))
+                                        .font(.system(size: 12))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
@@ -182,6 +181,7 @@ struct QQHomeView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .modifier(TrackContextMenu(track: track, onPlay: play))
                         }
                     }
                 }
@@ -232,7 +232,7 @@ struct QQHomeView: View {
                                         .frame(width: 112, height: 112)
                                         .clipShape(Circle())
                                     Text(artist.name)
-                                        .font(.system(size: 13, weight: .medium))
+                                        .font(.system(size: 14, weight: .medium))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                 }

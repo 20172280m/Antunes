@@ -1,0 +1,101 @@
+#if os(iOS)
+import SwiftUI
+
+struct MixSourceURL: Sendable {
+    let url: URL
+    var format: String? { url.pathExtension }
+}
+enum AutoMixMode: String, Sendable { case smart, fixed }
+enum AutoMixFadeCurve: String, Sendable { case equalPower, smooth, linear }
+enum AutoMixFallbackBehavior: String, Sendable { case crossfade, shortCrossfade, normal }
+struct AutoMixConfiguration: Equatable, Sendable {
+    let mode: AutoMixMode
+    let transitionBars: Int
+    let tailCutBars: Int
+    let fixedDuration: TimeInterval
+    static let preloadLeadTime: TimeInterval = 20
+    let fadeCurve: AutoMixFadeCurve
+    let tempoMatchingEnabled: Bool
+    let maximumTempoAdjustmentPercent: Double
+    let skipsQuietOpening: Bool
+    let minimumAnalysisConfidence: Double
+    let analyzesStreamingTracks: Bool
+    let fallbackBehavior: AutoMixFallbackBehavior
+}
+
+
+extension AutoMixConfiguration {
+    static var user: Self? {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: "mix.enabled") else { return nil }
+        func value(_ key: String, _ fallback: Double) -> Double {
+            d.object(forKey: "mix." + key) == nil ? fallback : d.double(forKey: "mix." + key)
+        }
+        return Self(mode: AutoMixMode(rawValue: d.string(forKey: "mix.mode") ?? "") ?? .smart,
+            transitionBars: Int(value("bars", 8)), tailCutBars: Int(value("cut", 4)),
+            fixedDuration: value("seconds", 8),
+            fadeCurve: AutoMixFadeCurve(rawValue: d.string(forKey: "mix.curve") ?? "") ?? .equalPower,
+            tempoMatchingEnabled: value("tempo", 1) != 0, maximumTempoAdjustmentPercent: value("maxRate", 5),
+            skipsQuietOpening: value("skip", 1) != 0, minimumAnalysisConfidence: value("confidence", 0.42),
+            analyzesStreamingTracks: value("streams", 1) != 0,
+            fallbackBehavior: AutoMixFallbackBehavior(rawValue: d.string(forKey: "mix.fallback") ?? "") ?? .crossfade)
+    }
+}
+
+struct MobileMixSettings: View {
+    @AppStorage("mix.enabled") var enabled = false
+    @AppStorage("mix.mode") var mode = "smart"
+    @AppStorage("mix.bars") var bars = 8
+    @AppStorage("mix.cut") var cut = 4
+    @AppStorage("mix.seconds") var seconds = 8.0
+    @AppStorage("mix.curve") var curve = "equalPower"
+    @AppStorage("mix.tempo") var tempo = true
+    @AppStorage("mix.maxRate") var maxRate = 5.0
+    @AppStorage("mix.skip") var skip = true
+    @AppStorage("mix.confidence") var confidence = 0.42
+    @AppStorage("mix.streams") var streams = true
+    @AppStorage("mix.fallback") var fallback = "crossfade"
+    var body: some View {
+        Form {
+            Section {
+                Toggle("自动混音", isOn: $enabled)
+                    .onChange(of: enabled) { _ in PlayerService.shared.mixPreloadSettingChanged() }
+                if enabled {
+                    Picker("模式", selection: $mode) {
+                        Text("智能混音").tag("smart")
+                        Text("固定淡化").tag("fixed")
+                    }
+                    Stepper("淡化时长 \(Int(seconds)) 秒", value: $seconds, in: 3...20)
+                    Picker("淡化曲线", selection: $curve) {
+                        Text("等功率").tag("equalPower")
+                        Text("平滑").tag("smooth")
+                        Text("线性").tag("linear")
+                    }
+                }
+            } footer: {
+                Text("剩余 20 秒时自动缓冲下一首，拖动进度条同样生效。若下一首没有可用音源，则尝试下下首。开启混音后，在线分析可能额外消耗流量。单曲循环和定时结束当前歌曲时不混音。")
+            }
+            if enabled && mode == "smart" {
+                Section("智能衔接") {
+                    Picker("过渡小节", selection: $bars) {
+                        ForEach([4,8,16], id: \.self) { Text(String($0)).tag($0) }
+                    }
+                    Picker("尾奏裁切小节", selection: $cut) {
+                        ForEach([0,2,4,8], id: \.self) { Text(String($0)).tag($0) }
+                    }
+                    Toggle("节拍匹配", isOn: $tempo)
+                    if tempo { Stepper("最大变速 \(Int(maxRate))%", value: $maxRate, in: 1...8) }
+                    Toggle("跳过安静前奏", isOn: $skip)
+                    Toggle("分析在线播放曲目", isOn: $streams)
+                    Stepper("最低置信度 \(Int((confidence*100).rounded()))%", value: $confidence, in: 0.2...0.8, step: 0.02)
+                    Picker("分析失败时", selection: $fallback) {
+                        Text("固定淡化").tag("crossfade")
+                        Text("短淡化").tag("shortCrossfade")
+                        Text("正常切歌").tag("normal")
+                    }
+                }
+            }
+        }.navigationTitle("自动混音")
+    }
+}
+#endif

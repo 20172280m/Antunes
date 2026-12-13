@@ -1,6 +1,6 @@
 # Project Overview
 
-This is a native **iOS application** built with **Swift 6.1+** and **SwiftUI**. The codebase targets **iOS 18.0 and later**, allowing full use of modern Swift and iOS APIs. All concurrency is handled with **Swift Concurrency** (async/await, actors, @MainActor isolation) ensuring thread-safe code.
+The deployment target is iOS 16.0 (project.yml, Config/Shared.xcconfig and KumoneIOSPackage/Package.swift). Guard newer APIs and provide working iOS 16 fallbacks. Match Swift settings in the target; a package tools version is not a deployment target. Use SwiftUI and Swift Concurrency with actor isolation. Treat examples below as patterns subject to OS availability.
 
 - **Frameworks & Tech:** SwiftUI for UI, Swift Concurrency with strict mode, Swift Package Manager for modular architecture
 - **Architecture:** Model-View (MV) pattern using pure SwiftUI state management. We avoid MVVM and instead leverage SwiftUI's built-in state mechanisms (@State, @Observable, @Environment, @Binding)
@@ -10,31 +10,7 @@ This is a native **iOS application** built with **Swift 6.1+** and **SwiftUI**. 
 
 ## Project Structure
 
-The project follows a **workspace + SPM package** architecture:
-
-```
-YourApp/
-├── Config/                         # XCConfig build settings
-│   ├── Debug.xcconfig
-│   ├── Release.xcconfig
-│   ├── Shared.xcconfig
-│   └── Tests.xcconfig
-├── YourApp.xcworkspace/            # Workspace container
-├── YourApp.xcodeproj/              # App shell (minimal wrapper)
-├── YourApp/                        # App target - just the entry point
-│   ├── Assets.xcassets/
-│   ├── YourAppApp.swift           # @main entry point only
-│   └── YourApp.xctestplan
-├── YourAppPackage/                 # All features and business logic
-│   ├── Package.swift
-│   ├── Sources/
-│   │   └── YourAppFeature/        # Feature modules
-│   └── Tests/
-│       └── YourAppFeatureTests/   # Swift Testing tests
-└── YourAppUITests/                 # UI automation tests
-```
-
-**Important:** All development work should be done in the **YourAppPackage** Swift Package, not in the app project. The app project is merely a thin wrapper that imports and launches the package features.
+Antunes.xcworkspace / Antunes.xcodeproj wrap the KumoneIOS app. Put iOS features in KumoneIOSPackage/Sources/KumoneIOSFeature, tests in KumoneIOSPackage/Tests, shell integration in KumoneIOS and shared behavior in the owning core module. Check project.yml before project changes.
 
 # Code Quality & Style Guidelines
 
@@ -429,200 +405,13 @@ To add capabilities to your app, edit `Config/KumoneIOS.entitlements`:
 | Contacts | `com.apple.developer.contacts.notes` | `<true/>` |
 | Camera | `com.apple.developer.avfoundation.audio` | `<true/>` |
 
-# XcodeBuildMCP Tool Usage
+# XcodeBuildMCP
 
-To work with this project, build, test, and development commands should use XcodeBuildMCP tools instead of raw command-line calls.
+For authorized use only, see [.cursor/rules/xcodebuildmcp-tools.mdc](.cursor/rules/xcodebuildmcp-tools.mdc).
 
-## Project Discovery & Setup
+# Verification
 
-```javascript
-// Discover Xcode projects in the workspace
-discover_projs({
-    workspaceRoot: "/path/to/YourApp"
-})
-
-// List available schemes
-list_schems_ws({
-    workspacePath: "/path/to/YourApp.xcworkspace"
-})
-```
-
-## Building for Simulator
-
-```javascript
-// Build for iPhone simulator by name
-build_sim_name_ws({
-    workspacePath: "/path/to/YourApp.xcworkspace",
-    scheme: "YourApp",
-    simulatorName: "iPhone 16",
-    configuration: "Debug"
-})
-
-// Build and run in one step
-build_run_sim_name_ws({
-    workspacePath: "/path/to/YourApp.xcworkspace",
-    scheme: "YourApp", 
-    simulatorName: "iPhone 16"
-})
-```
-
-## Building for Device
-
-```javascript
-// List connected devices first
-list_devices()
-
-// Build for physical device
-build_dev_ws({
-    workspacePath: "/path/to/YourApp.xcworkspace",
-    scheme: "YourApp",
-    configuration: "Debug"
-})
-```
-
-## Testing
-
-```javascript
-// Run tests on simulator
-test_sim_name_ws({
-    workspacePath: "/path/to/YourApp.xcworkspace",
-    scheme: "YourApp",
-    simulatorName: "iPhone 16"
-})
-
-// Run tests on device
-test_device_ws({
-    workspacePath: "/path/to/YourApp.xcworkspace",
-    scheme: "YourApp",
-    deviceId: "DEVICE_UUID_HERE"
-})
-
-// Test Swift Package
-swift_package_test({
-    packagePath: "/path/to/YourAppPackage"
-})
-```
-
-## Simulator Management
-
-```javascript
-// List available simulators
-list_sims({
-    enabled: true
-})
-
-// Boot simulator
-boot_sim({
-    simulatorUuid: "SIMULATOR_UUID"
-})
-
-// Install app
-install_app_sim({
-    simulatorUuid: "SIMULATOR_UUID",
-    appPath: "/path/to/YourApp.app"
-})
-
-// Launch app
-launch_app_sim({
-    simulatorUuid: "SIMULATOR_UUID",
-    bundleId: "com.example.YourApp"
-})
-```
-
-## Device Management
-
-```javascript
-// Install on device
-install_app_device({
-    deviceId: "DEVICE_UUID",
-    appPath: "/path/to/YourApp.app"
-})
-
-// Launch on device
-launch_app_device({
-    deviceId: "DEVICE_UUID",
-    bundleId: "com.example.YourApp"
-})
-```
-
-## UI Automation
-
-```javascript
-// Get UI hierarchy
-describe_ui({
-    simulatorUuid: "SIMULATOR_UUID"
-})
-
-// Tap element
-tap({
-    simulatorUuid: "SIMULATOR_UUID",
-    x: 100,
-    y: 200
-})
-
-// Type text
-type_text({
-    simulatorUuid: "SIMULATOR_UUID",
-    text: "Hello World"
-})
-
-// Take screenshot
-screenshot({
-    simulatorUuid: "SIMULATOR_UUID"
-})
-```
-
-## Log Capture
-
-```javascript
-// Start capturing simulator logs
-start_sim_log_cap({
-    simulatorUuid: "SIMULATOR_UUID",
-    bundleId: "com.example.YourApp"
-})
-
-// Stop and retrieve logs
-stop_sim_log_cap({
-    logSessionId: "SESSION_ID"
-})
-
-// Device logs
-start_device_log_cap({
-    deviceId: "DEVICE_UUID",
-    bundleId: "com.example.YourApp"
-})
-```
-
-## Utility Functions
-
-```javascript
-// Get bundle ID from app
-get_app_bundle_id({
-    appPath: "/path/to/YourApp.app"
-})
-
-// Clean build artifacts
-clean_ws({
-    workspacePath: "/path/to/YourApp.xcworkspace"
-})
-
-// Get app path for simulator
-get_sim_app_path_name_ws({
-    workspacePath: "/path/to/YourApp.xcworkspace",
-    scheme: "YourApp",
-    platform: "iOS Simulator",
-    simulatorName: "iPhone 16"
-})
-```
-
-# Development Workflow
-
-1. **Make changes in the Package**: All feature development happens in YourAppPackage/Sources/
-2. **Write tests**: Add Swift Testing tests in YourAppPackage/Tests/
-3. **Build and test**: Use XcodeBuildMCP tools to build and run tests
-4. **Run on simulator**: Deploy to simulator for manual testing
-5. **UI automation**: Use describe_ui and automation tools for UI testing
-6. **Device testing**: Deploy to physical device when needed
+Check the affected behavior and relevant tests within the authorized scope. Separate static, build, simulator and device evidence. Use /Users/y/toolchains for local development. Build checks, tests that compile, installation and packaging require the applicable authorization. XcodeBuildMCP examples apply only if available, authorized and compatible with this toolchain. Paths, schemes and device IDs below are examples, not defaults.
 
 # Best Practices
 

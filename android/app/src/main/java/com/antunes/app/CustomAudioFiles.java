@@ -70,6 +70,19 @@ final class CustomAudioFiles {
         }
     }
 
+    // A playback/download lease keeps its file until the last reader closes it.
+    void clearCachedAudio(String activePath) {
+        synchronized (recent) {
+            var entries = recent.values().iterator();
+            while (entries.hasNext()) {
+                Entry entry = entries.next();
+                if (entry.audio.file().getAbsolutePath().equals(activePath)) continue;
+                entries.remove();
+                entry.discard();
+            }
+        }
+    }
+
     private void trim() {
         long bytes = 0;
         for (Entry entry : recent.values()) bytes += entry.audio.file().length();

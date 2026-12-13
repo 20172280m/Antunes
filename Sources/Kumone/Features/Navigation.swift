@@ -155,6 +155,8 @@ enum Destination: Hashable {
     #endif
     case chartPlaylist(Int)
     case radarPlaylist(Int)
+    case qqTrackAlbum(QQMusicAuth.AlbumSummary)
+    case qqTrackArtist(ArtistRef)
     case album(Int)
     case artist(Int)
     case daily
@@ -215,6 +217,10 @@ struct DestinationsModifier: ViewModifier {
                     PlaylistDetailView(playlistID: id, openedFromChart: true)
                 case .radarPlaylist(let id):
                     PlaylistDetailView(playlistID: id, recommendationContext: .radar)
+                case .qqTrackAlbum(let album):
+                    QQAlbumDetailView(album: album)
+                case .qqTrackArtist(let artist):
+                    TrackQQArtistPage(ref: artist)
                 case .album(let id):
                     AlbumDetailView(albumID: id)
                 case .artist(let id):
@@ -305,5 +311,56 @@ struct PlayerClearanceSpacer: View {
             height: Theme.Layout.playerChromeClearance + Theme.Layout.scrollBreathingMargin
         )
         #endif
+    }
+}
+
+extension Track {
+    // Older QQ track snapshots retained the album MID only in the artwork URL.
+    var qqAlbumMID: String? {
+        if let mid = album.qqMid, !mid.isEmpty { return mid }
+        let prefix = "T002R300x300M000"
+        guard let url = URL(string: album.picUrl ?? ""), url.host == "y.gtimg.cn",
+              url.lastPathComponent.hasPrefix(prefix) else { return nil }
+        let mid = String(url.deletingPathExtension().lastPathComponent.dropFirst(prefix.count))
+        return mid.isEmpty ? nil : mid
+    }
+
+    @MainActor var albumDestination: Destination {
+        if let mid = qqAlbumMID {
+            return .qqTrackAlbum(.init(id: String(album.id), mid: mid, name: album.name,
+                                      artistName: artists.map { $0.name }.joined(separator: " / "),
+                                      coverURL: album.picUrl ?? ""))
+        }
+        ExtraPlatformRouter.shared.restore(self)
+        return .album(album.id)
+    }
+
+    @MainActor func artistDestination(_ artist: ArtistRef) -> Destination {
+        if artist.qqMid != nil || qqAlbumMID != nil { return .qqTrackArtist(artist) }
+        ExtraPlatformRouter.shared.restore(self)
+        return .artist(artist.id)
+    }
+}
+
+private struct TrackQQArtistPage: View {
+    let ref: ArtistRef
+    @State private var resolved: QQMusicAuth.ArtistSummary?
+    @State private var failed = false
+    var body: some View {
+        Group {
+            if let resolved { QQArtistDetailView(artist: resolved) }
+            else if failed { Text("未找到对应的 QQ 音乐歌手") }
+            else { ProgressView() }
+        }.task(id: ref) {
+            if let mid = ref.qqMid, !mid.isEmpty {
+                resolved = .init(id: String(ref.id), mid: mid, name: ref.name, coverURL: "")
+            } else {
+                let results = await QQMusicAuth.shared.searchArtists(query: ref.name)
+                guard !Task.isCancelled else { return }
+                resolved = results.first { ref.id > 0 && $0.id == String(ref.id) }
+                    ?? results.first { $0.name == ref.name && !$0.mid.isEmpty }
+                failed = resolved == nil
+            }
+        }
     }
 }

@@ -60,6 +60,11 @@ final class ExtraPlatformRouter {
         guard let song = track.platformSong else { return }
         ensureLoaded()
         catalog.songs[track.id] = song
+        if song.source.isExtraPlatform,
+           (track.album.id > 0 && catalog.albums[track.album.id] == nil)
+            || track.artists.contains(where: { catalog.artists[$0.id] == nil }) {
+            _ = register(song)
+        }
     }
 
     func song(_ id: Int) throws -> ProviderSong {
@@ -670,7 +675,24 @@ final class ExtraPlatformRouter {
         let songs: [ProviderSong]
         switch provider {
         case .kugou:
-            songs = try await KugouMusicAPI.shared.artistSongs(authorID: item.id, limit: 100)
+            var authorID = item.id
+            if item.id == item.name {
+                let matches = try await KugouMusicAPI.shared.searchArtists(keyword: item.name)
+                authorID = matches.first { $0.name == item.name && Int64($0.id) != nil }?.id ?? ""
+            }
+            var results: [ProviderSong] = []
+            if !authorID.isEmpty {
+                results = try await KugouMusicAPI.shared.artistSongs(authorID: authorID, limit: 100)
+            }
+            if results.isEmpty {
+                try Task.checkCancellation()
+                let candidates = try await KugouMusicAPI.shared.searchSongs(keyword: item.name, limit: 50)
+                results = candidates.filter { song in
+                    song.artists.components(separatedBy: CharacterSet(charactersIn: "/、&"))
+                        .contains { $0.trimmingCharacters(in: .whitespaces) == item.name }
+                }
+            }
+            songs = results
         case .qishui:
             songs = try await QishuiMusicAPI.shared.artistDetail(item.id).1
         case .bodian:

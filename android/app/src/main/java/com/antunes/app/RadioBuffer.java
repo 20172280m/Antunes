@@ -1,6 +1,8 @@
 package com.antunes.app;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.function.ToLongFunction;
@@ -11,7 +13,12 @@ final class RadioBuffer<T> {
     private final Deque<T> pending = new ArrayDeque<>();
     private final LinkedHashSet<Long> recent = new LinkedHashSet<>();
     private final LinkedHashSet<Long> rejected = new LinkedHashSet<>();
+    // 只把用户点播的歌放进可见队列，不消耗电台预取。
+    final List<T> inserted = new ArrayList<>();
+    private boolean playingInsertion;
     private long current;
+
+    boolean playingInsertion() { return playingInsertion; }
 
     RadioBuffer(ToLongFunction<T> id) { this.id = id; }
 
@@ -26,16 +33,30 @@ final class RadioBuffer<T> {
         if (pending.size() < 30 && accepts(item, allowRepeat)) pending.addLast(item);
     }
 
+    T peek() { return peek(0); }
+    T peek(int offset) {
+        if (offset < 0) return null;
+        if (offset < inserted.size()) return inserted.get(offset);
+        int skip = offset - inserted.size();
+        for (T item : pending) if (skip-- == 0) return item;
+        return null;
+    }
+
     T next() {
+        if (!inserted.isEmpty()) {
+            playingInsertion = true;
+            return inserted.remove(0);
+        }
         T item = pending.pollFirst();
         if (item != null) {
+            playingInsertion = false;
             current = id.applyAsLong(item);
             remember(recent, current, 64);
         }
         return item;
     }
 
-    void rejectCurrent() { if (current > 0) remember(rejected, current, 256); }
+    void rejectCurrent() { if (!playingInsertion && current > 0) remember(rejected, current, 256); }
 
     private static void remember(LinkedHashSet<Long> values, long key, int limit) {
         values.remove(key);

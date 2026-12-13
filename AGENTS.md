@@ -1,6 +1,6 @@
 # 项目约定（Antunes 二改）
 
-本文件是本仓库的硬性约定，与 `~/.dsh/AGENTS.md` 并列生效；冲突时以本文件为准。
+本文件细化共用 `/Users/y/toolchains/AGENTS.md` 的项目约定；不扩大操作授权。Android Web 资源变更按共用规则的 Antunes 热更新章节验收。
 
 ## 双端音质：跟随来源（2026-12-09 用户指令）
 
@@ -14,7 +14,7 @@
 - `scratch/`：一次性脚本（CDP 探测、正则替换草稿）、日志重定向产物；
 - `package-ios-XXXXXX/`：`Scripts/package.sh ios` 的 `Payload` 暂存，脚本结束即删。
 
-清理：`./Scripts/package.sh clean`（清空 `.cache/`、保留 `README.md`），或直接 `rm -rf .cache/*`。
+确认需清理的项目与范围后，在仓库根用 `./Scripts/package.sh clean`（清空项目 `.cache/`、保留 `README.md`）。
 **不要**把源码、`build/latest` 的交付物、以及会拖慢构建的中间物（`ios/DerivedData`、`.build`、
 `android/build`、`android/.gradle`）放进 `.cache/`。
 

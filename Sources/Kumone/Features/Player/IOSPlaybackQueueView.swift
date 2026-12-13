@@ -40,7 +40,6 @@ struct IOSPlaybackQueueView: View {
                 Spacer()
                 Menu {
                     modeOption("随机播放", .shuffle)
-                    modeOption("顺序播放", .sequential)
                     modeOption("列表循环", .loopAll)
                     modeOption("单曲循环", .loopOne)
                 } label: {
@@ -114,7 +113,6 @@ struct IOSPlaybackQueueView: View {
     private var playbackMode: LocalizedStringKey {
         switch currentMode {
         case .shuffle: return "随机播放"
-        case .sequential: return "顺序播放"
         case .loopAll: return "列表循环"
         case .loopOne: return "单曲循环"
         }
@@ -123,7 +121,6 @@ struct IOSPlaybackQueueView: View {
     private var playbackModeSymbol: String {
         switch currentMode {
         case .shuffle: return "shuffle"
-        case .sequential: return "arrow.right"
         case .loopAll: return "repeat"
         case .loopOne: return "repeat.1"
         }
@@ -132,8 +129,7 @@ struct IOSPlaybackQueueView: View {
     private var currentMode: PlayerService.PlaybackMode {
         if player.shuffleEnabled { return .shuffle }
         switch player.repeatMode {
-        case .off: return .sequential
-        case .all: return .loopAll
+        case .off, .all: return .loopAll
         case .one: return .loopOne
         }
     }

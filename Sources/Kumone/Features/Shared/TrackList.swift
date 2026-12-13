@@ -44,9 +44,6 @@ struct TrackRow: View {
     // Native cells retain this view graph when rebound to another song. Scope
     // transient state and asynchronous completions to the song they belong to.
     @State private var hoveredTrackID: Int?
-    @State private var addToPlaylistTrack: Track?
-    @State private var commentsTrack: Track?
-    @State private var replacingRecommendationIDs: Set<Int> = []
     /// Only this track's download state, so another row's transfer cannot
     /// re-evaluate this body four times a second.
     @ObservedObject private var downloadState: TrackDownloadState
@@ -71,7 +68,6 @@ struct TrackRow: View {
 
     private var isCurrent: Bool { player.currentTrack?.id == track.id }
     private var isHovering: Bool { hoveredTrackID == track.id }
-    private var isReplacingRecommendation: Bool { replacingRecommendationIDs.contains(track.id) }
     private var isOffline: Bool { downloadState.isOffline }
     private var isPlayable: Bool { playability == .playable || isOffline }
     private var needsNetwork: Bool { downloadState.needsNetwork }
@@ -125,9 +121,9 @@ struct TrackRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if style == .full && !isCompact {
-                if track.album.id > 0, !track.album.name.isEmpty {
+                if track.album.id > 0 || track.qqAlbumMID != nil, !track.album.name.isEmpty {
                     Button {
-                        openDestination(.album(track.album.id))
+                        openDestination(track.albumDestination)
                     } label: {
                         Text(track.album.name)
                             .font(.system(size: 12))
@@ -188,18 +184,10 @@ struct TrackRow: View {
             playSelectedTrack()
         }
         #endif
-        .contextMenu { contextMenuItems }
-        .addToPlaylistPicker(item: $addToPlaylistTrack) { selectedTrack in
-            AddToPlaylistSheet(track: selectedTrack)
-        }
-        .sheet(item: $commentsTrack) { selectedTrack in
-            SongCommentsView(track: selectedTrack)
-        }
-        .onChange(of: track.id) { _ in
-            hoveredTrackID = nil
-            addToPlaylistTrack = nil
-            commentsTrack = nil
-        }
+        .modifier(TrackContextMenu(track: track, removableFromPlaylistID: removableFromPlaylistID,
+                                   onRemoved: onRemoved, onRecommendationReplaced: onRecommendationReplaced,
+                                   onPlay: onPlay))
+        .onChange(of: track.id) { _ in hoveredTrackID = nil }
     }
 
     private func playSelectedTrack() {
@@ -217,9 +205,9 @@ struct TrackRow: View {
         .disabled(!isPlayable)
         .accessibilityLabel("播放：\(track.name)")
         #else
-        if track.album.id > 0, !track.album.name.isEmpty {
+        if track.album.id > 0 || track.qqAlbumMID != nil, !track.album.name.isEmpty {
             Button {
-                openDestination(.album(track.album.id))
+                openDestination(track.albumDestination)
             } label: {
                 artworkImage
             }
@@ -278,7 +266,7 @@ struct TrackRow: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
         #else
-        let artists = track.artists.filter { $0.id > 0 && !$0.name.isEmpty }
+        let artists = track.artists.filter { ($0.id > 0 || $0.qqMid?.isEmpty == false) && !$0.name.isEmpty }
         if artists.isEmpty {
             Text(track.artistNames)
                 .font(isCompact ? .footnote : .system(size: 11.5))
@@ -291,7 +279,7 @@ struct TrackRow: View {
                         Text(" / ")
                     }
                     Button {
-                        openDestination(.artist(artist.id))
+                        openDestination(track.artistDestination(artist))
                     } label: {
                         Text(artist.name)
                     }
@@ -379,6 +367,38 @@ struct TrackRow: View {
                 .frame(width: 36, alignment: .trailing)
         }
     }
+}
+
+struct TrackContextMenu: ViewModifier {
+    let track: Track
+    var removableFromPlaylistID: Int?
+    var onRemoved: (() -> Void)?
+    var onRecommendationReplaced: ((Track) -> Void)?
+    let onPlay: () -> Void
+
+    @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
+    @Environment(\.openDestination) private var openDestination
+    @State private var addToPlaylistTrack: Track?
+    @State private var commentsTrack: Track?
+    @State private var replacingRecommendationIDs: Set<Int> = []
+
+    private var isReplacingRecommendation: Bool { replacingRecommendationIDs.contains(track.id) }
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu { contextMenuItems }
+            .addToPlaylistPicker(item: $addToPlaylistTrack) { selectedTrack in
+                AddToPlaylistSheet(track: selectedTrack)
+            }
+            .sheet(item: $commentsTrack) { selectedTrack in
+                SongCommentsView(track: selectedTrack)
+            }
+            .onChange(of: track.id) { _ in
+                addToPlaylistTrack = nil
+                commentsTrack = nil
+            }
+    }
 
     @ViewBuilder
     private var contextMenuItems: some View {
@@ -431,14 +451,14 @@ struct TrackRow: View {
             commentsTrack = track
         }
         Divider()
-        if track.album.id > 0 {
+        if track.album.id > 0 || track.qqAlbumMID != nil {
             Button("查看专辑") {
-                openDestination(.album(track.album.id))
+                openDestination(track.albumDestination)
             }
         }
-        ForEach(track.artists.filter { $0.id > 0 && !$0.name.isEmpty }.prefix(3)) { artist in
+        ForEach(track.artists.filter { ($0.id > 0 || $0.qqMid?.isEmpty == false) && !$0.name.isEmpty }.prefix(3)) { artist in
             Button("查看歌手：\(artist.name)") {
-                openDestination(.artist(artist.id))
+                openDestination(track.artistDestination(artist))
             }
         }
         Divider()

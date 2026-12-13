@@ -32,8 +32,16 @@ final class FLACFilePlayer {
     var onReadyToPlay: (@MainActor () -> Void)?
     var onError: (@MainActor (Error) -> Void)?
 
+    /// Preload decks defer attaching the global spectrum flow tap until promoted
+    /// so the currently audible song keeps driving the fluid artwork without interruption.
+    var attachesFlowOnLoad = true
+
     private(set) var isLoaded = false
     private(set) var isPlaying = false
+
+    var isReadyForPlayback: Bool {
+        isLoaded && (file != nil || (sampleRate > 0 && queuedStreamBuffers > 0))
+    }
 
     var duration: TimeInterval {
         if let file, sampleRate > 0 {
@@ -56,6 +64,9 @@ final class FLACFilePlayer {
         let format = file.processingFormat
         sampleRate = format.sampleRate
         engine.connect(node, to: engine.mainMixerNode, format: format)
+        #if os(iOS)
+        if attachesFlowOnLoad { AudioSpectrum.shared.attachFlow(to: node) }
+        #endif
         engine.mainMixerNode.outputVolume = volume
         if !engine.isRunning {
             engine.prepare()
@@ -90,34 +101,34 @@ final class FLACFilePlayer {
 
         // 使用 DispatchQueue.main.async 保证来自 workQueue 的回调严格按 FIFO 顺序到达主线程，
         // 避免两个独立 Task { @MainActor in } 乱序导致 onDecodingFinished 抢跑在尾包 onBuffer 之前。
-        session.onFormat = { [weak self] format, totalDuration, anchorFrame in
+        session.onFormat = { [weak self, weak session] format, totalDuration, anchorFrame in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.streamSession === session else { return }
+                    guard let self, let session, self.streamSession === session else { return }
                     self.configureStreamGraph(format: format, totalDuration: totalDuration, anchorFrame: anchorFrame)
                 }
             }
         }
-        session.onSeekAnchor = { [weak self] anchorFrame in
+        session.onSeekAnchor = { [weak self, weak session] anchorFrame in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.streamSession === session else { return }
+                    guard let self, let session, self.streamSession === session else { return }
                     self.resetStreamNode(anchorFrame: anchorFrame, pausedAt: self.sampleRate > 0 ? Double(anchorFrame) / self.sampleRate : 0)
                 }
             }
         }
-        session.onBuffer = { [weak self] buffer, token in
+        session.onBuffer = { [weak self, weak session] buffer, token in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.streamSession === session else { return }
+                    guard let self, let session, self.streamSession === session else { return }
                     self.enqueueStreamBuffer(buffer, sessionToken: token)
                 }
             }
         }
-        session.onDecodingFinished = { [weak self] token in
+        session.onDecodingFinished = { [weak self, weak session] token in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.streamSession === session, token == session.activeToken else { return }
+                    guard let self, let session, self.streamSession === session, token == session.activeToken else { return }
                     self.streamFinishedDecoding = true
                     if self.queuedStreamBuffers == 0 {
                         self.finishStreamPlayback()
@@ -125,18 +136,18 @@ final class FLACFilePlayer {
                 }
             }
         }
-        session.onCacheCommitted = { [weak self] localURL in
+        session.onCacheCommitted = { [weak self, weak session] localURL in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.streamSession === session else { return }
+                    guard let self, let session, self.streamSession === session else { return }
                     self.completedLocalURL = localURL
                 }
             }
         }
-        session.onError = { [weak self] error in
+        session.onError = { [weak self, weak session] error in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.streamSession === session else { return }
+                    guard let self, let session, self.streamSession === session else { return }
                     self.isPlaying = false
                     self.onError?(error)
                 }
@@ -212,6 +223,9 @@ final class FLACFilePlayer {
     }
 
     func stop() {
+        #if os(iOS)
+        AudioSpectrum.shared.detachFlow(from: node)
+        #endif
         scheduleToken = UUID()
         streamSession?.cancel()
         streamSession = nil
@@ -236,6 +250,15 @@ final class FLACFilePlayer {
         volume = value
         engine.mainMixerNode.outputVolume = value
     }
+
+    #if os(iOS)
+    func attachSpectrumFlow() {
+        attachesFlowOnLoad = true
+        if isLoaded && (file != nil || sampleRate > 0) {
+            AudioSpectrum.shared.attachFlow(to: node)
+        }
+    }
+    #endif
 
     /// 硬件实际已渲染采样对应的原始秒数（未裁剪）。
     private var rawRenderedPosition: TimeInterval? {
@@ -313,6 +336,9 @@ final class FLACFilePlayer {
 
         if engine.isRunning { engine.stop() }
         engine.connect(node, to: engine.mainMixerNode, format: format)
+        #if os(iOS)
+        if attachesFlowOnLoad { AudioSpectrum.shared.attachFlow(to: node) }
+        #endif
         engine.mainMixerNode.outputVolume = volume
         engine.prepare()
         do {

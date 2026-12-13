@@ -28,6 +28,13 @@ struct PlayerLyricsList: View {
     var inactiveOpacity: Double = 0.45
     /// 非当前行整行的额外淡出（播放页 0.72；漫游传 1，避免和 0.28 叠加后更淡）。
     var idleRowOpacity: Double = 0.72
+    var isPlayerPage = false
+    @Environment(\.playerBackdropInk) private var backdropInk
+    private var annotationInk: Color {
+        guard isPlayerPage, let backdropInk, !settings.playerFlowInk else { return secondaryColor }
+        return whiteInk ? backdropInk : (settings.lyricInk ?? backdropInk)
+    }
+    private var whiteInk: Bool { isPlayerPage && settings.usesWhitePlayerLyrics }
 
     @State private var rowTops: [Int: CGFloat] = [:]
     @Namespace private var flowViewport
@@ -46,7 +53,7 @@ struct PlayerLyricsList: View {
                             lyricLine(line, isActive: line.id == activeIndex)
                                 .id(line.id)
                                 .background {
-                                    if settings.lyricsFlowEnabled {
+                                    if !whiteInk && settings.lyricsFlowEnabled {
                                         GeometryReader { geo in
                                             Color.clear.preference(
                                                 key: PlayerLyricRowTopKey.self,
@@ -148,7 +155,7 @@ struct PlayerLyricsList: View {
                 if settings.lyricsAnnotation == .romaji, let romaji = line.romaji {
                     Text(romaji)
                         .font(.system(size: isActive ? annotationSize : annotationSize - 2, weight: .medium))
-                        .foregroundStyle(secondaryColor.opacity(isActive ? 0.7 : 0.35))
+                        .foregroundStyle(annotationInk.opacity(isActive ? 0.7 : 0.35))
                 }
                 LyricMainText(
                     line: line, isActive: isActive,
@@ -157,18 +164,20 @@ struct PlayerLyricsList: View {
                     inactiveOpacity: inactiveOpacity,
                     alignment: settings.lyricsAlignment.nsTextAlignment,
                     highlightColor: highlightColor,
-                    flow: settings.lyricsFlowEnabled ? flowSlice(for: line.id) : nil
+                    flow: !whiteInk && settings.lyricsFlowEnabled ? flowSlice(for: line.id) : nil,
+                    isPlayerPage: isPlayerPage
                 )
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
                         .font(.system(size: isActive ? annotationSize + 1 : annotationSize - 1, weight: .medium))
-                        .foregroundStyle(secondaryColor.opacity(isActive ? 0.7 : 0.35))
+                        .foregroundStyle(annotationInk.opacity(isActive ? 0.7 : 0.35))
                 }
             }
             .multilineTextAlignment(settings.lyricsAlignment.textAlignment)
             .frame(maxWidth: .infinity, alignment: settings.lyricsAlignment.frameAlignment)
             .contentShape(Rectangle())
-            .opacity(isActive || isUserScrolling ? 1 : idleRowOpacity)
+            .opacity(isPlayerPage && backdropInk != nil && !settings.playerFlowInk ? 1
+                              : (isActive || isUserScrolling ? 1 : idleRowOpacity))
             .scaleEffect(isActive ? 1.02 : 1, anchor: settings.lyricsAlignment.scaleAnchor)
         }
         .buttonStyle(.plain)

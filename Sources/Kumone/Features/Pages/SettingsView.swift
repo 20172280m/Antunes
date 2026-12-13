@@ -676,6 +676,9 @@ struct SettingsView: View {
                 .accessibilityValue(settings.soundEffectPreset.displayName)
                 .accessibilityIdentifier("settingsSoundEffectsButton")
                 SleepTimerMenu(player: PlayerService.shared)
+                #if os(iOS)
+                NavigationLink("自动混音") { MobileMixSettings() }
+                #endif
                 Toggle("自动续播", isOn: $settings.autoResumeOnLaunch)
                 if settings.autoResumeOnLaunch {
                     Toggle("主动暂停时不续播", isOn: $settings.autoResumeSkipsUserPause)

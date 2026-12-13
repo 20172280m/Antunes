@@ -1,0 +1,7 @@
+# MeloX playback and lyrics synchronization
+
+Source: https://github.com/youshen2/MeloX
+Commit: `a41ea0e1e1fa69fb543d827b853fe3aff5420951`
+Copyright: MeloX contributors. GPL-3.0-only; see MeloX-LICENSE.
+
+The artwork-flow player background references MeloX's `DesktopAppleMusicBackdropShaders.metal`, `DesktopAppleMusicBackdropView.swift`, and `DesktopAppleMusicBackdropArtwork.swift` at the revision above: a diagonal-sized cover base, independently rotated cover layers, feathered edges, cached softened artwork and a crossfade between covers. Kumone's `NowPlayingFluidBackground.swift` implements a bounded native Metal surface for iPadOS 16/macOS, with its own analytic coordinate warp instead of MeloX's recovered pinch-mesh data. The Gaussian blur is prepared once per artwork on a worker. The flow speed follows a slow overall energy and only briefly a kick; six smoothed spectrum bands each drive one region through a local lens, twist and elliptical stretch without tinting it, and the eased kick and bass add an overall swell (Coda's own design, not taken from MeloX); kick and melodic onsets keep the earlier zoom and warp accents at reduced strength, eased over a few frames; brightness follows the application's appearance rather than the player's always-dark controls. The MSL source is compiled as one shared pipeline, avoiding SwiftUI's newer layer-effect API and per-frame full-resolution blur. This is an adaptation of the visual approach, not a pixel-identical reconstruction of MeloX.

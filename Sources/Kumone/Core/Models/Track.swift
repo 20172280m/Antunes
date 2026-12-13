@@ -1,6 +1,7 @@
 import Foundation
 
 struct ArtistRef: Codable, Hashable, Identifiable {
+    private(set) var qqMid: String?
     let id: Int
     let name: String
 
@@ -11,12 +12,14 @@ struct ArtistRef: Codable, Hashable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        qqMid = try? c.decode(String.self, forKey: .qqMid)
         id = (try? c.decode(Int.self, forKey: .id)) ?? 0
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
     }
 }
 
 struct AlbumRef: Codable, Hashable, Identifiable {
+    private(set) var qqMid: String?
     let id: Int
     let name: String
     let picUrl: String?
@@ -29,6 +32,7 @@ struct AlbumRef: Codable, Hashable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        qqMid = try? c.decode(String.self, forKey: .qqMid)
         id = (try? c.decode(Int.self, forKey: .id)) ?? 0
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
         picUrl = try? c.decode(String.self, forKey: .picUrl)

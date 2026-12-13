@@ -27,7 +27,7 @@ struct Shelf<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Layout.sectionHeaderSpacing) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                SectionHeader(title: title, action: seeAll)
+                SectionHeader(title: title, action: seeAll, titleFont: .system(size: 23, weight: .semibold))
                 if let trailing { trailing }
             }
             .padding(.horizontal, Theme.Layout.contentInset)

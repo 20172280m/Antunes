@@ -301,7 +301,7 @@ public struct IOSMainWindow: View {
             usesSystemInteractiveDismissal: usesSystemInteractiveDismissal,
             dismissAnimation: nil
         ) {
-            NowPlayingView(onOpenDestination: openDestination)
+            NowPlayingView(onOpenDestination: openDestination, backgroundColorScheme: resolvedColorScheme)
                 .environmentObject(player)
                 .environmentObject(account)
                 .environmentObject(settings)
@@ -1199,8 +1199,8 @@ struct IOSMiniPlayerBar: View {
                 // 漫游里"上一首"没有意义：这一格换成删除，把当前这首从漫游里剔掉。
                 Button(action: player.isFMMode ? player.fmTrash : player.previous) {
                     Image(systemName: player.isFMMode ? "trash" : "backward.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 19, weight: .heavy))
+                        .foregroundStyle(.primary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1210,7 +1210,7 @@ struct IOSMiniPlayerBar: View {
 
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 19, weight: .heavy))
                     .foregroundStyle(.primary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -1221,8 +1221,8 @@ struct IOSMiniPlayerBar: View {
             if !presentation.isInline {
                 Button(action: player.next) {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 19, weight: .heavy))
+                        .foregroundStyle(.primary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1233,8 +1233,8 @@ struct IOSMiniPlayerBar: View {
                     showPlaybackQueue = true
                 } label: {
                     Image(systemName: "list.bullet")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 18, weight: .heavy))
+                        .foregroundStyle(.primary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1491,18 +1491,20 @@ struct IOSLibraryView: View {
         }
     }
 
+    @ScaledMetric(relativeTo: .body) private var libraryMusicSize: CGFloat = 17
+
     private func libraryCreatedLabel(_ item: NamedPlaylist) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             CachedAsyncImage(url: item.coverURL, animated: false)
-                .frame(width: 32, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.name).font(.system(size: 14)).lineLimit(1)
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).font(.subheadline).lineLimit(1)
                 Group {
                     if let source = item.source { Text("\(item.trackCount) 首 · \(source)") }
                     else { Text("\(item.trackCount) 首") }
                 }
-                .font(.caption)
+                .font(.footnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             }
@@ -1916,6 +1918,7 @@ struct IOSLibraryView: View {
                     }
                 }
             }
+            .environment(\.defaultMinListRowHeight, 54)
             .scrollContentBackground(libraryGlassOn ? .hidden : .automatic)
             .modifier(LibraryRowSpacing(enabled: libraryGlassOn))
         }
@@ -1928,6 +1931,7 @@ struct IOSLibraryView: View {
             LazyVStack(alignment: .leading, spacing: 22) {
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
+                        let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
                         VStack(alignment: .leading, spacing: 8) {
                             if !section.header.isEmpty {
                                 HStack {
@@ -1941,12 +1945,12 @@ struct IOSLibraryView: View {
 
                             VStack(spacing: 0) {
                                 ForEach(section.content) { row in
-                                    row.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    row.frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
                                         .padding(.horizontal, 16)
                                 }
                             }
                             .padding(.vertical, section.header.isEmpty ? 8 : 0)
-                            .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: !section.header.isEmpty))
+                            .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: !section.header.isEmpty, minHeight: rowMinHeight))
                             .navigationLinkIndicatorVisibility(.hidden)
                             .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                         }
@@ -2110,8 +2114,10 @@ struct IOSLibraryView: View {
                                 EmptyView()
                             }
                         }
+                        .font(.system(size: libraryMusicSize))
                         .libraryGlassRow(libraryGlassOn)
                     }
+                    .modifier(LibrarySectionRowMinHeight(height: 46))
                 }
                 let qqCreatedLists: [QQMusicAuth.PlaylistSummary] =
                     (settings.showLikedInCreated ? (qqAuth.likedPlaylist.map { [$0] } ?? []) : [])
@@ -2149,16 +2155,16 @@ struct IOSLibraryView: View {
                             NavigationLink {
                                 QQPlaylistDetailView(playlist: playlist)
                             } label: {
-                                HStack(spacing: 10) {
+                                HStack(spacing: 12) {
                                     CachedAsyncImage(url: URL(string: playlist.coverURL), animated: false)
-                                        .frame(width: 32, height: 32)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 1) {
+                                        .frame(width: 40, height: 40)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    VStack(alignment: .leading, spacing: 2) {
                                         Text(playlist.name)
-                                            .font(.system(size: 14))
+                                            .font(.subheadline)
                                             .lineLimit(1)
                                         Text("\(playlist.trackCount) 首")
-                                            .font(.caption)
+                                            .font(.footnote)
                                             .foregroundStyle(.secondary)
                                     }
                                 }
@@ -2175,8 +2181,10 @@ struct IOSLibraryView: View {
                         ForEach(libraryRowOrder, id: \.self) { key in
                             libraryRow(key)
                         }
+                        .font(.system(size: libraryMusicSize))
                         .libraryGlassRow(libraryGlassOn)
                     }
+                    .modifier(LibrarySectionRowMinHeight(height: 46))
                 }
 
                 if columns != .left, libraryShowsCreatedPlaylists {
@@ -2212,17 +2220,17 @@ struct IOSLibraryView: View {
                     Section("收藏的歌单") {
                         ForEach(account.subscribedPlaylists) { playlist in
                             NavigationLink(value: Destination.playlist(playlist.id)) {
-                                HStack(spacing: 10) {
-                                    CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(80), animated: false)
+                                HStack(spacing: 12) {
+                                    CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(120), animated: false)
                                         .task(id: playlist.coverURL) { await ImageCache.shared.prefetch(playlist.coverURL?.resizedImageURL(512)) }
-                                        .frame(width: 32, height: 32)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 1) {
+                                        .frame(width: 40, height: 40)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    VStack(alignment: .leading, spacing: 2) {
                                         Text(playlist.name)
-                                            .font(.system(size: 14))
+                                            .font(.subheadline)
                                             .lineLimit(1)
                                         Text("\(playlist.trackCount) 首")
-                                            .font(.caption)
+                                            .font(.footnote)
                                             .foregroundStyle(.secondary)
                                     }
                                 }
@@ -2289,6 +2297,7 @@ enum LibraryWallpaperCache {
 
 private struct LibraryGlassRowButtonStyle: ButtonStyle {
     let showsChevron: Bool
+    var minHeight: CGFloat? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 8) {
@@ -2301,10 +2310,29 @@ private struct LibraryGlassRowButtonStyle: ButtonStyle {
                     .accessibilityHidden(true)
             }
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: minHeight ?? (showsChevron ? 54 : 44))
         .foregroundStyle(.primary)
         .contentShape(Rectangle())
         .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+@available(iOS 18.0, *)
+private extension ContainerValues {
+    @Entry var libraryRowMinHeight: CGFloat? = nil
+}
+
+private struct LibrarySectionRowMinHeight: ViewModifier {
+    let height: CGFloat
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .containerValue(\.libraryRowMinHeight, height)
+                .environment(\.defaultMinListRowHeight, height)
+        } else {
+            content
+                .environment(\.defaultMinListRowHeight, height)
+        }
     }
 }
 
@@ -2333,7 +2361,12 @@ private struct LyricStripPill: View {
     private static let fontSize: CGFloat = 15
     private static let rowHeight: CGFloat = 24
     private static let sidePadding: CGFloat = 22
-    private static let font = PlatformFont.systemFont(ofSize: 15, weight: Font.Weight.semibold.platform)
+    @AppStorage(SettingsManager.Keys.lyricsFontName) private var lyricsFontName = ""
+
+    private var lyricFont: PlatformFont {
+        LyricFont.customPlatformFont(size: Self.fontSize, systemWeight: .semibold)
+            ?? .systemFont(ofSize: Self.fontSize, weight: .semibold)
+    }
 
     /// 一排：整句，或整句里放得下的一段（与安卓 `lyricPlan` 的 row 同构）。
     private struct Row: Identifiable {
@@ -2373,9 +2406,9 @@ private struct LyricStripPill: View {
                 .allowsHitTesting(false)
                 .padding(.horizontal, Self.sidePadding)
                 .padding(.vertical, max(0, (64 - Self.rowHeight * 2) / 2))
-                // 只在歌/行数/宽度变化时重排，不在每帧里量字。
+                // 只在歌/行数/宽度/字体变化时重排，不在每帧里量字。
                 .task(id: signature(width: maxWidth)) {
-                    rows = Self.plan(lines: player.lyrics?.lines ?? [], maxWidth: maxWidth)
+                    rows = Self.plan(lines: player.lyrics?.lines ?? [], maxWidth: maxWidth, font: lyricFont)
                     cursorIndex = cursor
                 }
                 .onReceive(Self.cursorTicker) { _ in
@@ -2389,7 +2422,7 @@ private struct LyricStripPill: View {
     }
 
     private func signature(width: CGFloat) -> String {
-        "\(player.currentTrack?.id ?? -1)|\(player.lyrics?.lines.count ?? 0)|\(Int(width.rounded()))"
+        "\(player.currentTrack?.id ?? -1)|\(player.lyrics?.lines.count ?? 0)|\(Int(width.rounded()))|\(lyricsFontName)"
     }
 
     /// 视口两排：当前排 + 下一排；当前排换到下一排时整体上移一行。
@@ -2401,7 +2434,7 @@ private struct LyricStripPill: View {
         return ZStack(alignment: .top) {
             if rows.isEmpty {
                 Text(placeholderText)
-                    .font(.system(size: Self.fontSize, weight: .semibold))
+                    .font(Font(lyricFont))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: rowAlignment)
                     .frame(height: Self.rowHeight * 2, alignment: .center)
@@ -2445,7 +2478,7 @@ private struct LyricStripPill: View {
                              playing: player.isPlaying && !morphing && !player.showNowPlaying)
         } else {
             Text(row.text.isEmpty ? " " : row.text)
-                .font(.system(size: Self.fontSize, weight: .semibold))
+                .font(Font(lyricFont))
                 .foregroundStyle(isCurrent ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
         }
@@ -2453,7 +2486,7 @@ private struct LyricStripPill: View {
 
     /// 安卓 `lyricPlan`：逐字有的按词折排、没有的按字折排；
     /// 每排记自己的开始时间，拆成几排就按几个时间点上移。
-    private static func plan(lines: [LyricLine], maxWidth: CGFloat) -> [Row] {
+    private static func plan(lines: [LyricLine], maxWidth: CGFloat, font: PlatformFont) -> [Row] {
         guard !lines.isEmpty else { return [] }
         var rows: [Row] = []
         for (n, line) in lines.enumerated() {
@@ -2467,7 +2500,7 @@ private struct LyricStripPill: View {
                 var used: CGFloat = 0
                 var charsBefore = 0
                 for ch in line.text {
-                    let w = measure(String(ch))
+                    let w = measure(String(ch), font: font)
                     if !cur.isEmpty, used + w > maxWidth {
                         chunks.append(cur)
                         starts.append(charsBefore)
@@ -2507,7 +2540,7 @@ private struct LyricStripPill: View {
                 var group: [LyricWord] = []
                 var used: CGFloat = 0
                 for word in words {
-                    let w = measure(word.text)
+                    let w = measure(word.text, font: font)
                     if !group.isEmpty, used + w > maxWidth {
                         rows.append(piece(group, of: line, index: rows.count))
                         group = []
@@ -2536,7 +2569,7 @@ private struct LyricStripPill: View {
                                    words: group))
     }
 
-    private static func measure(_ text: String) -> CGFloat {
+    private static func measure(_ text: String, font: PlatformFont) -> CGFloat {
         guard !text.isEmpty else { return 0 }
         return (text as NSString).size(withAttributes: [.font: font]).width
     }

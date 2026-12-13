@@ -1313,7 +1313,7 @@ final class QQMusicAuth: ObservableObject {
         let id = rawId > 0 ? rawId : (abs(mid.hashValue) % 1_000_000_000 + 1_000_000_000)
         let name = s["name"] as? String ?? s["songname"] as? String ?? "未知歌曲"
         let singers = (s["singer"] as? [[String: Any]] ?? []).map { sg -> [String: Any] in
-            ["id": sg["id"] as? Int ?? 0, "name": sg["name"] as? String ?? ""]
+            ["id": sg["id"] as? Int ?? 0, "name": sg["name"] as? String ?? "", "qqMid": sg["mid"] as? String ?? sg["singermid"] as? String ?? ""]
         }
         let albumObj = s["album"] as? [String: Any]
         let albumId = albumObj?["id"] as? Int ?? s["albumid"] as? Int ?? 0
@@ -1325,7 +1325,7 @@ final class QQMusicAuth: ObservableObject {
             "id": id,
             "name": name,
             "ar": singers,
-            "al": ["id": albumId, "name": albumName, "picUrl": cover],
+            "al": ["id": albumId, "name": albumName, "picUrl": cover, "qqMid": albumMid],
             "dt": dt,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: trackJSON),

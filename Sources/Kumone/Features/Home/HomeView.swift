@@ -508,20 +508,19 @@ struct HomeView: View {
 
     /// 歌曲卡：点一下就从这首歌开始播整个板块。
     private func songCard(_ track: Track, in section: HomeFeedSection) -> some View {
-        Button {
-            player.play(tracks: section.songs, source: .none, startAt: track)
-        } label: {
+        let play = { player.play(tracks: section.songs, source: .none, startAt: track) }
+        return Button(action: play) {
             VStack(alignment: .leading, spacing: 6) {
                 CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(384))
                     .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard,
                                                 style: .continuous))
                 Text(track.name)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Text(track.artistNames)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -529,6 +528,7 @@ struct HomeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .modifier(TrackContextMenu(track: track, onPlay: play))
         .accessibilityLabel(Text("\(track.name) \(track.artistNames)"))
     }
 
@@ -658,7 +658,7 @@ struct HomeView: View {
                     .clipShape(Circle())
                     .overlay(Circle().strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
                 Text(artist.name)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             }
@@ -686,7 +686,7 @@ struct HomeView: View {
             }
             .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
             Text(toplist.name)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
         }
@@ -773,10 +773,10 @@ struct FeatureCard: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 Text(title)
-                    .font(.system(size: 15 * textK, weight: .bold))
+                    .font(.system(size: 16 * textK, weight: .bold))
                     .foregroundStyle(.white)
                 Text(subtitle)
-                    .font(.system(size: 11 * textK))
+                    .font(.system(size: 12 * textK))
                     .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(1)
             }
@@ -839,14 +839,14 @@ struct CoverCardBody: View {
                 }
 
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 14, weight: .medium))
                 .lineLimit(titleLineLimit)
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
                 .frame(maxWidth: flexibleWidth ? .infinity : size, alignment: .leading)
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: flexibleWidth ? .infinity : size, alignment: .leading)

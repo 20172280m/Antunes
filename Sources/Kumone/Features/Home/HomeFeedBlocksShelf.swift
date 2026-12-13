@@ -191,7 +191,7 @@ struct DiscoveryPlatformTabs: View {
                 let active = platform == selected
                 Button { select(platform) } label: {
                     Text(platform.shortBadge)
-                        .font(.system(size: 13, weight: active ? .semibold : .medium))
+                        .font(.system(size: 14, weight: active ? .semibold : .medium))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)

@@ -361,6 +361,7 @@ final class SettingsManager: ObservableObject {
         static let hideTransportWhilePlaying = "settings.hideTransportWhilePlaying"
         static let lyricsFontName = "settings.lyricsFontName"
         static let lyricsFontDisplayName = "settings.lyricsFontDisplayName"
+        static let playerCustomInk = "settings.playerCustomInk.v1"
         static let lyricsColor = "settings.lyricsColor"
         static let lyricsFlow = "settings.lyricsFlow"
         static let lyricsFlowFrom = "settings.lyricsFlowFrom"
@@ -546,6 +547,18 @@ final class SettingsManager: ObservableObject {
     /// 生效的歌词颜色；没自定义过就是 nil，交给调用方用自己的默认色。
     /// 旧版本按外观分别存过，这里把两份里任意一份迁过来，升级不丢设置。
     var lyricInk: Color? { LyricColor.color(hex: lyricsColor) }
+
+    @Published var playerCustomInk: Bool {
+        didSet { UserDefaults.standard.set(playerCustomInk, forKey: Keys.playerCustomInk) }
+    }
+    var usesWhitePlayerLyrics: Bool {
+        #if os(iOS)
+        !playerCustomInk
+        #else
+        false
+        #endif
+    }
+    var playerFlowInk: Bool { !usesWhitePlayerLyrics && lyricsFlowEnabled }
 
     /// 流光字体：按「播放器上看得见的第一句 → 最后一句」把起始色渐变到末尾色。
     /// 开启后优先级高于上面的单色歌词。
@@ -1165,6 +1178,14 @@ final class SettingsManager: ObservableObject {
             storedColor = legacyLight.isEmpty ? legacyDark : legacyLight
             if !storedColor.isEmpty { defaults.set(storedColor, forKey: Keys.lyricsColor) }
         }
+        // One-time player-only switch to white for artwork backgrounds. Re-enable
+        // custom ink to restore the old palette; never overwrite its colors or flow.
+        #if os(iOS)
+        if defaults.object(forKey: Keys.playerCustomInk) == nil {
+            defaults.set(false, forKey: Keys.playerCustomInk)
+        }
+        #endif
+        playerCustomInk = defaults.bool(forKey: Keys.playerCustomInk)
         lyricsColor = storedColor
         lyricsFlowEnabled = defaults.bool(forKey: Keys.lyricsFlow)
         lyricsFlowFrom = defaults.string(forKey: Keys.lyricsFlowFrom) ?? Self.defaultFlowFrom

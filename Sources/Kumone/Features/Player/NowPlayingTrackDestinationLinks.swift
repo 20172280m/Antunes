@@ -9,7 +9,7 @@ struct NowPlayingTrackDestinationLinks: View {
     let onOpenDestination: (Destination) -> Void
 
     private var artists: [ArtistRef] {
-        track.artists.filter { $0.id > 0 && !$0.name.isEmpty }
+        track.artists.filter { ($0.id > 0 || $0.qqMid?.isEmpty == false) && !$0.name.isEmpty }
     }
 
     var body: some View {
@@ -22,7 +22,7 @@ struct NowPlayingTrackDestinationLinks: View {
                         Text(" / ")
                     }
                     Button {
-                        onOpenDestination(.artist(artist.id))
+                        onOpenDestination(track.artistDestination(artist))
                     } label: {
                         Text(artist.name)
                             .contentShape(Rectangle())
@@ -33,12 +33,12 @@ struct NowPlayingTrackDestinationLinks: View {
                 }
             }
 
-            if track.album.id > 0, !track.album.name.isEmpty {
+            if track.album.id > 0 || track.qqAlbumMID != nil, !track.album.name.isEmpty {
                 if !track.artistNames.isEmpty {
                     Text(" — ")
                 }
                 Button {
-                    onOpenDestination(.album(track.album.id))
+                    onOpenDestination(track.albumDestination)
                 } label: {
                     Text(track.album.name)
                         .contentShape(Rectangle())

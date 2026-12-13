@@ -1,5 +1,15 @@
 import SwiftUI
 
+private struct PlayerBackdropInkKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+extension EnvironmentValues {
+    var playerBackdropInk: Color? {
+        get { self[PlayerBackdropInkKey.self] }
+        set { self[PlayerBackdropInkKey.self] = newValue }
+    }
+}
+
 /// Immersive full-window now-playing page: artwork-tinted gradient backdrop,
 /// large artwork on the left, big synced lyrics on the right.
 struct NowPlayingView: View {
@@ -18,7 +28,33 @@ struct NowPlayingView: View {
     #endif
 
     #if os(iOS)
+    var backgroundColorScheme: ColorScheme = .dark
+    @AppStorage("player.artworkFlow") private var artworkFlow = true
     @State private var loadedArtwork = CachedImageState()
+    @State private var lyricBackdropLightness = 0.0
+    // Sample the cover once, not every animation frame. The static gradient is dark.
+    private var backdropInk: Color {
+        let gain = backgroundColorScheme == .dark ? 0.73 : 0.98
+        return artworkFlow && lyricBackdropLightness * gain > 0.50 ? .black : .white
+    }
+    private static func artworkLightness(_ image: PlatformImage) -> Double {
+        guard let cg = image.cgImageRef else { return 0 }
+        var pixels = [UInt8](repeating: 0, count: 12 * 12 * 4)
+        return pixels.withUnsafeMutableBytes { bytes -> Double in
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let ctx = CGContext(data: bytes.baseAddress, width: 12, height: 12,
+                    bitsPerComponent: 8, bytesPerRow: 48, space: space,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+            else { return 0 }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 12, height: 12))
+            var total = 0.0
+            for i in stride(from: 0, to: bytes.count, by: 4) {
+                total += Double(bytes[i]) * 0.299 + Double(bytes[i+1]) * 0.587 + Double(bytes[i+2]) * 0.114
+            }
+            return total / (144 * 255)
+        }
+    }
     @State private var loadedArtworkColors: ArtworkColors = .fallback
     #endif
     @State private var showLyricsOnMobile = false
@@ -67,6 +103,7 @@ struct NowPlayingView: View {
             // stretch the ZStack and push the corner overlays off-screen.
             .frame(width: geo.size.width)
             #if os(iOS)
+            .environment(\.playerBackdropInk, backdropInk)
             .overlayPreferenceValue(CompactVolumeButtonAnchorKey.self) { anchor in
                 volumeLayer(buttonAnchor: anchor)
             }
@@ -232,7 +269,22 @@ struct NowPlayingView: View {
         #endif
     }
 
-    private var backdrop: some View {
+    @ViewBuilder private var backdrop: some View {
+        #if os(iOS)
+        if artworkFlow {
+            PlayerFlowArtwork(key: player.currentTrack?.album.picUrl, preview: artworkImage,
+                              colors: colors, playing: player.isPlaying)
+                .environment(\.colorScheme, backgroundColorScheme)
+                .background(ArtworkRotationObserver().allowsHitTesting(false))
+        } else {
+            staticBackdrop
+        }
+        #else
+        staticBackdrop
+        #endif
+    }
+
+    private var staticBackdrop: some View {
         ZStack {
             LinearGradient(
                 colors: [colors.primary, colors.secondary],
@@ -257,6 +309,7 @@ struct NowPlayingView: View {
     }
 
     private func loadArtwork() async {
+        lyricBackdropLightness = 0
         loadedArtworkColors = .fallback
         guard let urlString = player.currentTrack?.album.picUrl,
               let url = currentArtworkURL else {
@@ -272,6 +325,7 @@ struct NowPlayingView: View {
 
     private func applyArtwork(_ image: PlatformImage, for url: URL, cacheKey: String) {
         guard !Task.isCancelled, currentArtworkURL == url else { return }
+        lyricBackdropLightness = Self.artworkLightness(image)
         loadedArtwork.finish(image, for: url)
         loadedArtworkColors = ArtworkPalette.extract(from: image, cacheKey: cacheKey)
     }
@@ -979,15 +1033,15 @@ struct NowPlayingView: View {
     ) -> some View {
         Group {
             if settings.openAlbumOnArtworkClick,
-               let album = player.currentTrack?.album, album.id > 0, !album.name.isEmpty {
+               let track = player.currentTrack, track.album.id > 0 || track.qqAlbumMID != nil, !track.album.name.isEmpty {
                 Button {
-                    onOpenDestination(.album(album.id))
+                    onOpenDestination(track.albumDestination)
                 } label: {
                     artworkSurface(size: size, shadowRadius: shadowRadius, cornerRadius: cornerRadius)
                 }
                 .buttonStyle(.plain)
                 .noFocusRing()
-                .accessibilityLabel("打开专辑：\(album.name)")
+                .accessibilityLabel("打开专辑：\(track.album.name)")
             } else {
                 artworkSurface(size: size, shadowRadius: shadowRadius, cornerRadius: cornerRadius)
             }
@@ -1336,12 +1390,12 @@ struct NowPlayingView: View {
         PlayerLyricsList(
             topInset: topInset,
             bottomInset: bottomInset,
-            horizontalPadding: horizontalPadding
+            horizontalPadding: horizontalPadding,
+            isPlayerPage: true
         )
     }
 
 }
-
 
 /// The main lyric line. Renders karaoke-style per-character highlighting from
 /// verbatim (`yrc`) timings, driven live by the player, when the line is active
@@ -1370,7 +1424,14 @@ struct LyricMainText: View {
     /// 流光字体给这一行算出的色带片段；有值时压过单色歌词。
     var flow: LyricFlowSlice? = nil
 
-    private var flowColor: Color? { flow?.head }
+    var isPlayerPage = true
+    @Environment(\.playerBackdropInk) private var backdropInk
+    private var whiteInk: Bool { isPlayerPage && settings.usesWhitePlayerLyrics }
+    private var solidPlayerInk: Color? {
+        guard isPlayerPage, let backdropInk, !settings.playerFlowInk else { return nil }
+        return whiteInk ? backdropInk : (settings.lyricInk ?? backdropInk)
+    }
+    private var flowColor: Color? { whiteInk ? nil : flow?.head }
 
     @EnvironmentObject private var player: PlayerService
     @Environment(\.colorScheme) private var scheme
@@ -1404,15 +1465,15 @@ struct LyricMainText: View {
                 let alphas = Self.alphas(for: line, words: words, at: player.livePlaybackTime)
                 if singleLine {
                     Text(Self.compactWipe(line.text, alphas: alphas,
-                                          color: flowColor ?? settings.lyricInk ?? highlightColor))
+                                          color: solidPlayerInk ?? (flowColor ?? settings.lyricInk ?? highlightColor)))
                         .font(.system(size: scaledSize, weight: weight))
                         .lineLimit(1)
                         .multilineTextAlignment(.center)
                 } else {
                     LyricText(
                         line: line, size: scaledSize, weight: weight,
-                        color: flowColor ?? highlightColor,
-                        usesSettingsInk: flowColor == nil, alignment: alignment, alphas: alphas
+                        color: solidPlayerInk ?? flowColor ?? highlightColor,
+                        usesSettingsInk: solidPlayerInk == nil && !whiteInk && flowColor == nil, alignment: alignment, alphas: alphas
                     )
                 }
             }
@@ -1420,8 +1481,9 @@ struct LyricMainText: View {
         } else {
             LyricText(
                 line: line, size: scaledSize, weight: weight,
-                color: flowColor ?? highlightColor.opacity(isActive ? 1 : inactiveOpacity),
-                usesSettingsInk: flowColor == nil, alignment: alignment
+                color: solidPlayerInk?.opacity(isActive ? 1 : 0.28)
+                    ?? (flowColor ?? highlightColor.opacity(isActive ? 1 : inactiveOpacity)),
+                usesSettingsInk: solidPlayerInk == nil && !whiteInk && flowColor == nil, alignment: alignment
             )
         }
     }
@@ -1476,6 +1538,15 @@ struct LyricMainText: View {
 
 #if os(iOS)
 private struct IOSImmersiveLyricsColumn: View {
+    @Environment(\.playerBackdropInk) private var backdropInk
+    private var annotationInk: Color {
+        #if os(iOS)
+        if let backdropInk, !settings.playerFlowInk {
+            return settings.usesWhitePlayerLyrics ? backdropInk : (settings.lyricInk ?? backdropInk)
+        }
+        #endif
+        return .white
+    }
     var isVisible = true
 
     @EnvironmentObject private var player: PlayerService
@@ -1503,7 +1574,7 @@ private struct IOSImmersiveLyricsColumn: View {
                                 lyricLine(
                                     line,
                                     isActive: line.id == activeIndex,
-                                    flow: settings.lyricsFlowEnabled ? flowSlice(for: line.id) : nil
+                                    flow: settings.playerFlowInk ? flowSlice(for: line.id) : nil
                                 )
                                 .id(line.id)
                                 .background(GeometryReader { geo in
@@ -1632,7 +1703,7 @@ private struct IOSImmersiveLyricsColumn: View {
                 if settings.lyricsAnnotation == .romaji, let romaji = line.romaji {
                     Text(romaji)
                         .font(.system(size: isActive ? 15 : 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(isActive ? 0.75 : 0.4))
+                        .foregroundStyle(annotationInk.opacity(isActive ? 0.75 : 0.4))
                 }
 
                 LyricMainText(
@@ -1648,13 +1719,13 @@ private struct IOSImmersiveLyricsColumn: View {
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
                         .font(.system(size: isActive ? 16 : 14, weight: .medium))
-                        .foregroundStyle(.white.opacity(isActive ? 0.75 : 0.4))
+                        .foregroundStyle(annotationInk.opacity(isActive ? 0.75 : 0.4))
                 }
             }
             .multilineTextAlignment(settings.lyricsAlignment.textAlignment)
             .frame(maxWidth: .infinity, alignment: settings.lyricsAlignment.frameAlignment)
             .contentShape(Rectangle())
-            .opacity(isActive || isUserScrolling ? 1 : 0.78)
+            .opacity(settings.playerFlowInk && !isActive && !isUserScrolling ? 0.78 : 1)
             .scaleEffect(isActive ? 1.02 : 1.0, anchor: settings.lyricsAlignment.scaleAnchor)
         }
         .buttonStyle(.plain)
@@ -1698,6 +1769,7 @@ private struct ImmersiveArtworkFramePreferenceKey: PreferenceKey {
 }
 
 private struct CompactTrackHeader: View {
+    @AppStorage("player.artworkFlow") private var artworkFlow = true
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var settings: SettingsManager
@@ -1804,10 +1876,14 @@ private struct CompactTrackHeader: View {
                         } label: {
                             Label("歌词来源", systemImage: "text.quote")
                         }
+                        Divider()
                         Button {
                             showLyricSize = true
                         } label: {
                             Label("歌词显示", systemImage: "textformat.size")
+                        }
+                        Toggle(isOn: $artworkFlow) {
+                            Label("背景流光", systemImage: "sparkles")
                         }
                         Toggle(isOn: $settings.hideTransportWhilePlaying) {
                             Label("播放时收起操控栏", systemImage: "rectangle.compress.vertical")
@@ -1839,8 +1915,7 @@ private struct CompactTrackHeader: View {
 
                         Menu {
                             Button {
-                                if player.repeatMode == .one { player.repeatMode = .all }
-                                if !player.shuffleEnabled { player.toggleShuffle() }
+                                player.applyPlaybackMode(.shuffle)
                             } label: {
                                 if player.repeatMode != .one && player.shuffleEnabled {
                                     Label("随机播放", systemImage: "checkmark")
@@ -1850,8 +1925,7 @@ private struct CompactTrackHeader: View {
                             }
 
                             Button {
-                                if player.shuffleEnabled { player.toggleShuffle() }
-                                player.repeatMode = .all
+                                player.applyPlaybackMode(.loopAll)
                             } label: {
                                 if player.repeatMode != .one && !player.shuffleEnabled {
                                     Label("列表循环", systemImage: "checkmark")
@@ -1861,8 +1935,7 @@ private struct CompactTrackHeader: View {
                             }
 
                             Button {
-                                if player.shuffleEnabled { player.toggleShuffle() }
-                                player.repeatMode = .one
+                                player.applyPlaybackMode(.loopOne)
                             } label: {
                                 if player.repeatMode == .one {
                                     Label("单曲循环", systemImage: "checkmark")
@@ -2105,6 +2178,15 @@ private struct Triangle: Shape {
 #endif
 
 private struct IOSMinimalLyricsColumn: View {
+    @Environment(\.playerBackdropInk) private var backdropInk
+    private var annotationInk: Color {
+        #if os(iOS)
+        if let backdropInk, !settings.playerFlowInk {
+            return settings.usesWhitePlayerLyrics ? backdropInk : (settings.lyricInk ?? backdropInk)
+        }
+        #endif
+        return .white
+    }
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var clock = PlayerService.shared.clock
     @EnvironmentObject private var settings: SettingsManager
@@ -2137,7 +2219,7 @@ private struct IOSMinimalLyricsColumn: View {
                                         isActive: line.id == activeIndex,
                                         isSelected: line.id == selectedIndex,
                                         availableWidth: geometry.size.width,
-                                        flow: settings.lyricsFlowEnabled
+                                        flow: settings.playerFlowInk
                                             ? flowSlice(for: line.id, height: geometry.size.height)
                                             : nil
                                     ) {
@@ -2426,7 +2508,7 @@ private struct IOSMinimalLyricsColumn: View {
                 if settings.lyricsAnnotation == .romaji, let romaji = line.romaji {
                     Text(romaji)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(isActive ? 0.7 : 0.35))
+                        .foregroundStyle(annotationInk.opacity(isActive ? 0.7 : 0.35))
                         .fixedSize(horizontal: false, vertical: true)
                         .scaleEffect(isActive ? 1.02 : 12.0 / 13.0, anchor: settings.lyricsAlignment.scaleAnchor)
                 }
@@ -2444,7 +2526,7 @@ private struct IOSMinimalLyricsColumn: View {
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(isActive ? 0.7 : 0.35))
+                        .foregroundStyle(annotationInk.opacity(isActive ? 0.7 : 0.35))
                         .fixedSize(horizontal: false, vertical: true)
                         .scaleEffect(isActive ? 1.02 : 12.0 / 13.0, anchor: settings.lyricsAlignment.scaleAnchor)
                 }
@@ -2478,6 +2560,7 @@ private struct MinimalLyricCentersKey: PreferenceKey {
 // MARK: - Minimal track info row
 
 private struct MinimalTrackInfoRow: View {
+    @AppStorage("player.artworkFlow") private var artworkFlow = true
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var settings: SettingsManager
@@ -2604,10 +2687,14 @@ private struct MinimalTrackInfoRow: View {
             } label: {
                 Label("歌词来源", systemImage: "text.quote")
             }
+            Divider()
             Button {
                 showLyricSize = true
             } label: {
                 Label("歌词显示", systemImage: "textformat.size")
+            }
+            Toggle(isOn: $artworkFlow) {
+                Label("背景流光", systemImage: "sparkles")
             }
             Toggle(isOn: $settings.hideTransportWhilePlaying) {
                 Label("播放时收起操控栏", systemImage: "rectangle.compress.vertical")
@@ -2740,8 +2827,7 @@ private struct MinimalTransportControls: View {
     private var playbackModeIcon: String {
         if player.shuffleEnabled { return "shuffle" }
         switch player.repeatMode {
-        case .off: return "repeat"
-        case .all: return "repeat"
+        case .off, .all: return "repeat"
         case .one: return "repeat.1"
         }
     }
@@ -2755,8 +2841,7 @@ private struct MinimalTransportControls: View {
     private var playbackModeLabel: LocalizedStringKey {
         if player.shuffleEnabled { return "随机播放" }
         switch player.repeatMode {
-        case .off: return "顺序播放"
-        case .all: return "列表循环"
+        case .off, .all: return "列表循环"
         case .one: return "单曲循环"
         }
     }
@@ -3207,6 +3292,15 @@ private struct NowPlayingElapsedTime: View {
 /// between the track meta and the transport controls on compact layouts.
 /// Tapping opens the full lyrics page.
 struct MiniLyricsView: View {
+    @Environment(\.playerBackdropInk) private var backdropInk
+    private var annotationInk: Color {
+        #if os(iOS)
+        if let backdropInk, !settings.playerFlowInk {
+            return settings.usesWhitePlayerLyrics ? backdropInk : (settings.lyricInk ?? backdropInk)
+        }
+        #endif
+        return .white
+    }
     var isVisible = true
     let onOpen: () -> Void
 
@@ -3252,7 +3346,7 @@ struct MiniLyricsView: View {
     /// 横屏精简歌词只有三行，流光就按整条色带铺：上一行的头一个字取起始色、
     /// 下一行的最后一个字取末尾色，中间三行都在色带上。
     private var miniFlow: LyricFlowSlice? {
-        settings.lyricsFlowEnabled ? LyricFlowSlice(ramp: settings.flowRamp, start: 0, end: 1) : nil
+        settings.playerFlowInk ? LyricFlowSlice(ramp: settings.flowRamp, start: 0, end: 1) : nil
     }
 
     private func line(_ line: LyricLine?, emphasized: Bool) -> some View {
@@ -3280,7 +3374,7 @@ struct MiniLyricsView: View {
     private func plainLine(_ line: LyricLine?, emphasized: Bool) -> some View {
         Text(line?.text.isEmpty == false ? line!.text : " ")
             .font(.system(size: emphasized ? 17 : 14, weight: emphasized ? .bold : .medium))
-            .foregroundStyle(.white.opacity(emphasized ? 1 : 0.45))
+            .foregroundStyle(annotationInk.opacity(emphasized ? 1 : (backdropInk == nil ? 0.45 : 0.28)))
             .lineLimit(1)
             .multilineTextAlignment(.center)
     }

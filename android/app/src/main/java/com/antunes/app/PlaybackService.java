@@ -53,10 +53,10 @@ public class PlaybackService extends Service {
     PowerManager.WakeLock transitionWakeLock;
     volatile JSONArray queue = new JSONArray();
     /** 上一次成功送进播放器的地址，冷启动续播时优先用它（网络差也能立刻出声）。 */
-    String lastPlayedUrl = "";
+    volatile String lastPlayedUrl = "";
     String lastPlayedMime = "";
     String lastPlayedQuality = "";
-    String lastPlayedCacheKey = "";
+    volatile String lastPlayedCacheKey = "";
     long lastPlayedTrackId = 0;
     volatile int index = 0;
     volatile String mode = "list", error = "";
@@ -258,6 +258,19 @@ public class PlaybackService extends Service {
             if ("radio".equals(action)) {
                 startRadio(intent.getStringExtra("radioPlatform"), intent.getStringExtra("sceneMode"),
                            intent.getIntExtra("sceneId", -1));
+            } else if ("radioInsert".equals(action)) {
+                if (radio != null) try {
+                    JSONObject track = new JSONArray(intent.getStringExtra("queue")).getJSONObject(0);
+                    if (track.optLong("id") == 0 || radio.buffer.inserted.size() >= 1999) throw new JSONException("invalid queue");
+                    radio.buffer.inserted.add(track);
+                    changed();
+                } catch (JSONException e) { error = "播放队列无效"; changed(); }
+            } else if ("radioJump".equals(action)) {
+                int n = (int) intent.getLongExtra("value", -1);
+                if (radio != null && !radioWaiting && n > 0 && n <= radio.buffer.inserted.size()) {
+                    radio.buffer.inserted.subList(0, n - 1).clear();
+                    nextRadio(false);
+                }
             } else if ("radioTrash".equals(action)) {
                 if (radio != null) nextRadio(true);
             } else if ("queue".equals(action)) {
@@ -331,7 +344,12 @@ public class PlaybackService extends Service {
             else if ("sleep".equals(action)) { long mins = intent.getLongExtra("value",0); sleepAt=mins > 0 ? System.currentTimeMillis()+mins*60000 : 0; changed(); }
             else if ("remove".equals(action)) {
                 int n=(int)intent.getLongExtra("value",-1);
-                if (n >= 0 && n < queue.length() && n != index) { queue.remove(n); if(n<index)index--; persist(); changed(); }
+                if (radio != null) {
+                    if (n > 0 && n <= radio.buffer.inserted.size()) {
+                        radio.buffer.inserted.remove(n - 1);
+                        changed();
+                    }
+                } else if (n >= 0 && n < queue.length() && n != index) { queue.remove(n); if(n<index)index--; persist(); changed(); }
             }
         }
         return START_NOT_STICKY;
@@ -626,6 +644,29 @@ public class PlaybackService extends Service {
         return "custom_" + platform + "_" + trackId + "_" + cacheQuality(quality);
     }
 
+    // A manual clear uses Media3's index, never deletes its directory or download files.
+    static synchronized void clearSongCache(Context context) throws Exception {
+        PlaybackService active = current;
+        if (active != null && active.loading) throw new java.io.IOException("正在加载歌曲，请稍后重试");
+        String playingUrl = active == null ? "" : active.lastPlayedUrl;
+        String playingKey = active == null ? "" : active.lastPlayedCacheKey;
+        SimpleCache cache = sharedCache(context);
+        for (String key : new java.util.ArrayList<>(cache.getKeys())) {
+            if (!key.equals(playingKey) && !key.equals(playingUrl)) cache.removeResource(key);
+        }
+        // Remove only the custom playback lookup, not source definitions.
+        File index = new File(context.getFilesDir(), CUSTOM_CACHE_INDEX);
+        if (index.isFile() && !index.delete()) throw new java.io.IOException("音源缓存索引清理失败");
+        File folder = new File(context.getCacheDir(), "qishui_audio");
+        File[] files = folder.listFiles();
+        if (files != null) for (File file : files) {
+            if (!file.getName().matches("[a-fA-F0-9]{32}[.]m4a") || !file.isFile()) continue;
+            if (android.net.Uri.fromFile(file).toString().equals(playingUrl)) continue;
+            if (new File(folder, file.getName() + ".enc").exists()) continue;
+            if (!file.delete() && file.exists()) throw new java.io.IOException("部分歌曲缓存清理失败");
+        }
+    }
+
     private File customCacheFile() { return new File(getFilesDir(), CUSTOM_CACHE_INDEX); }
 
     private JSONObject customCacheIndex() {
@@ -637,6 +678,10 @@ public class PlaybackService extends Service {
     }
 
     private void saveCustomCacheIndex(JSONObject index) {
+        synchronized (PlaybackService.class) { writeCustomCacheIndex(index); }
+    }
+
+    private void writeCustomCacheIndex(JSONObject index) {
         try {
             File tmp = new File(getFilesDir(), CUSTOM_CACHE_INDEX + ".tmp");
             java.nio.file.Files.write(tmp.toPath(), index.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -882,98 +927,9 @@ public class PlaybackService extends Service {
             JSONObject playingTrack = queue.optJSONObject(index);
             lastPlayedTrackId = playingTrack == null ? 0 : playingTrack.optLong("id");
             releasePlayer();
-            DataSource.Factory dsFactory;
-            if (isLocal) {
-                dsFactory = new DefaultDataSource.Factory(this);
-            } else {
-                DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(15000)
-                    .setReadTimeoutMs(30000);
-                Map<String, String> headers = new HashMap<>();
-                if (referer != null && !referer.isEmpty()) headers.put("Referer", referer);
-                if (cookie != null && !cookie.isEmpty()) headers.put("Cookie", cookie);
-                if (!headers.isEmpty()) httpFactory.setDefaultRequestProperties(headers);
-                dsFactory = alternate ? httpFactory : new CacheDataSource.Factory()
-                    .setCache(sharedCache(this))
-                    .setUpstreamDataSourceFactory(httpFactory)
-                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
-            }
-
-            ExoPlayer exo = new ExoPlayer.Builder(this)
-                .setWakeMode(C.WAKE_MODE_NETWORK)
-                .build();
-            exo.setVolume(ducked ? .2f : 1f);
-            // 帧精确跳转：确保无损/Hi-Res/母带 FLAC 在边下边播与任意 seek 时，声音与进度条、歌词严格对齐。
-            exo.setSeekParameters(SeekParameters.EXACT);
-            exo.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false);
-
-            exo.addListener(new Player.Listener() {
-                @Override public void onPlaybackStateChanged(int playbackState) {
-                    if (exo != player || token != generation) return;
-                    if (playbackState == Player.STATE_READY) {
-                        if (radio != null) radioFailures = 0;
-                        boolean firstReady = !prepared;
-                        prepared = true;
-                        loading = false;
-                        releaseTransitionWakeLock();
-                        if (firstReady) {
-                            applyEQ();
-                            if (initialSeekMs > 0) {
-                                exo.seekTo(initialSeekMs);
-                            }
-                        }
-                        updateSnapshot();
-                        showNotification();
-                        changed();
-                    } else if (playbackState == Player.STATE_BUFFERING) {
-                        loading = true;
-                        updateSnapshot();
-                        changed();
-                    } else if (playbackState == Player.STATE_ENDED) {
-                        updateSnapshot();
-                        next(1, true);
-                    }
-                }
-
-                @Override public void onIsPlayingChanged(boolean playing) {
-                    if (exo != player || token != generation) return;
-                    updateSnapshot();
-                    showNotification();
-                    changed();
-                }
-
-                @Override public void onPlayerError(PlaybackException err) {
-                    if (exo != player || token != generation) return;
-                    PlaybackSources sources = new PlaybackSources(PlaybackService.this);
-                    if (playedLocal) {
-                        load(Math.max(initialSeekMs,currentPositionMs()),true,false,null);
-                        return;
-                    }
-                    if (customPlaybackFile == null && (alternate || sources.mode().isAuto())) {
-                        load(Math.max(initialSeekMs,currentPositionMs()),true,true,null);
-                        return;
-                    }
-                    if (radio != null && !radioPaused && ++radioFailures < 5) { nextRadio(false); return; }
-                    prepared = false;
-                    loading = false;
-                    releaseTransitionWakeLock();
-                    error = "音频播放失败 (" + err.errorCode + ")";
-                    updateSnapshot();
-                    showNotification();
-                    changed();
-                }
-            });
-
-            MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
-            if (mimeType != null && !mimeType.isEmpty()) itemBuilder.setMimeType(mimeType);
-            if (cacheKey != null && !cacheKey.isEmpty()) itemBuilder.setCustomCacheKey(cacheKey);
-            MediaSource source = new DefaultMediaSourceFactory(dsFactory).createMediaSource(itemBuilder.build());
-
-            player = exo;
-            exo.setMediaSource(source);
+            ExoPlayer exo=makeDeck(url,isLocal,mimeType,referer,cookie,cacheKey,alternate);
+            player=exo;
+            listenDeck(exo,token,initialSeekMs,alternate);
             exo.prepare();
             if (audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
                 exo.setPlayWhenReady(true);
@@ -1009,7 +965,7 @@ public class PlaybackService extends Service {
         if (station == null || radioWaiting) return;
         radioPaused = false;
         JSONObject currentTrack = queue.optJSONObject(index);
-        if (currentTrack != null && "qishui".equals(station.platform)) {
+        if (!station.buffer.playingInsertion() && currentTrack != null && "qishui".equals(station.platform)) {
             String id = currentTrack.optString("qishuiTrackId");
             if (!id.isEmpty() && (currentPositionMs() > 0 || reject)) try {
                 station.played.put(new JSONObject().put("media_id", id).put("type", "track")
@@ -1017,7 +973,7 @@ public class PlaybackService extends Service {
                 while (station.played.length() > 24) station.played.remove(0);
             } catch (JSONException ignored) {}
         }
-        if (reject) {
+        if (reject && !station.buffer.playingInsertion()) {
             station.buffer.rejectCurrent();
             if ("netease".equals(station.platform) && currentTrack != null && api.loggedIn()) {
                 long trackID = currentTrack.optLong("id");
@@ -1158,6 +1114,8 @@ public class PlaybackService extends Service {
     }
 
     void next(int direction, boolean ended) {
+        if(ended&&direction>0&&promoteMix())return;
+        cancelMix();
         if (radio != null) { nextRadio(direction < 0); return; }
         if(queue.length()==0)return;
         if(ended && "single".equals(mode)) {seek(0);resume();return;}
@@ -1222,6 +1180,7 @@ public class PlaybackService extends Service {
     }
 
     void pause() {
+        cancelMix();
         if (radio != null) radioPaused = true;
         if (player != null) player.setPlayWhenReady(false);
         updateSnapshot();
@@ -1233,10 +1192,13 @@ public class PlaybackService extends Service {
     }
 
     void seek(long pos) {
+        cancelMix();
         if (player != null) {
             long dur = player.getDuration();
             long target = dur > 0 ? Math.max(0, Math.min(pos, dur)) : Math.max(0, pos);
             player.seekTo(target);
+            retryMix=0;
+            updateMix(target);
             lastPositionMs = target;
             lastSnapshotAtMs = SystemClock.elapsedRealtime();
         }
@@ -1305,7 +1267,14 @@ public class PlaybackService extends Service {
 
     JSONObject state() {
         JSONObject s=new JSONObject();
-        try { s.put("queue",queue).put("index",index).put("fm",radio != null).put("liveRadio",radio != null)
+        RadioStation station = radio;
+        JSONArray visible = queue;
+        if (station != null && queue.length() > 0 && !station.buffer.inserted.isEmpty()) {
+            visible = new JSONArray().put(queue.optJSONObject(index));
+            for (JSONObject item : station.buffer.inserted) visible.put(item);
+        }
+        try { s.put("queue",visible).put("index",index).put("radioInserted",station != null && station.buffer.playingInsertion())
+            .put("fm",radio != null).put("liveRadio",radio != null)
             .put("radioPlatform",radio == null ? "" : radio.platform).put("radioScene",radio == null ? "" : radio.sceneMode)
             .put("playing",isPlaying()).put("loading",loading).put("error",error).put("mode",mode).put("sleepAt",sleepAt).put("position",currentPositionMs()).put("duration",currentDurationMs()).put("quality",servedQuality).put("platform",servedPlatform).put("sourcePlatform",servedSourcePlatform).put("borrowed",borrowedPlatform).put("local",playedLocal); } catch(Exception ignored){}
         return s;
@@ -1332,6 +1301,7 @@ public class PlaybackService extends Service {
                 updateSession();
                 if(System.currentTimeMillis()-lastPersistAt>3000){lastPersistAt=System.currentTimeMillis();persist();}
             }
+            updateMix();
             handler.postDelayed(this,250);
         }
     };
@@ -1363,27 +1333,62 @@ public class PlaybackService extends Service {
 
     PendingIntent pending(String action,int id){return PendingIntent.getService(this,id,new Intent(this,PlaybackService.class).putExtra("action",action),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);}
 
-    void applyEQ(){
-        if(player==null||!prepared)return;
-        int sessionId = player.getAudioSessionId();
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return;
-        try{
-            if(equalizer!=null)equalizer.release();
-            equalizer=new Equalizer(0,sessionId);
-            android.content.SharedPreferences p=getSharedPreferences("player",MODE_PRIVATE);
-            JSONArray levels=new JSONArray(p.getString("eq","[]"));
-            short[] range=equalizer.getBandLevelRange();
-            for(short b=0;b<equalizer.getNumberOfBands();b++) {
-                double frequency=equalizer.getCenterFreq(b)/1000.0;
-                double[] centers={31,62,125,250,500,1000,2000,4000,8000,16000}; int nearest=0;
-                for(int i=1;i<centers.length;i++)if(Math.abs(Math.log(frequency/centers[i]))<Math.abs(Math.log(frequency/centers[nearest])))nearest=i;
-                int db=levels.optInt(nearest,0)*100;equalizer.setBandLevel(b,(short)Math.max(range[0],Math.min(range[1],db)));
+    private Equalizer buildEqualizer(ExoPlayer target, boolean reportError) {
+        if (target == null) return null;
+        android.content.SharedPreferences p = getSharedPreferences("player", MODE_PRIVATE);
+        if (!p.getBoolean("eqEnabled", false)) return null;
+        int sessionId = target.getAudioSessionId();
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return null;
+        try {
+            Equalizer eq = new Equalizer(0, sessionId);
+            JSONArray levels = new JSONArray(p.getString("eq", "[]"));
+            short[] range = eq.getBandLevelRange();
+            for (short b = 0; b < eq.getNumberOfBands(); b++) {
+                double frequency = eq.getCenterFreq(b) / 1000.0;
+                double[] centers = {31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
+                int nearest = 0;
+                for (int i = 1; i < centers.length; i++) {
+                    if (Math.abs(Math.log(frequency / centers[i])) < Math.abs(Math.log(frequency / centers[nearest]))) nearest = i;
+                }
+                int db = levels.optInt(nearest, 0) * 100;
+                eq.setBandLevel(b, (short) Math.max(range[0], Math.min(range[1], db)));
             }
-            equalizer.setEnabled(p.getBoolean("eqEnabled",false));
-        }catch(Exception e){error="当前设备不支持音效处理";changed();}
+            eq.setEnabled(true);
+            return eq;
+        } catch (Exception e) {
+            if (reportError) {
+                error = "当前设备不支持音效处理";
+                changed();
+            }
+            return null;
+        }
+    }
+
+    void applyEQ(){
+        if (equalizer != null) { equalizer.release(); equalizer = null; }
+        if (player == null || !prepared) return;
+        equalizer = buildEqualizer(player, true);
+    }
+
+    private final List<Runnable> pendingCleanups = new ArrayList<>();
+    private void retireOutgoing(ExoPlayer oldPlayer, Equalizer oldEq, CustomAudioFiles.Lease oldLease) {
+        if (oldPlayer == null && oldEq == null && oldLease == null) return;
+        final Runnable[] box = new Runnable[1];
+        Runnable cleanup = () -> {
+            pendingCleanups.remove(box[0]);
+            if (oldEq != null) { try { oldEq.release(); } catch (Exception ignored) {} }
+            if (oldPlayer != null) {
+                try { oldPlayer.stop(); oldPlayer.release(); } catch (Exception ignored) {}
+            }
+            if (oldLease != null) { try { oldLease.close(); } catch (Exception ignored) {} }
+        };
+        box[0] = cleanup;
+        pendingCleanups.add(cleanup);
+        handler.postDelayed(cleanup, 180);
     }
 
     void releasePlayer(){
+        cancelMix();retryMix=0;
         if(equalizer!=null){equalizer.release();equalizer=null;}
         if(player!=null){player.release();player=null;}
         if(customPlaybackFile!=null){customPlaybackFile.close();customPlaybackFile=null;}
@@ -1394,9 +1399,12 @@ public class PlaybackService extends Service {
     @Override public void onDestroy(){
         radio = null;
         radioWorker.shutdownNow();
+        mixWorker.shutdownNow();
         persist();
         generation++;
         handler.removeCallbacksAndMessages(null);
+        for (Runnable r : new ArrayList<>(pendingCleanups)) r.run();
+        pendingCleanups.clear();
         releaseTransitionWakeLock();
         releasePlayer();
         worker.shutdownNow();
@@ -1405,5 +1413,419 @@ public class PlaybackService extends Service {
         try{unregisterReceiver(noisy);}catch(Exception ignored){}
         current=null;
         super.onDestroy();
+    }
+
+    private ExoPlayer makeDeck(String url,boolean isLocal,String mimeType,String referer,String cookie,String cacheKey,boolean alternate) {
+            DataSource.Factory dsFactory;
+            if (isLocal) {
+                dsFactory = new DefaultDataSource.Factory(this);
+            } else {
+                DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(15000)
+                    .setReadTimeoutMs(30000);
+                Map<String, String> headers = new HashMap<>();
+                if (referer != null && !referer.isEmpty()) headers.put("Referer", referer);
+                if (cookie != null && !cookie.isEmpty()) headers.put("Cookie", cookie);
+                if (!headers.isEmpty()) httpFactory.setDefaultRequestProperties(headers);
+                dsFactory = alternate ? httpFactory : new CacheDataSource.Factory()
+                    .setCache(sharedCache(this))
+                    .setUpstreamDataSourceFactory(httpFactory)
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+            }
+
+            ExoPlayer exo = new ExoPlayer.Builder(this, ArtworkSpectrum.renderers(this))
+                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .build();
+            exo.setVolume(ducked ? .2f : 1f);
+            // 帧精确跳转：确保无损/Hi-Res/母带 FLAC 在边下边播与任意 seek 时，声音与进度条、歌词严格对齐。
+            exo.setSeekParameters(SeekParameters.EXACT);
+            exo.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), false);
+
+            MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
+            if (mimeType != null && !mimeType.isEmpty()) itemBuilder.setMimeType(mimeType);
+            if (cacheKey != null && !cacheKey.isEmpty()) itemBuilder.setCustomCacheKey(cacheKey);
+            MediaSource source = new DefaultMediaSourceFactory(dsFactory).createMediaSource(itemBuilder.build());
+
+            exo.setMediaSource(source);
+            return exo;
+    }
+    private void listenDeck(ExoPlayer exo,long token,long initialSeekMs,boolean alternate) {
+            exo.addListener(new Player.Listener() {
+                @Override public void onPlaybackStateChanged(int playbackState) {
+                    if (exo != player || token != generation) return;
+                    if (playbackState == Player.STATE_READY) {
+                        if (radio != null) radioFailures = 0;
+                        boolean firstReady = !prepared;
+                        prepared = true;
+                        loading = false;
+                        releaseTransitionWakeLock();
+                        if (firstReady) {
+                            applyEQ();
+                            if (initialSeekMs > 0) {
+                                exo.seekTo(initialSeekMs);
+                            }
+                        }
+                        updateSnapshot();
+                        showNotification();
+                        changed();
+                    } else if (playbackState == Player.STATE_BUFFERING) {
+                        loading = true;
+                        updateSnapshot();
+                        changed();
+                    } else if (playbackState == Player.STATE_ENDED) {
+                        updateSnapshot();
+                        next(1, true);
+                    }
+                }
+
+                @Override public void onIsPlayingChanged(boolean playing) {
+                    if (exo != player || token != generation) return;
+                    updateSnapshot();
+                    showNotification();
+                    changed();
+                }
+
+                @Override public void onPlayerError(PlaybackException err) {
+                    if (exo != player || token != generation) return;
+                    PlaybackSources sources = new PlaybackSources(PlaybackService.this);
+                    if (playedLocal) {
+                        load(Math.max(initialSeekMs,currentPositionMs()),true,false,null);
+                        return;
+                    }
+                    if (customPlaybackFile == null && (alternate || sources.mode().isAuto())) {
+                        load(Math.max(initialSeekMs,currentPositionMs()),true,true,null);
+                        return;
+                    }
+                    if (radio != null && !radioPaused && ++radioFailures < 5) { nextRadio(false); return; }
+                    prepared = false;
+                    loading = false;
+                    releaseTransitionWakeLock();
+                    error = "音频播放失败 (" + err.errorCode + ")";
+                    updateSnapshot();
+                    showNotification();
+                    changed();
+                }
+            });
+
+    }
+
+    // Only the active generation may consume a prepared item. Never pop a radio item during preload.
+    private final ExecutorService mixWorker=Executors.newSingleThreadExecutor();
+    private volatile MixDeck mix;
+    private long retryMix;
+    private static String mixFingerprint(android.content.SharedPreferences prefs){
+        boolean tempo=prefs.contains("mixTempo")?prefs.getBoolean("mixTempo",true):prefs.getBoolean("mixSmart",true);
+        return prefs.getBoolean("mixEnabled",false)+"|"
+            +prefs.getString("mixMode","smart")+"|"
+            +prefs.getInt("mixSeconds",8)+"|"
+            +prefs.getString("mixCurve","equalPower")+"|"
+            +prefs.getInt("mixBars",8)+"|"
+            +prefs.getInt("mixCut",4)+"|"
+            +tempo+"|"
+            +prefs.getInt("mixMaxRate",5)+"|"
+            +prefs.getBoolean("mixSkip",true)+"|"
+            +prefs.getBoolean("mixStreams",true)+"|"
+            +Math.round(prefs.getFloat("mixConfidence",0.42f)*100f)+"|"
+            +prefs.getString("mixFallback","crossfade");
+    }
+    void mixConfigChanged(){
+        if(Looper.myLooper()!=Looper.getMainLooper()){handler.post(this::mixConfigChanged);return;}
+        updateMix();
+    }
+    private final class MixDeck {
+        final long token=generation, epoch=api.sessionEpoch();
+        final int from=index,count=queue.length(),to;
+        final int skippedIndex;
+        final JSONObject skipped;
+        final android.content.SharedPreferences mixPrefs=getSharedPreferences("player",MODE_PRIVATE);
+        final String mixConfigKey=mixFingerprint(mixPrefs);
+        final boolean mixing=mixPrefs.getBoolean("mixEnabled",false);
+        final String mixMode=mixPrefs.getString("mixMode","smart");
+        final int mixSeconds=Math.max(3,Math.min(20,mixPrefs.getInt("mixSeconds",8)));
+        final String mixCurve=mixPrefs.getString("mixCurve","equalPower");
+        final int mixBars=mixPrefs.getInt("mixBars",8);
+        final int mixCut=mixPrefs.getInt("mixCut",4);
+        final boolean mixTempo=mixPrefs.contains("mixTempo")?mixPrefs.getBoolean("mixTempo",true):mixPrefs.getBoolean("mixSmart",true);
+        final int mixMaxRate=Math.max(1,Math.min(8,mixPrefs.getInt("mixMaxRate",5)));
+        final boolean mixSkip=mixPrefs.getBoolean("mixSkip",true);
+        final boolean mixStreams=mixPrefs.getBoolean("mixStreams",true);
+        final double mixConfidence=Math.max(0.2,Math.min(0.8,mixPrefs.getFloat("mixConfidence",0.42f)));
+        final String mixFallback=mixPrefs.getString("mixFallback","crossfade");
+        final String order=mode,owner=OfflineDownload.owner(api,qqAuth,extraAuth);
+        final PlaybackSources.Mode source=new PlaybackSources(PlaybackService.this).mode();
+        final String quality=mixPrefs.getString("quality","exhigh");
+        final RadioStation station=radio;
+        final JSONObject song;
+        ExoPlayer next;
+        Equalizer eq;
+        boolean eqPrepared, eqPreparedEnabled;
+        PreparedAudio audio;
+        CustomAudioFiles.Lease lease;
+        long overlap, endCut;
+        boolean analyzing;
+        volatile boolean analyzed;
+        final String outgoingURL=lastPlayedUrl,outgoingKey=lastPlayedCacheKey;
+        volatile double ratio=1, detectedBpm=0;
+        volatile long smartWindowMs=0, tailCutMs=0, introSkipMs=0;
+        double startRate=1;
+        void analyze(){
+            if(mix!=this)return;
+            try{
+                if(!"smart".equals(mixMode))return;
+                boolean outLocal=outgoingURL!=null&&outgoingURL.startsWith("file:");
+                boolean inLocal=audio!=null&&audio.url()!=null&&audio.url().startsWith("file:");
+                if(!mixStreams&&!(outLocal&&inLocal))return;
+                var cache=sharedCache(PlaybackService.this);
+                var out=MixTempo.analyze(cache,outgoingURL,outgoingKey,true,mixConfidence,false,()->mix==this);
+                if(mix!=this)return;
+                var in=MixTempo.analyze(cache,audio.url(),audio.cacheKey(),false,mixConfidence,mixSkip,()->mix==this);
+                if(mix!=this)return;
+                if(mixSkip&&in.introSkipMs>300)introSkipMs=in.introSkipMs;
+                if(out.bpm>0&&in.bpm>0){
+                    detectedBpm=out.bpm;
+                    if(mixTempo)ratio=MixTempo.ratio(out.bpm,in.bpm,mixMaxRate/100.0);
+                    long barsMs=Math.round(mixBars*4.0*60_000.0/out.bpm);
+                    smartWindowMs=Math.max(3_000L,Math.min(20_000L,barsMs));
+                    tailCutMs=mixCut>0?Math.min(10_000L,Math.round(mixCut*4.0*60_000.0/out.bpm)):0L;
+                }
+            }catch(RuntimeException ignored){}
+            finally{analyzed=true;}
+        }
+        MixDeck(MixDeck unavailable){
+            skipped=unavailable==null?null:unavailable.song;
+            skippedIndex=unavailable==null?-1:unavailable.to;
+            if(station!=null){
+                to=0;
+                song=station.buffer.peek(skipped==null?0:1);
+                return;
+            }
+            if("shuffle".equals(order)){
+                int choices=count-(skipped==null?1:2);
+                int step=choices>0?1+RANDOM.nextInt(choices):0;
+                if(skipped!=null&&step>=(skippedIndex-from+count)%count)step++;
+                to=(from+step)%count;
+            }else to=(from+(skipped==null?1:2))%count;
+            song=to==from?null:queue.optJSONObject(to);
+        }
+        boolean valid(){
+            var prefs=getSharedPreferences("player",MODE_PRIVATE);
+            return mix==this && token==generation && epoch==api.sessionEpoch() && station==radio
+                && mixConfigKey.equals(mixFingerprint(prefs)) && from==index && order.equals(mode)
+                && quality.equals(prefs.getString("quality","exhigh")) && source==new PlaybackSources(PlaybackService.this).mode()
+                && owner.equals(OfflineDownload.owner(api,qqAuth,extraAuth))
+                && (station!=null ? !radioWaiting && (skipped==null || station.buffer.peek()==skipped)
+                    && station.buffer.peek(skipped==null?0:1)==song
+                    : count==queue.length() && (skipped==null || queue.optJSONObject(skippedIndex)==skipped)
+                    && queue.optJSONObject(to)==song);
+        }
+        PreparedAudio resolve() throws Exception {
+            var local=downloaded(song,owner);
+            if(local==null || !OfflineDownload.sameLevel(OfflineDownload.quality(local),quality)){
+                var exact=OfflineDownload.anyAccountAnyPlatform(PlaybackService.this,song,quality,owner);
+                if(exact!=null)local=exact;
+            }
+            if(local!=null)return new PreparedAudio(Uri.fromFile(local.audio()).toString(),true,
+                isFlacFile(local.audio())?MimeTypes.AUDIO_FLAC:null,null,null,null,OfflineDownload.quality(local),song.optString("platform"),"",false,false);
+            String origin=PlaybackSources.originalPlatform(song),active=activePlatform();
+            boolean follows=PlaybackSources.followsActiveOfficial(song,source,!owner.equals("guest")),cross=follows&&!active.equals(origin);
+            JSONObject official=song;
+            if(cross&&source.allowsOfficial()){
+                try{official=PlaybackSources.matchActiveOfficial(song,active,epoch,api,qqAuth,extraAuth);}
+                catch(Exception unavailable){official=null;}
+            }
+            var sources=new PlaybackSources(PlaybackService.this);
+            boolean strict=source==PlaybackSources.Mode.QUALITY;
+            for(String tier:MusicApi.qualityFallbacks(quality)){
+                if(mix!=this || epoch!=api.sessionEpoch())return null;
+                String q=strict?tier:quality;
+                if(source.allowsOfficial()&&official!=null)try{
+                    var v=resolveOfficial(song,sources,source,epoch,official,origin,quality,strict?tier:null,active,cross,follows,owner);
+                    if(v!=null&&!v.preview()&&(!strict||meetsTier(v.quality(),tier)))return v;
+                }catch(Exception ignored){}
+                if(source.allowsAccounts()&&!song.has("pc"))try{
+                    var v=PlaybackSources.resolveAccountAudio(song,source,active,follows?active:origin,q,epoch,api,qqAuth,extraAuth,strict);
+                    if(v!=null&&(!strict||meetsTier(v.quality(),tier)))return new PreparedAudio(v.url(),false,
+                        "flac".equalsIgnoreCase(v.format())?MimeTypes.AUDIO_FLAC:null,v.headers()==null?null:v.headers().get("Referer"),
+                        v.playbackCookie(),null,v.quality(),v.platform(),"",true,false);
+                }catch(Exception ignored){}
+                if(source.allowsCustom()&&customSources!=null&&mix==this)try{
+                    var l=customSources.acquireAudio(song,q,owner,null,api,qqAuth,extraAuth);
+                    if(l!=null){
+                        var v=l.audio();
+                        if(!strict||meetsTier(v.quality(),tier)){
+                            lease=l;
+                            return new PreparedAudio(Uri.fromFile(v.file()).toString(),true,v.flac()?MimeTypes.AUDIO_FLAC:null,
+                                null,null,null,v.quality(),v.script(),v.platform(),true,false);
+                        }
+                        l.close();
+                    }
+                }catch(Exception ignored){}
+                if(!strict)break;
+            }
+            return null;
+        }
+        void prepare(){
+            if(mix!=this)return;
+            try{audio=resolve();}catch(Exception ignored){}
+            synchronized(this){
+                if(mix!=this||!handler.post(this::attach)){if(lease!=null)lease.close();}
+                else published=true;
+            }
+        }
+        boolean published;
+        void attach(){
+            if(!valid()){if(mix==this)cancelMix();return;}
+            if(audio==null){
+                // Try at most one more candidate. Do not consume either entry until handoff.
+                if(skipped==null&&(station!=null||count>2)){
+                    MixDeck fallback=new MixDeck(this);
+                    if(fallback.song!=null){
+                        mix=fallback;
+                        discard();
+                        mixWorker.execute(fallback::prepare);
+                        return;
+                    }
+                }
+                fail();return;
+            }
+            try{
+                next=makeDeck(audio.url(),audio.local(),audio.mime(),audio.referer(),audio.cookie(),audio.cacheKey(),audio.borrowed());
+                next.setVolume(0);next.prepare();
+            }catch(Exception ex){fail();}
+        }
+        void fail(){if(mix==this){retryMix=android.os.SystemClock.elapsedRealtime()+12000;cancelMix();}}
+        synchronized void discard(){
+            if(eq!=null){try{eq.release();}catch(Exception ignored){} eq=null;}
+            if(next!=null)next.release();
+            if(published&&lease!=null)lease.close();
+        }
+    }
+    private void cancelMix(){
+        MixDeck m=mix;if(m==null)return;
+        mix=null;handler.removeCallbacks(mixStep);m.discard();if(player!=null&&m.startRate!=1)player.setPlaybackSpeed(1f);applyVolume();
+    }
+    private final Runnable mixStep=this::updateMix;
+    private static final long MIX_LEAD_MS = 20_000L;
+    private void updateMix(){ updateMix(-1L); }
+    private void updateMix(long seekTarget){
+        // A seek may temporarily put ExoPlayer into BUFFERING. Prepare without starting playback.
+        boolean seeking=seekTarget>=0;
+        handler.removeCallbacks(mixStep);
+        var prefs=getSharedPreferences("player",MODE_PRIVATE);
+        if(player==null||
+            (radio==null&&("single".equals(mode)||queue.length()<2))){cancelMix();return;}
+        long duration=player.getDuration();
+        if(duration<=0){cancelMix();return;}
+        long left=duration-(seeking?seekTarget:player.getCurrentPosition());
+        MixDeck m=mix;
+        if(!seeking&&!player.isPlaying()){
+            if(m!=null&&(m.overlap>0||!m.valid()))cancelMix();
+            return;
+        }
+        if(left<=0||left>MIX_LEAD_MS){cancelMix();return;}
+        if(m==null){
+            if(android.os.SystemClock.elapsedRealtime()<retryMix)return;
+            m=new MixDeck(null);if(m.song==null)return;
+            mix=m;mixWorker.execute(m::prepare);return;
+        }
+        if(!m.valid()){cancelMix();return;}
+        if(seeking||m.next==null)return;
+        if(m.next.getPlayerError()!=null||m.next.getPlaybackState()==Player.STATE_ENDED){m.fail();return;}
+        if(m.next.getPlaybackState()!=Player.STATE_READY){if(m.overlap>0)m.fail();return;}
+        if(!m.eqPrepared){
+            m.eqPrepared=true;
+            m.eqPreparedEnabled=prefs.getBoolean("eqEnabled",false);
+            m.eq=buildEqualizer(m.next,false);
+        }
+        // With mixing off the prepared, muted deck waits for STATE_ENDED.
+        if(!m.mixing)return;
+        boolean smart="smart".equals(m.mixMode);
+        long window=m.mixSeconds*1000L;
+        long cut=0L;
+        if(smart){
+            if(!m.analyzing&&!m.analyzed&&left>4000){
+                m.analyzing=true;mixWorker.execute(m::analyze);
+            }
+            if(m.analyzed){
+                if(m.detectedBpm>0&&m.smartWindowMs>0){
+                    window=m.smartWindowMs;
+                    if(m.tailCutMs>0)cut=Math.min(m.tailCutMs,duration/4);
+                }else if("normal".equals(m.mixFallback)){
+                    return;
+                }else if("shortCrossfade".equals(m.mixFallback)){
+                    window=Math.min(window,3000L);
+                }
+            }
+        }
+        long nextDur=m.next.getDuration();
+        window=Math.min(duration/3,window);
+        if(nextDur>0)window=Math.min(window,nextDur/3);
+        if(m.overlap==0){
+            if(left>window+cut||left<150+cut)return;
+            m.endCut=cut;
+            m.overlap=Math.max(300L,left-cut);
+            m.startRate=m.ratio;
+            if(m.introSkipMs>300&&(nextDur<=0||m.introSkipMs<nextDur-Math.max(window,3000L))){
+                m.next.seekTo(m.introSkipMs);
+            }
+            if(m.startRate!=1)m.next.setPlaybackSpeed((float)m.startRate);
+            m.next.play();
+        }
+        if(m.next.isPlaying()){
+            double p=Math.max(0,Math.min(1,1-(left-m.endCut)/(double)m.overlap));
+            double s=p*p*(3-2*p);
+            if(m.startRate!=1){
+                player.setPlaybackSpeed((float)(1+(1/m.startRate-1)*s));
+                m.next.setPlaybackSpeed((float)(m.startRate+(1-m.startRate)*s));
+            }
+            double outGain,inGain;
+            if("linear".equals(m.mixCurve)){
+                outGain=1-p;inGain=p;
+            }else if("smooth".equals(m.mixCurve)){
+                outGain=1-s;inGain=s;
+            }else{
+                double angle=s*Math.PI/2;
+                outGain=Math.cos(angle);inGain=Math.sin(angle);
+            }
+            float gain=ducked?.2f:1f;
+            player.setVolume(gain*(float)outGain);m.next.setVolume(gain*(float)inGain);
+            if(p>=0.999&&promoteMix())return;
+        }
+        handler.postDelayed(mixStep,30);
+    }
+    private boolean promoteMix(){
+        MixDeck m=mix;
+        if(m==null||!m.valid()||m.next==null||m.next.getPlaybackState()!=Player.STATE_READY)return false;
+        mix=null;handler.removeCallbacks(mixStep);retryMix=0;
+        ExoPlayer oldPlayer=player;
+        Equalizer oldEq=equalizer;
+        CustomAudioFiles.Lease oldLease=customPlaybackFile;
+        equalizer=null;player=null;customPlaybackFile=null;
+        if(oldPlayer!=null)oldPlayer.setVolume(0f);
+        if(radio!=null){if(m.skipped!=null)radio.buffer.next();radio.buffer.next();queue=new JSONArray().put(m.song);radioAdvanceOnResume=false;radioFailures=0;}
+        index=m.to;generation++;
+        player=m.next;customPlaybackFile=m.lease;
+        equalizer=m.eq;m.eq=null;
+        if(m.startRate!=1&&Math.abs(player.getPlaybackParameters().speed-1f)>0.001f)player.setPlaybackSpeed(1f);
+        PreparedAudio a=m.audio;
+        servedQuality=a.quality();servedPlatform=a.platform();servedSourcePlatform=a.sourcePlatform();
+        borrowedPlatform=a.borrowed();playedLocal=a.local();
+        lastPlayedUrl=a.url();lastPlayedMime=a.mime();lastPlayedQuality=servedQuality;
+        lastPlayedCacheKey=a.cacheKey();lastPlayedTrackId=m.song.optLong("id");
+        listenDeck(player,generation,0,a.borrowed());
+        prepared=true;loading=false;error="";lastPlaying=false;
+        applyVolume();
+        boolean eqNow=getSharedPreferences("player",MODE_PRIVATE).getBoolean("eqEnabled",false);
+        if(!m.eqPrepared||m.eqPreparedEnabled!=eqNow)applyEQ();
+        if(!player.getPlayWhenReady())player.play();
+        updateSnapshot();changed();
+        final long promotedGen=generation;
+        handler.post(()->{if(generation==promotedGen)showNotification();});
+        handler.postDelayed(()->{if(generation==promotedGen){lastPersistAt=System.currentTimeMillis();persist();}},600);
+        retireOutgoing(oldPlayer,oldEq,oldLease);
+        return true;
     }
 }

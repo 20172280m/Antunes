@@ -59,8 +59,13 @@ enum PlaybackQueuePlan {
     static func next(queue: [Track], currentIndex: Int, inserted: [Track], fm: [Track],
                      isFM: Bool, repeatAll: Bool, limit: Int = .max) -> [PlaybackQueueCandidate] {
         guard limit > 0 else { return [] }
-        if isFM { return fm.prefix(limit).enumerated().map { .init(track: $0.element, origin: .fm($0.offset)) } }
         var result = inserted.prefix(limit).enumerated().map { PlaybackQueueCandidate(track: $0.element, origin: .inserted($0.offset)) }
+        if isFM {
+            for (index, track) in fm.prefix(limit - result.count).enumerated() {
+                result.append(.init(track: track, origin: .fm(index)))
+            }
+            return result
+        }
         let start = min(queue.count, max(0, currentIndex + 1))
         for index in queue.indices.dropFirst(start).prefix(limit - result.count) {
             result.append(.init(track: queue[index], origin: .queue(index)))

@@ -241,16 +241,16 @@ struct ToplistGrid: View {
                             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
                         VStack(alignment: .leading, spacing: 5) {
                             Text(toplist.name)
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
                             Text(toplist.updateFrequency ?? "")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(.tertiary)
                             VStack(alignment: .leading, spacing: 3) {
                                 ForEach(Array(toplist.tracks.prefix(3).enumerated()), id: \.offset) { i, preview in
                                     Text("\(i + 1). \(preview.first) - \(preview.second)")
-                                        .font(.system(size: 11))
+                                        .font(.system(size: 12))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }

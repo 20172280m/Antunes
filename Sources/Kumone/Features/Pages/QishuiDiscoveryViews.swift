@@ -544,7 +544,7 @@ private struct ExtraExploreShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: LocalizedStringKey(category), action: onOpenAll)
+            SectionHeader(title: LocalizedStringKey(category), action: onOpenAll, titleFont: .system(size: 23, weight: .semibold))
                 .padding(.horizontal, Theme.Layout.contentInset)
 
             if playlists.isEmpty, errorMessage != nil {
@@ -944,7 +944,7 @@ private struct QishuiExploreShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: LocalizedStringKey(category), action: onOpenAll)
+            SectionHeader(title: LocalizedStringKey(category), action: onOpenAll, titleFont: .system(size: 23, weight: .semibold))
                 .padding(.horizontal, Theme.Layout.contentInset)
 
             if playlists.isEmpty, errorMessage != nil {
@@ -1137,7 +1137,7 @@ private struct ExtraSongShelf: View {
             Array(tracks[$0..<min($0 + 3, min(tracks.count, 18))])
         }
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: title)
+            SectionHeader(title: title, titleFont: .system(size: 23, weight: .semibold))
                 .padding(.horizontal, Theme.Layout.contentInset)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1145,20 +1145,19 @@ private struct ExtraSongShelf: View {
                     ForEach(Array(columns.enumerated()), id: \.offset) { _, group in
                         VStack(alignment: .leading, spacing: 10) {
                             ForEach(group) { track in
-                                Button {
-                                    player.play(tracks: tracks, source: .none, startAt: track)
-                                } label: {
+                                let play = { player.play(tracks: tracks, source: .none, startAt: track) }
+                                Button(action: play) {
                                     HStack(spacing: 12) {
                                         CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(240))
                                             .frame(width: 52, height: 52)
                                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(track.name)
-                                                .font(.system(size: 14, weight: .medium))
+                                                .font(.system(size: 15, weight: .medium))
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(1)
                                             Text(track.artistNames)
-                                                .font(.system(size: 12))
+                                                .font(.system(size: 13))
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                         }
@@ -1168,6 +1167,7 @@ private struct ExtraSongShelf: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .modifier(TrackContextMenu(track: track, onPlay: play))
                             }
                         }
                     }
@@ -1186,7 +1186,7 @@ private struct ExtraToplistShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: title)
+            SectionHeader(title: title, titleFont: .system(size: 23, weight: .semibold))
                 .padding(.horizontal, Theme.Layout.contentInset)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1217,7 +1217,7 @@ private struct ExtraPlaylistShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: title)
+            SectionHeader(title: title, titleFont: .system(size: 23, weight: .semibold))
                 .padding(.horizontal, Theme.Layout.contentInset)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1246,7 +1246,7 @@ private struct ExtraAlbumShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: title)
+            SectionHeader(title: title, titleFont: .system(size: 23, weight: .semibold))
                 .padding(.horizontal, Theme.Layout.contentInset)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1274,7 +1274,7 @@ private struct ExtraArtistShelf: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: title)
+            SectionHeader(title: title, titleFont: .system(size: 23, weight: .semibold))
                 .padding(.horizontal, Theme.Layout.contentInset)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1286,7 +1286,7 @@ private struct ExtraArtistShelf: View {
                                     .frame(width: 108, height: 108)
                                     .clipShape(Circle())
                                 Text(artist.name)
-                                    .font(.system(size: 13, weight: .medium))
+                                    .font(.system(size: 14, weight: .medium))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
                             }
@@ -1333,14 +1333,14 @@ private struct ExtraCoverCard: View {
             .frame(width: size, height: size)
 
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
 
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }

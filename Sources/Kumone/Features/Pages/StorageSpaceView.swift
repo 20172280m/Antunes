@@ -17,6 +17,9 @@ struct StorageSpaceView: View {
     @State private var lyricBytes: Int64 = 0
     @State private var isClearingLyrics = false
     #if os(iOS)
+    @State private var confirmMusicClear = false
+    #endif
+    #if os(iOS)
     @State private var automaticLimitMB: Int?
     #endif
     @Environment(\.scenePhase) private var scenePhase
@@ -80,6 +83,11 @@ struct StorageSpaceView: View {
                     Text("不限").tag(Int64(0))
                 }
                 #else
+                if let bytes = model.snapshot?.customAudioBytes, bytes > 0 {
+                    LabeledContent("其中：自定义音源音频与索引") {
+                        Text(format(bytes)).foregroundStyle(.secondary)
+                    }
+                }
                 Toggle("歌曲缓存", isOn: $settings.enableAudioCache)
                 if settings.enableAudioCache {
                     Picker("上限", selection: cacheLimitSelection) {
@@ -94,15 +102,35 @@ struct StorageSpaceView: View {
                     }
                 }
                 #endif
-                Button(role: .destructive) { Task { await model.clear(.musicCache) } } label: {
+                Button(role: .destructive) {
+                    #if os(iOS)
+                    confirmMusicClear = true
+                    #else
+                    Task { await model.clear(.musicCache) }
+                    #endif
+                } label: {
                     HStack {
                         Text("清除歌曲缓存")
                         if model.clearingCategory == .musicCache { Spacer(); ProgressView().controlSize(.small) }
                     }
                 }
                     .disabled(busy || (model.snapshot?[.musicCache] ?? 0) == 0)
+                    #if os(iOS)
+                    .confirmationDialog("清除歌曲缓存", isPresented: $confirmMusicClear, titleVisibility: .visible) {
+                        Button("确认清除", role: .destructive) { Task { await model.clear(.musicCache) } }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("清除在线播放缓存、自定义音源音频和索引。正在使用的音频可能暂时保留，不影响已下载歌曲、歌词或账号。")
+                    }
+                    #endif
             } footer: {
-                Text("暂存最近播放的歌曲，不含已下载音乐。")
+                Group {
+                    #if os(iOS)
+                    Text("包括在线播放缓存、自定义音源音频与索引，不含已下载音乐。清除时会保留正在使用的音频。")
+                    #else
+                    Text("暂存最近播放的歌曲，不含已下载音乐。")
+                    #endif
+                }
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,8 +183,15 @@ struct StorageSpaceView: View {
 
             Section {
                 usageRow("应用数据", icon: "internaldrive", category: .appData)
+                if let details = model.snapshot?.appDataDetails, !details.isEmpty {
+                    DisclosureGroup("查看占用明细") {
+                        ForEach(details.keys.sorted(), id: \.self) { key in
+                            LabeledContent(key) { Text(format(details[key] ?? 0)) }
+                        }
+                    }
+                }
             } footer: {
-                Text("应用、歌词、离线封面与账号资料。")
+                Text("含应用本体、账号资料及未单列的文件。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

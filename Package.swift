@@ -73,6 +73,7 @@ let package = Package(
             resources: [
                 .copy("Resources/QishuiVerificationAssets"),
                 .copy("Resources/QishuiModeIcons"),
+                .copy("Resources/BeatNet"),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v5),

@@ -1,5 +1,5 @@
 ---
-description: 
+description: "Only for Apple Foundation Models integration or availability checks; preserve the iOS 16 fallback."
 globs: 
 alwaysApply: false
 ---

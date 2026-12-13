@@ -587,7 +587,7 @@
   #page[data-route=home] .home-col::-webkit-scrollbar{display:none}
   #page[data-route=home] .home-col>.section{margin-bottom:calc(20px*var(--hs))}
   #page[data-route=home] .home-col .section-head{padding:0 calc(24px*var(--hs)) calc(10px*var(--hs))}
-  #page[data-route=home] .home-col .section-head h2{font-size:calc(22px*var(--ts))}
+  #page[data-route=home] .home-col .section-head h2{font-size:calc(23px*var(--ts))}
   /* 多平台推荐块标题在横屏同样按 --ts 收，保持与竖屏一致的「大一号」关系。 */
   .home-feed-head>h2{font-size:calc(1.625rem*var(--ts))}
   #page[data-route=home] .home-col .section-head button{
@@ -600,7 +600,7 @@
   #page[data-route=home] .home-col .feature-shelf{padding-top:calc(4px*var(--hs));padding-bottom:calc(2px*var(--hs))}
   #page[data-route=home] .home-col .shelf .card.playlist{flex-basis:calc((100% - 4px)/2.5)}
   #page[data-route=home] .home-col .card-title{
-    font-size:calc(14px*var(--ts));margin-top:calc(8px*var(--hs));line-height:1.35;
+    font-size:calc(15px*var(--ts));margin-top:calc(8px*var(--hs));line-height:1.35;
   }
   #page[data-route=home] .home-col .card-subtitle{font-size:calc(12px*var(--ts));margin-top:calc(2px*var(--hs))}
   #page[data-route=home] .home-col .artwork{border-radius:calc(8px*var(--hs))}
@@ -1348,7 +1348,7 @@ html.safe-no-blur #overlay .sheet.login-sheet,html.safe-no-blur .sheet,html.safe
 .home-feed-head{display:flex;align-items:center;gap:12px;margin:0 16px 10px;padding:8px 10px 8px 18px;border-radius:20px;min-height:52px;cursor:pointer;
   background-image:linear-gradient(135deg,var(--c1),var(--c2) 55%,var(--c3));color:#fff;
   box-shadow:0 6px 16px color-mix(in srgb,var(--c2) 24%,transparent)}
-.home-feed-head h2{flex:1;min-width:0;font-size:18px;line-height:1.3;font-weight:700;color:#fff}
+.home-feed-head h2{flex:1;min-width:0;font-size:19px;line-height:1.3;font-weight:700;color:#fff}
 /* 三档渐变：浅色 → 主题色 → 收尾的第二色相（QQ 收尾偏黄绿、酷狗收尾偏紫），和账号管理卡一致。 */
 :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.feature-shelf,.recommendation-list-actions)[data-platform=netease]{--c1:#FF7A6A;--c2:#EC4949;--c3:#C21F2A}
 :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.feature-shelf,.recommendation-list-actions)[data-platform=qq]{--c1:#5BE08A;--c2:#2FB86A;--c3:#BFDC4F}
@@ -1493,7 +1493,7 @@ html.safe-no-blur #overlay .sheet.login-sheet,html.safe-no-blur .sheet,html.safe
 
 /* 平台标题的「大号渐变字」形态：关掉收纳条时用，颜色沿用上面同一套 --c1/--c2/--c3。 */
 .home-feed-title{display:flex;align-items:flex-end;padding:0 24px 6px;min-height:52px}
-.home-feed-title h2{font-size:30px;line-height:1.15;font-weight:800;letter-spacing:-.4px;
+.home-feed-title h2{font-size:31px;line-height:1.15;font-weight:800;letter-spacing:-.4px;
   background-image:linear-gradient(135deg,var(--c1),var(--c2) 55%,var(--c3));
   -webkit-background-clip:text;background-clip:text;color:transparent;
   -webkit-text-fill-color:transparent}
@@ -1620,3 +1620,43 @@ html[data-libwall=on]:not([data-libwall-all=on]) #page[data-route=library]{
 .wall-stage{width:100%;display:flex;justify-content:center}
 .wall-frame{position:relative;overflow:hidden;border-radius:16px;background:#000;touch-action:none;box-shadow:0 6px 22px rgba(0,0,0,.18)}
 .wall-img{position:absolute;left:50%;top:50%;max-width:none;max-height:none;user-select:none;-webkit-user-drag:none;will-change:transform}
+
+#page[data-route=library] .library-music-group .list-row{min-height:56px;font-size:17px;gap:14px}
+#page[data-route=library] .library-music-group .list-row>svg:first-child{width:24px;height:24px}
+#page[data-route=library] .library-col:last-child .list-row{min-height:64px;gap:14px}
+#page[data-route=library] .library-col:last-child .playlist-thumb{width:40px;height:40px;flex:0 0 40px;border-radius:8px}
+#page[data-route=library] .library-col:last-child .list-label strong{font-size:15px}
+#page[data-route=library] .library-col:last-child .list-label small{font-size:13px}
+
+#page:is([data-route=home],[data-route=explore]) .section-head h2{font-size:23px}
+#page:is([data-route=home],[data-route=explore]) .card-title{font-size:15px}
+#page:is([data-route=home],[data-route=explore]) :is(.extra-cover-shelf,.extra-explore-grid) .card-title{font-size:14px;line-height:18px}
+#page:is([data-route=home],[data-route=explore]) .home-feed-tabs .chip{font-size:14px}
+.np-source-divider{height:1px;border:0;background:currentColor;opacity:.15;margin:5px 12px}
+.np-flow{display:none}
+.now-playing.artwork-flow{isolation:isolate}
+.now-playing.artwork-flow .np-flow{display:block;position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:-1}
+.np-flow canvas{display:block;width:100%;height:100%;visibility:hidden}
+.now-playing.flow-ready .np-flow canvas{visibility:visible}
+.now-playing.flow-ready .np-backdrop{display:none}
+
+/* Solid lyrics use the same alpha for every unsung glyph. Keep dock and FM independent. */
+:root[data-player-ink=auto] .now-playing{--player-rgb:255,255,255}
+:root[data-player-ink=auto] .now-playing.artwork-flow.flow-ready[data-backdrop-ink=black]{--player-rgb:0,0,0}
+:root[data-player-ink=auto] .now-playing :is(#np-strip,#np-visual){
+  --lyric-ink:rgb(var(--player-rgb));--lyric-ink-dim:rgba(var(--player-rgb),.28)
+}
+:root:is([data-player-ink=auto],[data-player-ink=solid]) #np-visual.lyrics .lyric-line{
+  --lf:var(--lyric-ink)!important;--lfd:var(--lyric-ink-dim)!important;
+  color:var(--lfd);opacity:1;transition:color .25s,transform .25s
+}
+:root:is([data-player-ink=auto],[data-player-ink=solid]) #np-visual.lyrics .lyric-line.active{color:var(--lf)}
+:root:is([data-player-ink=auto],[data-player-ink=solid]) #np-visual.lyrics .lyric-line:not(.active) .lyric-word{color:inherit}
+:root[data-player-ink=auto] .lyricsize-panel .lyric-size-preview{background:#333;color:white}
+#player-custom-options[hidden]{display:none}
+:root:is([data-player-ink=auto],[data-player-ink=solid]) #np-strip p{color:var(--lyric-ink-dim)}
+:root:is([data-player-ink=auto],[data-player-ink=solid]) #np-strip p.on{color:var(--lyric-ink)}
+.stepper-ctrl{display:inline-flex;align-items:center;border-radius:10px;background:color-mix(in srgb,var(--ink) 8%,transparent);overflow:hidden;flex:0 0 auto}
+.stepper-ctrl button{width:38px;height:30px;display:grid;place-items:center;font-size:18px;font-weight:500;color:var(--ink)}
+.stepper-ctrl button+button{border-left:.5px solid var(--line)}
+.stepper-ctrl button:disabled{opacity:.35;pointer-events:none}

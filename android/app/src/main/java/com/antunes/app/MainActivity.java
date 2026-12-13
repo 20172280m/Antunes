@@ -221,6 +221,8 @@ public class MainActivity extends Activity {
     void emitState(){PlaybackService s=PlaybackService.current;if(s!=null)evaluate("window.dispatchEvent(new CustomEvent('playback',{detail:"+s.state()+"}));");}
     final Runnable tick=new Runnable(){public void run(){if(destroyed)return;emitState();ui.postDelayed(this,500);}};
     class Bridge{
+        // Eight normalized meter values only; PCM never leaves the audio pipeline.
+        @JavascriptInterface public String artworkLevels(){return ArtworkSpectrum.read();}
         @JavascriptInterface public void call(String id,String operation,String raw){
             if(destroyed||id==null||operation==null||raw==null||id.length()>100||raw.length()>2*1024*1024)return;
             final long requestSession=api.sessionEpoch();
@@ -483,8 +485,10 @@ public class MainActivity extends Activity {
                     case "extraRank":result=extraAuth.fetchRank(a.optBoolean("week",true));break;
                     case "extraCloud":result=extraAuth.fetchCloud();break;
                     case "extraLibrary":result=extraAuth.fetchLibrary();break;
+                    case "extraEntityTracks":result=extraAuth.entityTracks(a.getString("platform"),a.getString("kind"),a.getString("id"));break;
                     case "extraSearch":result=extraAuth.search(a.getString("query"),a.optInt("type",1),a.optInt("limit",30),a.optString("platform",""));break;
                     case "extraQishuiRadioTracks":result=extraAuth.fetchQishuiRadioTracks(a.optString("id",""));break;
+                    case "artworkTexture":result=ArtworkSpectrum.cover();break;
                     case "imageSamples":result=MusicApi.imageSamples(a.optString("url",""),a.optInt("size",16));break;
                     case "extraPlaylistDetail":result=extraAuth.fetchPlaylistDetail(a.getString("id"),a.optBoolean("isToplist",false),a.optString("listId",""),a.optString("specialId",""),a.optInt("sourceType",0),a.optString("platform",""));break;
                     case "extraLyric":result=extraAuth.fetchLyrics(a.optJSONObject("track"));break;
@@ -522,6 +526,40 @@ public class MainActivity extends Activity {
                     case "control":ui.post(()->{if(requestSession==api.sessionEpoch())control(a);});break;
                     // 音质七档（与 MeloX 一致）：写进偏好，播放时按档位请求，
                     // 拿不到会自动往下降。
+                    case "mixConfig": {
+                        String mixMode = "fixed".equals(a.optString("mode", "smart")) ? "fixed" : "smart";
+                        int mixSeconds = Math.max(3, Math.min(20, a.optInt("seconds", 8)));
+                        String mixCurve = a.optString("curve", "equalPower");
+                        if (!"smooth".equals(mixCurve) && !"linear".equals(mixCurve)) mixCurve = "equalPower";
+                        int rawBars = a.optInt("bars", 8);
+                        int mixBars = (rawBars == 4 || rawBars == 16) ? rawBars : 8;
+                        int rawCut = a.optInt("cut", 4);
+                        int mixCut = (rawCut == 0 || rawCut == 2 || rawCut == 8) ? rawCut : 4;
+                        boolean mixTempo = a.has("tempo") ? a.optBoolean("tempo", true) : a.optBoolean("smart", true);
+                        int mixMaxRate = Math.max(1, Math.min(8, a.optInt("maxRate", 5)));
+                        boolean mixSkip = a.optBoolean("skip", true);
+                        boolean mixStreams = a.optBoolean("streams", true);
+                        float mixConfidence = (float) Math.max(0.2, Math.min(0.8, a.optDouble("confidence", 0.42)));
+                        String mixFallback = a.optString("fallback", "crossfade");
+                        if (!"shortCrossfade".equals(mixFallback) && !"normal".equals(mixFallback)) mixFallback = "crossfade";
+                        getSharedPreferences("player", MODE_PRIVATE).edit()
+                            .putBoolean("mixEnabled", a.optBoolean("enabled"))
+                            .putString("mixMode", mixMode)
+                            .putInt("mixSeconds", mixSeconds)
+                            .putString("mixCurve", mixCurve)
+                            .putInt("mixBars", mixBars)
+                            .putInt("mixCut", mixCut)
+                            .putBoolean("mixTempo", mixTempo)
+                            .putBoolean("mixSmart", mixTempo)
+                            .putInt("mixMaxRate", mixMaxRate)
+                            .putBoolean("mixSkip", mixSkip)
+                            .putBoolean("mixStreams", mixStreams)
+                            .putFloat("mixConfidence", mixConfidence)
+                            .putString("mixFallback", mixFallback)
+                            .apply();
+                        ui.post(() -> { if (PlaybackService.current != null) PlaybackService.current.mixConfigChanged(); });
+                        break;
+                    }
                     case "quality":getSharedPreferences("player",MODE_PRIVATE).edit().putString("quality",MusicApi.normalizeQuality(a.optString("value"))).apply();break;
                     case "downloadQuality":getSharedPreferences("player",MODE_PRIVATE).edit().putString("download_quality",MusicApi.normalizeQuality(a.optString("value"))).apply();break;
                     case "eq":
@@ -530,7 +568,9 @@ public class MainActivity extends Activity {
                     case "downloads":result=downloads();break;
                     case "saveLyric":saveLyric(a.getString("id"),a.getString("text"));break;
                     case "lyric":result=readLyric(a.getString("id"));break;
+                    case "appDataStats":result=appDataStats();break;
                     case "lyricStats":result=lyricStats();break;
+                    case "clearSongCache":clearSongCache();break;
                     case "clearLyrics":clearLyrics();break;
                     case "download":result=download(a.getJSONObject("track"),requestSession,requestDownloadOwner,requestDownloadQuality,requestDownloadMode,requestDownloadRevision);break;
                     case "deleteDownload":
@@ -732,9 +772,9 @@ public class MainActivity extends Activity {
 
     void control(JSONObject a){
         String action=a.optString("action");
-        if(!Set.of("radio","radioTrash","queue","replaceQueue","toggle","pause","next","previous","seek","mode","sleep","remove","reload","resumeCached").contains(action))return;
+        if(!Set.of("radio","radioTrash","radioInsert","radioJump","queue","replaceQueue","toggle","pause","next","previous","seek","mode","sleep","remove","reload","resumeCached").contains(action))return;
         Intent intent=new Intent(this,PlaybackService.class).putExtra("action",action).putExtra("value",a.optLong("value",0)).putExtra("mode",a.optString("mode","list"));
-        if(action.equals("queue")||action.equals("replaceQueue")){JSONArray q=a.optJSONArray("queue");if(q==null||q.length()==0)return;intent.putExtra("queue",q.toString()).putExtra("index",a.optInt("index",0));}
+        if(action.equals("queue")||action.equals("replaceQueue")||action.equals("radioInsert")){JSONArray q=a.optJSONArray("queue");if(q==null||q.length()==0)return;intent.putExtra("queue",q.toString()).putExtra("index",a.optInt("index",0));}
         // 手动换档位：这一次跳过本地文件，按新档位重新取网络地址。
         if(action.equals("reload")){
             intent.putExtra("force",a.optBoolean("force",true));
@@ -770,6 +810,32 @@ public class MainActivity extends Activity {
         if(!f.isFile())return null;
         try(InputStream in=new FileInputStream(f)){return new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);}
     }
+    // Read only; do not traverse links or count the separate download and lyric trees twice.
+    private JSONObject appDataStats() throws Exception {
+        JSONObject buckets = new JSONObject().put("应用本体", new File(getApplicationInfo().sourceDir).length());
+        java.util.ArrayDeque<File> pending = new java.util.ArrayDeque<>();
+        File root = getDataDir();
+        pending.push(root);
+        while (!pending.isEmpty()) {
+            File f = pending.pop();
+            String path = f.equals(root) ? "" : f.getPath().substring(root.getPath().length()+1);
+            if (path.equals("files/audio") || path.equals("files/lyrics") || java.nio.file.Files.isSymbolicLink(f.toPath())) continue;
+            if (f.isDirectory()) {
+                File[] children = f.listFiles();
+                if (children != null) for (File child : children) pending.push(child);
+            } else if (f.isFile()) {
+                String label = path.startsWith("cache/custom-audio-shared-v1/")
+                    || path.equals("files/custom_cache_index.json") || path.equals("files/custom_cache_index.json.tmp")
+                    ? "自定义音源音频与索引" :
+                    path.startsWith("cache/exo_audio/") || path.startsWith("cache/qishui_audio/") ? "在线播放缓存" :
+                    path.startsWith("cache/") || path.startsWith("code_cache/") ? "其他缓存" :
+                    path.startsWith("app_webview/") ? "网页数据" : "账号、设置与其他资料";
+                buckets.put(label, buckets.optLong(label) + f.length());
+            }
+        }
+        return buckets;
+    }
+
     synchronized JSONObject lyricStats()throws Exception{
         File[] files=lyricsDir().listFiles((d,name)->name.endsWith(".txt"));long bytes=0;int count=0;
         if(files!=null)for(File f:files){
@@ -779,6 +845,14 @@ public class MainActivity extends Activity {
         }
         return new JSONObject().put("count",count).put("bytes",bytes);
     }
+    // Serialize with download() so its local source is never removed mid-copy.
+    private synchronized void clearSongCache() throws Exception {
+        PlaybackService.clearSongCache(this);
+        PlaybackService service = PlaybackService.current;
+        String url = service == null ? null : service.lastPlayedUrl;
+        customSources.clearCachedAudio(url == null ? null : android.net.Uri.parse(url).getPath());
+    }
+
     synchronized void clearLyrics(){
         File[] files=lyricsDir().listFiles();
         if(files!=null)for(File f:files){

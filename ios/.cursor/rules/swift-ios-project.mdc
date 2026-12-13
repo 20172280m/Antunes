@@ -8,7 +8,7 @@ alwaysApply: false
 
 ## Project Overview
 
-This is a native **iOS application** built with **Swift 6.1+** and **SwiftUI**. The codebase targets **iOS 18.0 and later**, allowing full use of the latest Swift and iOS APIs without backward compatibility concerns. All concurrency is handled with **Swift Concurrency** (async/await, actors, @MainActor isolation) ensuring thread-safe code.
+The deployment target is iOS 16.0 (project.yml, Config/Shared.xcconfig and KumoneIOSPackage/Package.swift). Guard newer APIs and provide working iOS 16 fallbacks. Match Swift settings in the target; a package tools version is not a deployment target. Use SwiftUI and Swift Concurrency with actor isolation. Treat examples below as patterns subject to OS availability.
 
 - **Frameworks & Tech:** SwiftUI for UI, Swift Concurrency with strict mode, Swift Package Manager for modular architecture
 - **Architecture:** Model-View (MV) pattern using pure SwiftUI state management. We avoid MVVM and instead leverage SwiftUI's built-in state mechanisms (@State, @Observable, @Environment, @Binding)
@@ -18,31 +18,7 @@ This is a native **iOS application** built with **Swift 6.1+** and **SwiftUI**. 
 
 ## Project Structure
 
-The project follows a **workspace + SPM package** architecture:
-
-```
-YourApp/
-├── Config/                         # XCConfig build settings
-│   ├── Debug.xcconfig
-│   ├── Release.xcconfig
-│   ├── Shared.xcconfig
-│   └── Tests.xcconfig
-├── YourApp.xcworkspace/            # Workspace container
-├── YourApp.xcodeproj/              # App shell (minimal wrapper)
-├── YourApp/                        # App target - just the entry point
-│   ├── Assets.xcassets/
-│   ├── YourAppApp.swift           # @main entry point only
-│   └── YourApp.xctestplan
-├── YourAppPackage/                 # All features and business logic
-│   ├── Package.swift
-│   ├── Sources/
-│   │   └── YourAppFeature/        # Feature modules
-│   └── Tests/
-│       └── YourAppFeatureTests/   # Swift Testing tests
-└── YourAppUITests/                 # UI automation tests
-```
-
-**Important:** All development work should be done in the **YourAppPackage** Swift Package, not in the app project. The app project is merely a thin wrapper that imports and launches the package features.
+Antunes.xcworkspace / Antunes.xcodeproj wrap the KumoneIOS app. Put iOS features in KumoneIOSPackage/Sources/KumoneIOSFeature, tests in KumoneIOSPackage/Tests, shell integration in KumoneIOS and shared behavior in the owning core module. Check project.yml before project changes.
 
 # Code Quality & Style Guidelines
 
@@ -231,14 +207,9 @@ struct ItemListView: View {
 - Use `[weak self]` in closures to prevent retain cycles
 - Always include `self.` when referring to instance properties in closures
 
-# Development Workflow
+# Verification
 
-1. **Make changes in the Package**: All feature development happens in YourAppPackage/Sources/
-2. **Write tests**: Add Swift Testing tests in YourAppPackage/Tests/
-3. **Build and test**: Use XcodeBuildMCP tools to build and run tests
-4. **Run on simulator**: Deploy to simulator for manual testing
-5. **UI automation**: Use describe_ui and automation tools for UI testing
-6. **Device testing**: Deploy to physical device when needed
+Check the affected behavior and relevant tests within the authorized scope. Separate static, build, simulator and device evidence. Use /Users/y/toolchains for local development. Build checks, tests that compile, installation and packaging require the applicable authorization. XcodeBuildMCP examples apply only if available, authorized and compatible with this toolchain. Paths, schemes and device IDs below are examples, not defaults.
 
 # Best Practices
 

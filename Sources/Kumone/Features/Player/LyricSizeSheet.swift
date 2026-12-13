@@ -28,12 +28,17 @@ struct LyricSizeSheet: View {
             VStack(spacing: 16) {
                 Text("我遇见谁 会有怎样的对白")
                     .font(LyricFont.swiftUIFont(size: 27 * CGFloat(settings.lyricsScale), weight: .bold, rounded: false))
-                    .foregroundStyle(settings.lyricInk ?? .primary)
+                    .foregroundStyle(settings.usesWhitePlayerLyrics ? Color.white : (settings.lyricInk ?? .primary))
                     .multilineTextAlignment(settings.lyricsAlignment.textAlignment)
                     .lineLimit(2)
                     .minimumScaleFactor(0.55)
                     .frame(maxWidth: .infinity, alignment: settings.lyricsAlignment.frameAlignment)
                     .frame(minHeight: 76)
+                    .background {
+                        if settings.usesWhitePlayerLyrics {
+                            RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.62))
+                        }
+                    }
                     .padding(.horizontal, 24)
                     .animation(.easeOut(duration: 0.12), value: settings.lyricsScale)
                     .animation(.easeOut(duration: 0.12), value: settings.lyricsFontName)
@@ -85,63 +90,68 @@ struct LyricSizeSheet: View {
                         .disabled(!LyricFont.canRestore)
                     }
                     Section("颜色") {
-                        Button {
-                            colorTarget = .lyric
-                            showColorPicker = true
-                        } label: {
-                            HStack {
-                                Text("歌词颜色")
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Circle()
-                                    .fill(settings.lyricInk ?? .primary)
-                                    .frame(width: 18, height: 18)
-                                    .overlay(Circle().strokeBorder(.black.opacity(0.08)))
-                                Text(colorSummary)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Toggle(isOn: $settings.lyricsFlowEnabled) {
-                            Text("流光字体")
-                        }
-                        if settings.lyricsFlowEnabled {
+                        #if os(iOS)
+                        Toggle("使用自定义配色", isOn: $settings.playerCustomInk)
+                        #endif
+                        if !settings.usesWhitePlayerLyrics {
                             Button {
-                                colorTarget = .flowFrom
+                                colorTarget = .lyric
                                 showColorPicker = true
                             } label: {
                                 HStack {
-                                    Text("起始颜色")
+                                    Text("歌词颜色")
                                         .foregroundStyle(.primary)
                                     Spacer()
                                     Circle()
-                                        .fill(settings.flowFromColor)
+                                        .fill(settings.lyricInk ?? .primary)
                                         .frame(width: 18, height: 18)
                                         .overlay(Circle().strokeBorder(.black.opacity(0.08)))
-                                    Text(settings.lyricsFlowFrom.uppercased())
+                                    Text(colorSummary)
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                            Button {
-                                colorTarget = .flowTo
-                                showColorPicker = true
-                            } label: {
-                                HStack {
-                                    Text("末尾颜色")
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Circle()
-                                        .fill(settings.flowToColor)
-                                        .frame(width: 18, height: 18)
-                                        .overlay(Circle().strokeBorder(.black.opacity(0.08)))
-                                    Text(settings.lyricsFlowTo.uppercased())
-                                        .foregroundStyle(.secondary)
+                            Toggle(isOn: $settings.lyricsFlowEnabled) {
+                                Text("流光字体")
+                            }
+                            if settings.lyricsFlowEnabled {
+                                Button {
+                                    colorTarget = .flowFrom
+                                    showColorPicker = true
+                                } label: {
+                                    HStack {
+                                        Text("起始颜色")
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        Circle()
+                                            .fill(settings.flowFromColor)
+                                            .frame(width: 18, height: 18)
+                                            .overlay(Circle().strokeBorder(.black.opacity(0.08)))
+                                        Text(settings.lyricsFlowFrom.uppercased())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Button {
+                                    colorTarget = .flowTo
+                                    showColorPicker = true
+                                } label: {
+                                    HStack {
+                                        Text("末尾颜色")
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        Circle()
+                                            .fill(settings.flowToColor)
+                                            .frame(width: 18, height: 18)
+                                            .overlay(Circle().strokeBorder(.black.opacity(0.08)))
+                                        Text(settings.lyricsFlowTo.uppercased())
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
+                            Button("恢复默认颜色") {
+                                settings.lyricsColor = ""
+                            }
+                            .disabled(settings.lyricsColor.isEmpty)
                         }
-                        Button("恢复默认颜色") {
-                            settings.lyricsColor = ""
-                        }
-                        .disabled(settings.lyricsColor.isEmpty)
                     }
                     Section {
                         Text("只作用于歌词与翻译行，界面其它地方保持系统字体。")

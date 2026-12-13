@@ -49,7 +49,11 @@ struct PlaybackQueuePlanTests {
         #expect(queue.map(\.id) == [3, 1, 2])
         #expect(PlaybackQueuePlan.next(queue: queue, currentIndex: 2, inserted: [], fm: [], isFM: false, repeatAll: false).isEmpty)
         let fm = PlaybackQueuePlan.next(queue: queue, currentIndex: 0, inserted: inserted, fm: try [queueTrack(7)], isFM: true, repeatAll: true)
-        #expect(fm.map(\.track.id) == [7])
+        #expect(fm.map(\.track.id) == [8, 9, 7])
+        #expect(fm.map(\.origin) == [.inserted(0), .inserted(1), .fm(0)])
+        let visible = PlaybackQueuePlan.fullList(queue: [], currentIndex: -1, current: queue[0], inserted: inserted)
+        #expect(visible.map(\.track.id) == [3, 8, 9])
+        #expect(visible.map(\.isCurrent) == [true, false, false])
     }
 
     @Test(arguments: [0, 1, 5, 200, 20_000])
@@ -58,8 +62,8 @@ struct PlaybackQueuePlanTests {
         let full = PlaybackQueuePlan.next(queue: queue, currentIndex: 9998, inserted: inserted, fm: [], isFM: false, repeatAll: true)
         let bounded = PlaybackQueuePlan.next(queue: queue, currentIndex: 9998, inserted: inserted, fm: [], isFM: false, repeatAll: true, limit: limit)
         #expect(bounded == Array(full.prefix(limit)))
-        let fm = PlaybackQueuePlan.next(queue: [], currentIndex: -1, inserted: [], fm: queue, isFM: true, repeatAll: false, limit: limit)
-        #expect(fm.map(\.track.id) == Array(queue.prefix(limit)).map(\.id))
+        let fm = PlaybackQueuePlan.next(queue: [], currentIndex: -1, inserted: inserted, fm: queue, isFM: true, repeatAll: false, limit: limit)
+        #expect(fm.map(\.track.id) == Array((inserted + queue).prefix(limit)).map(\.id))
     }
 
     @Test func countAndDurationLimitsStopAtFirstExcess() throws {

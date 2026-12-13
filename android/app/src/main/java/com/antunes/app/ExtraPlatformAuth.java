@@ -1618,6 +1618,12 @@ final class ExtraPlatformAuth {
         headers.put("dfid", dfid);
         headers.put("mid", mid);
         if (chart) headers.put("kg-tid", "369");
+        if (path.equals("/v1/search/author")) headers.put("x-router", "complexsearch.kugou.com");
+        if (path.equals("/openapi/kmr/v2/audio_group/author")) headers.put("kg-tid", "36");
+        if (path.equals("/v1/album_audio/lite")) {
+            headers.put("kg-tid", "255");
+            headers.put("x-router", "openapi.kugou.com");
+        }
         if ("/v3/get_list_info".equals(path)) headers.put("x-router", "pubsongs.kugou.com");
         if (creds != null && !creds.optString("token").isEmpty()) {
             headers.put("Cookie", "userid=" + creds.optString("userid") + "; token=" + creds.optString("token")
@@ -2858,7 +2864,9 @@ final class ExtraPlatformAuth {
                 } catch (Exception ignored) {}
             } else if (type == 100) {
                 try {
-                    JSONObject resp = kugouRequest("https://complexsearch.kugou.com", "/v1/search/author", pr, true, creds);
+                    pr.put("platform","AndroidFilter"); pr.put("iscorrection","1");
+                    pr.put("albumhide","0"); pr.put("nocollect","0");
+                    JSONObject resp = kugouUpstreamRequest("/v1/search/author", pr, null, creds);
                     out.put("artists", parseKugouArtists(resp));
                 } catch (Exception ignored) {}
             }
@@ -2922,6 +2930,54 @@ final class ExtraPlatformAuth {
             } catch (Exception ignored) {}
         }
         return out;
+    }
+
+    // Public artist/album pages: never interpret provider IDs as NetEase IDs.
+    JSONArray entityTracks(String platform, String kind, String id) throws Exception {
+        boolean album = "album".equals(kind);
+        if ((!album && !"artist".equals(kind)) || !id.matches("[0-9]{1,24}"))
+            throw new IOException("歌手或专辑编号无效");
+        if ("qishui".equals(platform)) {
+            JSONObject page = qishuiGet("/luna/pc/" + (album ? "albums/" : "artists/") + id,
+                Map.of("aid","386088"), "", "LunaPC/3.3.0(359450208)");
+            if (!album) page.put("tracks", page.optJSONArray("hot_tracks"));
+            return parseQishuiTracks(page);
+        }
+        if ("bodian".equals(platform)) {
+            JSONObject page = bodianCall("/api/service/" + kind + "/music/" + id,
+                Map.of("pn","0","rn","100"), null, "GET", false, false);
+            return parseBodianTracks(page);
+        }
+        if (!"kugou".equals(platform)) throw new IOException("未知平台");
+        if (!album) {
+            Map<String,String> args = new LinkedHashMap<>();
+            args.put("author_id",id); args.put("area_code","all"); args.put("sort","1");
+            args.put("page","1"); args.put("pagesize","100"); args.put("replace_api_version","1");
+            args.put("mvdata_need","1"); args.put("show_audio_honor","1");
+            args.put("show_audio_tag","1"); args.put("replace_need","1");
+            JSONObject response = kugouUpstreamRequest("/openapi/kmr/v2/audio_group/author",args,null,null);
+            JSONArray rows = findFirstArray(response,"songs","songlist","list","info","audio","data");
+            return parseKugouTracks(new JSONObject().put("list",rows));
+        }
+        JSONArray songs = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        for (int page=1; page<=100; page++) {
+            JSONObject body = new JSONObject().put("album_id",Long.parseLong(id)).put("is_buy","")
+                .put("page",page).put("pagesize",30);
+            JSONObject data = kugouUpstreamRequest("/v1/album_audio/lite",Collections.emptyMap(),body,null).getJSONObject("data");
+            JSONArray rows = data.getJSONArray("songs");
+            int before = songs.length();
+            for (int i=0; i<rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                JSONObject base = row == null ? null : row.optJSONObject("base");
+                if (base == null || !id.equals(base.optString("album_id")) || !seen.add(base.optString("album_audio_id"))) continue;
+                row.put("audio_name",base.optString("audio_name")).put("author_name",base.optString("author_name"))
+                    .put("album_id",id).put("album_audio_id",base.optString("album_audio_id"));
+                songs.put(row);
+            }
+            if (rows.length()<30 || before==songs.length() || songs.length()>=data.optInt("total",Integer.MAX_VALUE)) break;
+        }
+        return parseKugouTracks(new JSONObject().put("list",songs));
     }
 
     private JSONArray fetchBodianSongPages(String path, Map<String, String> params, String field,
@@ -4347,13 +4403,13 @@ final class ExtraPlatformAuth {
 
     private JSONArray parseKugouArtists(JSONObject root) {
         JSONArray out = new JSONArray();
-        JSONArray list = findFirstArray(root, "lists", "info");
+        JSONArray list = findFirstArray(root, "lists", "info", "authors", "artists", "author", "list", "data");
         if (list == null) return out;
         for (int i = 0; i < list.length(); i++) {
             JSONObject row = list.optJSONObject(i);
             if (row == null) continue;
-            String id = firstNonEmpty(row.optString("AuthorId"), row.optString("singerid"), row.optString("id"));
-            String name = firstNonEmpty(row.optString("AuthorName"), row.optString("singername"), row.optString("name"));
+            String id = firstNonEmpty(row.optString("AuthorId"), row.optString("author_id"), row.optString("authorid"), row.optString("singerid"), row.optString("id"));
+            String name = firstNonEmpty(row.optString("AuthorName"), row.optString("author_name"), row.optString("authorname"), row.optString("singername"), row.optString("name")).replaceAll("<[^>]*>", "").trim();
             if (id.isEmpty() || name.isEmpty()) continue;
             try {
                 JSONObject a = new JSONObject();
@@ -4376,6 +4432,19 @@ final class ExtraPlatformAuth {
         return "";
     }
 
+    private static void attachCredits(JSONObject t, JSONArray artists, String artistId, String albumId) throws Exception {
+        if (albumId.matches("[1-9][0-9]*")) t.put("al",new JSONObject().put("id",albumId).put("name",t.optString("album")));
+        JSONArray refs = new JSONArray();
+        if (artists != null) for (int i=0; i<artists.length(); i++) {
+            JSONObject a = artists.optJSONObject(i);
+            if (a != null && !a.optString("name").isEmpty())
+                refs.put(new JSONObject().put("name",a.optString("name")).put("id",a.optString("id")));
+        }
+        if (refs.length()==0 && artistId.matches("[1-9][0-9]*"))
+            refs.put(new JSONObject().put("name",t.optString("artists")).put("id",artistId));
+        if (refs.length()>0) t.put("ar",refs);
+    }
+
     private JSONArray parseBodianTracks(JSONObject root) {
         JSONArray out = new JSONArray();
         JSONArray list = findFirstArray(root, "list", "musicList", "musics", "resultList", "songs");
@@ -4396,6 +4465,7 @@ final class ExtraPlatformAuth {
                 t.put("name", title);
                 t.put("artists", firstNonEmpty(row.optString("artist"), "未知歌手"));
                 t.put("album", row.optString("album", ""));
+                attachCredits(t, row.optJSONArray("artists"), row.optString("artistId"), row.optString("albumId"));
                 t.put("coverUrl", upgradeCoverUrl(row.optString("albumPic", "")));
                 long dur = row.optLong("duration", 0);
                 t.put("duration", dur > 1000 ? dur : dur * 1000L);
@@ -4507,7 +4577,7 @@ final class ExtraPlatformAuth {
 
     private JSONArray parseBodianAlbums(JSONObject root) {
         JSONArray out = new JSONArray();
-        JSONArray list = findFirstArray(root, "list", "albums");
+        JSONArray list = findFirstArray(root, "list", "albums", "resultList");
         if (list == null) return out;
         for (int i = 0; i < list.length(); i++) {
             JSONObject row = list.optJSONObject(i);
@@ -4530,7 +4600,7 @@ final class ExtraPlatformAuth {
 
     private JSONArray parseBodianArtists(JSONObject root) {
         JSONArray out = new JSONArray();
-        JSONArray list = findFirstArray(root, "list", "artists");
+        JSONArray list = findFirstArray(root, "list", "artists", "resultList");
         if (list == null) return out;
         for (int i = 0; i < list.length(); i++) {
             JSONObject row = list.optJSONObject(i);
@@ -4667,6 +4737,7 @@ final class ExtraPlatformAuth {
                 t.put("artists", artistNames.length() > 0 ? artistNames.toString() : "汽水音乐");
                 JSONObject al = track.optJSONObject("album");
                 t.put("album", al != null ? al.optString("name", "") : "");
+                attachCredits(t, arts, "", al == null ? "" : al.optString("id"));
                 t.put("coverUrl", qishuiCoverUrl(al));
                 t.put("duration", track.optLong("duration", 0));
                 out.put(t);

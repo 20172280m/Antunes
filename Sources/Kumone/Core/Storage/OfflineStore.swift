@@ -117,7 +117,8 @@ actor OfflineStore {
             identity: descriptor.identity,
             byteCount: actualSize,
             duration: descriptor.duration,
-            checksumMD5: descriptor.checksumMD5
+            checksumMD5: descriptor.checksumMD5,
+            preservesDeclaredQuality: descriptor.preservesDeclaredQuality
         )
         if let existing = try db.record(id: id) {
             guard existing.descriptor.identity == descriptor.identity else { throw OfflineAudioError.changedResource }

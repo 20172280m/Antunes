@@ -16,12 +16,17 @@ struct ListeningRankView: View {
     @State private var displayedKey: LoadKey?
 
     private struct LoadKey: Hashable {
+        let scope: String
         let ownerID: Int?
         let week: Bool? // nil means both columns are displayed.
     }
 
     private var loadKey: LoadKey {
-        LoadKey(ownerID: account.authenticatedAccountID, week: isLandscape ? nil : week)
+        LoadKey(
+            scope: account.offlineScope ?? AccountStore.guestScope,
+            ownerID: account.authenticatedAccountID,
+            week: isLandscape ? nil : week
+        )
     }
 
     private var visibleError: String? {
@@ -56,7 +61,9 @@ struct ListeningRankView: View {
             }
         }
         .navigationTitle(isLandscape ? Text(verbatim: "") : Text("听歌排行"))
-        .compatInlineNavigationTitle()
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(isLandscape ? .inline : .large)
+        #endif
         .progressiveTopBarInLandscape()
         .task(id: key) { await load(key) }
     }
@@ -200,16 +207,46 @@ struct ListeningRankView: View {
         if !account.hasAuthCookie && QQMusicAuth.shared.isLoggedIn {
             isLoading = true
             if let week = key.week {
-                let result = await QQMusicAuth.shared.fetchListeningRank(week: week)
+                let remote = await QQMusicAuth.shared.fetchListeningRank(week: week)
+                let local = LocalPlayStatsStore.shared.playRecords(accountScope: key.scope, week: week)
                 guard isCurrent() else { return }
-                records = result
+                records = LocalPlayStatsStore.mergeRank(remote: remote, local: local)
             } else {
                 async let recent = QQMusicAuth.shared.fetchListeningRank(week: true)
                 async let all = QQMusicAuth.shared.fetchListeningRank(week: false)
                 let (weeks, totals) = await (recent, all)
+                let localWeek = LocalPlayStatsStore.shared.playRecords(accountScope: key.scope, week: true)
+                let localAll = LocalPlayStatsStore.shared.playRecords(accountScope: key.scope, week: false)
                 guard isCurrent() else { return }
-                weekRecords = weeks
-                allRecords = totals
+                weekRecords = LocalPlayStatsStore.mergeRank(remote: weeks, local: localWeek)
+                allRecords = LocalPlayStatsStore.mergeRank(remote: totals, local: localAll)
+            }
+            isLoading = false
+            return
+        }
+        if !account.hasAuthCookie && ExtraPlatformAuthStore.shared.isLoggedIn {
+            isLoading = true
+            if let week = key.week {
+                let remote = ((try? await ExtraPlatformRouter.shared.playRecords(week: week)) ?? [])
+                    .map { PlayRecord(song: $0.song, playCount: $0.playCount) }
+                let local = LocalPlayStatsStore.shared.playRecords(accountScope: key.scope, week: week)
+                guard isCurrent() else { return }
+                records = LocalPlayStatsStore.mergeRank(remote: remote, local: local)
+            } else {
+                async let recent = ExtraPlatformRouter.shared.playRecords(week: true)
+                async let all = ExtraPlatformRouter.shared.playRecords(week: false)
+                let (weeks, totals) = ((try? await recent) ?? [], (try? await all) ?? [])
+                let localWeek = LocalPlayStatsStore.shared.playRecords(accountScope: key.scope, week: true)
+                let localAll = LocalPlayStatsStore.shared.playRecords(accountScope: key.scope, week: false)
+                guard isCurrent() else { return }
+                weekRecords = LocalPlayStatsStore.mergeRank(
+                    remote: weeks.map { PlayRecord(song: $0.song, playCount: $0.playCount) },
+                    local: localWeek
+                )
+                allRecords = LocalPlayStatsStore.mergeRank(
+                    remote: totals.map { PlayRecord(song: $0.song, playCount: $0.playCount) },
+                    local: localAll
+                )
             }
             isLoading = false
             return
@@ -221,22 +258,20 @@ struct ListeningRankView: View {
             return
         }
         isLoading = true
-        do {
-            if let week = key.week {
-                let result = try await MusicAPI.userPlayRecords(userID: uid, week: week)
-                guard isCurrent() else { return }
-                records = result
-            } else {
-                async let recent = MusicAPI.userPlayRecords(userID: uid, week: true)
-                async let all = MusicAPI.userPlayRecords(userID: uid, week: false)
-                let (weeks, totals) = try await (recent, all)
-                guard isCurrent() else { return }
-                weekRecords = weeks
-                allRecords = totals
-            }
-        } catch {
+        if let week = key.week {
+            let remote = (try? await MusicAPI.userPlayRecords(userID: uid, week: week)) ?? []
+            let local = LocalPlayStatsStore.shared.playRecords(accountScope: key.scope, week: week)
             guard isCurrent() else { return }
-            errorMessage = error.localizedDescription
+            records = LocalPlayStatsStore.mergeRank(remote: remote, local: local)
+        } else {
+            async let recent = MusicAPI.userPlayRecords(userID: uid, week: true)
+            async let all = MusicAPI.userPlayRecords(userID: uid, week: false)
+            let (weeks, totals) = ((try? await recent) ?? [], (try? await all) ?? [])
+            let localWeek = LocalPlayStatsStore.shared.playRecords(accountScope: key.scope, week: true)
+            let localAll = LocalPlayStatsStore.shared.playRecords(accountScope: key.scope, week: false)
+            guard isCurrent() else { return }
+            weekRecords = LocalPlayStatsStore.mergeRank(remote: weeks, local: localWeek)
+            allRecords = LocalPlayStatsStore.mergeRank(remote: totals, local: localAll)
         }
         isLoading = false
     }

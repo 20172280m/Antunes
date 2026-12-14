@@ -30,7 +30,7 @@ struct PlaylistDetailView: View {
     @Environment(\.floatingChromeClearance) private var floatingChromeClearance
     @State private var playlistWasDeleted = false
     /// 页面可用尺寸：横屏时顶部信息要按「小播放器右边缘」收窄，需要真实窗口宽度。
-    @State private var containerSize: CGSize = .zero
+    @State private var containerSize: CGSize = UIScreen.main.bounds.size
     private var coverPreference = CollectionCoverPreference()
     @State private var showSearch = false
     @State private var searchFocused = false
@@ -221,42 +221,43 @@ struct PlaylistDetailView: View {
         .clipped()
         .navigationTitle(model.detail?.name ?? String(localized: "歌单"))
         #else
-        GeometryReader { geo in
-            let isLandscape = HomeView.splitsLandscape(geo.size)
-            let style = coverPreference.style(landscape: geo.size.width > geo.size.height)
-            let gradientStyle = CollectionGradientStyle(rawValue: style)
-            let showsGradient = gradientStyle != nil && model.loadedScope == account.offlineScope && model.detail != nil
-            Group {
-                if showsGradient, let detail = model.detail, let gradientStyle {
-                    gradientContent(detail, width: geo.size.width, style: gradientStyle,
-                                    landscapeLeftWidth: isLandscape ? leftColumnWidth(geo.size.width) : nil,
-                                    search: supportsPlaylistSearch ? { toggleGradientSearch(searchProxy) } : nil)
-                } else if isLandscape {
-                    landscapeContents(width: geo.size.width)
-                } else {
-                    singleColumnContents
-                }
+        let isLandscape = HomeView.splitsLandscape(containerSize)
+        let style = coverPreference.style(landscape: containerSize.width > containerSize.height)
+        let gradientStyle = CollectionGradientStyle(rawValue: style)
+        let showsGradient = gradientStyle != nil && model.loadedScope == account.offlineScope && model.detail != nil
+        Group {
+            if showsGradient, let detail = model.detail, let gradientStyle {
+                gradientContent(detail, width: containerSize.width, style: gradientStyle,
+                                landscapeLeftWidth: isLandscape ? leftColumnWidth(containerSize.width) : nil,
+                                search: supportsPlaylistSearch ? { toggleGradientSearch(searchProxy) } : nil)
+            } else if isLandscape {
+                landscapeContents(width: containerSize.width)
+            } else {
+                singleColumnContents
             }
-            .toolbar {
-                if !isLandscape || !showsGradient {
-                    searchToolbar(searchProxy, usesGradient: gradientStyle != nil)
-                }
-                if !(showsGradient && isLandscape && gradientStyle == .coverFlow) {
-                    ToolbarItem(placement: .principal) {
-                        Text(isSearchActive
-                             ? String(localized: "搜索歌单内歌曲")
-                             : (model.detail?.name ?? ""))
-                            .font(.headline)
-                            .lineLimit(1)
-                            .opacity(headerStuck || isSearchActive ? 1 : 0)
-                            .animation(.easeInOut(duration: 0.18), value: headerStuck)
-                    }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+            if newSize != .zero && newSize != containerSize { containerSize = newSize }
+        }
+        .toolbar {
+            if !isLandscape || !showsGradient {
+                searchToolbar(searchProxy, usesGradient: gradientStyle != nil)
+            }
+            if !(showsGradient && isLandscape && gradientStyle == .coverFlow) {
+                ToolbarItem(placement: .principal) {
+                    Text(isSearchActive
+                         ? String(localized: "搜索歌单内歌曲")
+                         : (model.detail?.name ?? ""))
+                        .font(.headline)
+                        .lineLimit(1)
+                        .opacity(headerStuck || isSearchActive ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.18), value: headerStuck)
                 }
             }
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarBackground(showsGradient ? .hidden : .automatic, for: .navigationBar)
         .progressiveTopBarInLandscape()
         .background(Platform.windowBackgroundColor.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)

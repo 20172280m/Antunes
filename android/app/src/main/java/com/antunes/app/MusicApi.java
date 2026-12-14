@@ -36,6 +36,7 @@ final class MusicApi {
         "/simi/song",
         "/toplist", "/album/new", "/toplist/artist", "/playlist/list", "/playlist/highquality/list",
         "/v6/playlist/detail", "/v3/song/detail", "/cloudsearch/pc", "/search/suggest/web", "/search/defaultkeyword/get",
+        "/search/hot/detail", "/search/hot",
         "/song/enhance/player/url/v1", "/song/enhance/player/url", "/song/enhance/download/url/v1", "/song/lyric/v1", "/song/lyric",
         "/login/qrcode/unikey", "/login/qrcode/client/login", "/nuser/account/get", "/login/token/refresh",
         "/sms/captcha/sent", "/w/login/cellphone", "/logout", "/user/playlist", "/song/like/get",         "/album/sublist", "/artist/sublist", "/playmode/intelligence/list",
@@ -877,30 +878,30 @@ final class MusicApi {
         return out.toByteArray();
     }
 
-    /** 按请求档位 + 服务端 level + 码率推断实际拿到的档位（与 iOS SongURLData.servedQualityLevel 对齐）。 */
+    /** 按服务端返回 level（缺失时回落到格式与请求档位）确定实际拿到的档位。 */
     static String servedLevel(int br, String type, String serverLevel, String requestedQuality) {
         String req = normalizeQuality(requestedQuality);
-        int reqRank = qualityTierRank(req);
-        String format = type == null ? "" : type.toLowerCase();
-        String rawLevel = serverLevel == null ? "" : serverLevel.toLowerCase();
-
-        String inferred;
-        if ("jymaster".equals(rawLevel) || "sky".equals(rawLevel) || "jyeffect".equals(rawLevel) || "hires".equals(rawLevel)) {
-            inferred = rawLevel;
-        } else if (format.equals("flac") || format.equals("ape") || format.equals("wav")) {
-            if (reqRank >= qualityTierRank("hires") && br >= 1_800_000) inferred = "hires";
-            else if (br >= 600_000 || "lossless".equals(rawLevel)) inferred = "lossless";
-            else inferred = "exhigh";
-        } else if (br >= 256_000 || "exhigh".equals(rawLevel)) {
-            inferred = "exhigh";
-        } else if (br >= 160_000 || "higher".equals(rawLevel)) {
-            inferred = "higher";
-        } else {
-            inferred = "standard";
+        String rawLevel = serverLevel == null ? "" : serverLevel.trim().toLowerCase(Locale.ROOT);
+        switch (rawLevel) {
+            case "standard":
+            case "higher":
+            case "exhigh":
+            case "lossless":
+            case "hires":
+            case "jyeffect":
+            case "sky":
+            case "jymaster":
+                return rawLevel;
+            default:
+                break;
         }
-
-        if (qualityTierRank(inferred) > reqRank) return req;
-        return inferred;
+        String format = type == null ? "" : type.toLowerCase(Locale.ROOT);
+        if ("flac".equals(format) || "ape".equals(format) || "wav".equals(format)) {
+            return qualityTierRank(req) >= qualityTierRank("hires") ? req : "lossless";
+        }
+        if (br >= 256_000) return "exhigh";
+        if (br >= 160_000) return "higher";
+        return req.isEmpty() ? "standard" : req;
     }
 
     static String checkedMediaURL(String value) throws Exception {

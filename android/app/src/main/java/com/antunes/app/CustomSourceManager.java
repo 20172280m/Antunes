@@ -83,12 +83,17 @@ final class CustomSourceManager {
         final String scriptName;
         final String sourcePlatform;
         final boolean isFlac;
+        final double bitrateKbps;
         ResolvedStream(String url, String quality, String scriptName, String sourcePlatform, boolean isFlac) {
+            this(url, quality, scriptName, sourcePlatform, isFlac, 0.0);
+        }
+        ResolvedStream(String url, String quality, String scriptName, String sourcePlatform, boolean isFlac, double bitrateKbps) {
             this.url = url;
             this.quality = quality;
             this.scriptName = scriptName;
             this.sourcePlatform = sourcePlatform;
             this.isFlac = isFlac;
+            this.bitrateKbps = bitrateKbps;
         }
     }
 
@@ -489,20 +494,15 @@ final class CustomSourceManager {
                             ProbeResult probe = probeAudio(url, durationMs);
                             if (probe.refused) continue;
                             String requested = tokenToAntunesQuality(tok);
-                            String served;
-                            if ("jymaster".equals(requested) && "hires".equals(probe.quality)) {
-                                served = "jymaster";
-                            } else if (("sky".equals(requested) || "jyeffect".equals(requested))
-                                    && ("hires".equals(probe.quality) || "lossless".equals(probe.quality)
-                                        || (probe.isMp4 && probe.bps >= 240_000.0))) {
-                                served = requested;
-                            } else {
-                                served = probe.quality != null ? probe.quality : requested;
-                            }
+                            String served = (requested != null && !requested.isEmpty())
+                                    ? requested
+                                    : (probe.quality != null ? probe.quality : "standard");
+                            double kbps = probe.bps > 0 ? probe.bps / 1000.0
+                                    : (probe.byteCount > 0 && durationMs > 10_000 ? (probe.byteCount * 8.0) / durationMs : 0.0);
                             boolean isFlac = probe.isFlac || (!probe.isMp4 && (
                                 "lossless".equals(served) || "hires".equals(served)
                                 || "jyeffect".equals(served) || "sky".equals(served) || "jymaster".equals(served)));
-                            return new ResolvedStream(url, served, scriptName, p, isFlac);
+                            return new ResolvedStream(url, served, scriptName, p, isFlac, kbps);
                         } catch (Exception ignored) {}
                     }
                 }
@@ -515,12 +515,14 @@ final class CustomSourceManager {
     private record MatchKey(LookupKey track, String platform) {}
     private record CatalogMatch(long checkedAt, JSONObject info) {}
     private record MenuRow(String sourceId, String sourceName, String platform, String token, String quality,
-                           long byteCount, String format) {
+                           long byteCount, String format, double bitrateKbps) {
         List<String> key() { return List.of(sourceId, platform, token); }
         JSONObject json(boolean previous) throws Exception {
-            return new JSONObject().put("sourceID", sourceId).put("sourceName", sourceName).put("platform", platform)
+            JSONObject obj = new JSONObject().put("sourceID", sourceId).put("sourceName", sourceName).put("platform", platform)
                     .put("token", token).put("quality", quality).put("previous", previous)
                     .put("byteCount", byteCount).put("format", format);
+            if (bitrateKbps > 0) obj.put("bitrateKbps", bitrateKbps);
+            return obj;
         }
     }
     private record RecentRow(long checkedAt, MenuRow row) {}
@@ -693,11 +695,11 @@ final class CustomSourceManager {
             }
             if (expected > 0 && bytes != expected) throw new IOException("音频下载不完整");
             String actual = OfflineDownload.verify(file, sourceDurationMs(track));
-            if (MusicApi.qualityTierRank(actual) > MusicApi.qualityTierRank(tier))
-                throw new IOException("实际音质高于所选档位");
+            String shown = (stream.quality != null && !stream.quality.isEmpty()) ? stream.quality : actual;
             keep = true;
-            return new CustomAudioFiles.Audio(file, actual, stream.scriptName, stream.sourcePlatform,
-                    "lossless".equals(actual) || "hires".equals(actual));
+            return new CustomAudioFiles.Audio(file, shown, stream.scriptName, stream.sourcePlatform,
+                    stream.isFlac || "lossless".equals(shown) || "hires".equals(shown)
+                            || "jyeffect".equals(shown) || "sky".equals(shown) || "jymaster".equals(shown));
         } finally {
             if (connection != null) connection.disconnect();
             if (!keep) file.delete();
@@ -717,13 +719,13 @@ final class CustomSourceManager {
         return best != null ? best.candidate().stream() : null;
     }
 
-    private record VerifiedCandidate(ResolvedStream stream, String selectionTier, long byteCount, String format) {}
+    private record VerifiedCandidate(ResolvedStream stream, String selectionTier, long byteCount, String format, double bitrateKbps) {}
     private record ProbeRow(String sourceId, String token, VerifiedCandidate candidate) {
         int rank() { return customTierRank(candidate.selectionTier()); }
         MenuRow menuRow() {
             var stream = candidate.stream();
             return new MenuRow(sourceId, stream.scriptName, stream.sourcePlatform, token, stream.quality,
-                    candidate.byteCount(), candidate.format());
+                    candidate.byteCount(), candidate.format(), candidate.bitrateKbps());
         }
     }
 
@@ -850,11 +852,15 @@ final class CustomSourceManager {
         ProbeResult probe = probeAudio(url, duration);
         // 只要求确认是音频；长度未知（chunked / 代理不回报长度）的合法流不能被判死。
         if (!probe.ok || !probe.codaRecognized) return null;
-        String served = probe.quality != null ? probe.quality : ("320k".equalsIgnoreCase(token) ? "exhigh" : "standard");
-        ResolvedStream stream = new ResolvedStream(url, served, source, platform, probe.isFlac);
+        String declared = tokenToAntunesQuality(token);
+        String served = (declared != null && !declared.isEmpty())
+                ? declared
+                : (probe.quality != null ? probe.quality : ("320k".equalsIgnoreCase(token) ? "exhigh" : "standard"));
+        double kbps = probe.bps > 0 ? probe.bps / 1000.0
+                : (probe.byteCount > 0 && duration > 10_000 ? (probe.byteCount * 8.0) / duration : 0.0);
+        ResolvedStream stream = new ResolvedStream(url, served, source, platform, probe.isFlac, kbps);
         String format = probe.isFlac ? "FLAC" : probe.isMp4 ? "M4A" : "MP3";
-        return new VerifiedCandidate(stream, selectionTier(tokenToAntunesQuality(token), served, probe.isMp4, probe.bps),
-                probe.byteCount, format);
+        return new VerifiedCandidate(stream, served, probe.byteCount, format, kbps);
     }
 
     private List<String> candidatePlatforms(String origin, Map<String, List<String>> caps) {

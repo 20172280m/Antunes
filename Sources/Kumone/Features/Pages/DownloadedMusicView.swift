@@ -53,24 +53,23 @@ struct DownloadedMusicView: View {
             guard !assets.isEmpty else { continue }
             let rank = AudioQuality.allCases.map(\.rawValue)
             let best = assets.max { lhs, rhs in
-                let l = rank.firstIndex(of: lhs.measuredQuality ?? lhs.descriptor.identity.quality) ?? -1
-                let r = rank.firstIndex(of: rhs.measuredQuality ?? rhs.descriptor.identity.quality) ?? -1
+                let l = rank.firstIndex(of: lhs.descriptor.identity.quality) ?? -1
+                let r = rank.firstIndex(of: rhs.descriptor.identity.quality) ?? -1
                 return l < r
             }
             guard let best else { continue }
+            let quality = best.descriptor.identity.quality
             result[entry.id] = DownloadFacts(
                 bytes: best.descriptor.byteCount,
                 downloadedAt: assets.compactMap { $0.verifiedModificationDate ?? $0.lastPlayed }.max(),
-                quality: AudioQuality.confirmedTier(measured: best.measuredQuality,
-                                                    declared: best.descriptor.identity.quality)
+                quality: quality
             )
         }
         return result
     }
 
-    private var tracks: [Track] {
+    private func tracks(using facts: [Int: DownloadFacts]) -> [Track] {
         let base = downloads.downloadedSongs(in: collectionID)
-        let facts = self.facts
         switch sortOrder {
         case .name:
             return base.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -85,7 +84,8 @@ struct DownloadedMusicView: View {
     private var pendingCount: Int { downloads.pendingJobs.count }
 
     var body: some View {
-        let displayed = tracks
+        let factsMap = self.facts
+        let displayed = tracks(using: factsMap)
         let visible = !downloads.isReady && downloads.errorMessage == nil ? [] : displayed
         TrackListScrollView(trackIDs: visible.map(\.id), spacing: 16) {
             VStack(alignment: .leading, spacing: 16) {
@@ -104,7 +104,7 @@ struct DownloadedMusicView: View {
             }
         } rows: { layout in
             TrackListView(tracks: visible, source: .none, selection: isSelecting ? $selectedIDs : nil,
-                          layout: layout, sizeLabels: sizeLabels(for: visible))
+                          layout: layout, sizeLabels: sizeLabels(for: visible, facts: factsMap))
                 .disabled(isRemoving)
                 .padding(.horizontal, Theme.Layout.contentInset - 10)
         } footer: {
@@ -161,8 +161,7 @@ struct DownloadedMusicView: View {
 
     /// 「已下载」每行右侧：占用空间 · 下载档位（档位认不出时只显示空间）。
     /// 档位名跟随歌曲所属平台的官方叫法：QQ 曲目显示「臻品母带 2.0」，网易云曲目显示「超清母带」。
-    private func sizeLabels(for tracks: [Track]) -> [Int: String] {
-        let facts = self.facts
+    private func sizeLabels(for tracks: [Track], facts: [Int: DownloadFacts]) -> [Int: String] {
         var labels: [Int: String] = [:]
         for track in tracks {
             guard let fact = facts[track.id] else { continue }

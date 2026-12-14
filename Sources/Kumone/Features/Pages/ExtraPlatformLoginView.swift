@@ -2,19 +2,95 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import WebKit
 
-/// 酷狗音乐 / 汽水音乐 / 波点音乐 的扫码登录内嵌视图（供 `LoginSheet` 复用）。
+/// 酷狗音乐 / 汽水音乐 / 波点音乐 的登录内嵌视图（供 `LoginSheet` 复用）。
 struct ExtraPlatformLoginView: View {
     let platform: MusicPlatform
     let onSuccess: () -> Void
 
+    private enum Mode: String, CaseIterable, Identifiable {
+        case qr = "扫码登录"
+        case sms = "短信登录"
+        var id: String { rawValue }
+    }
+
+    @State private var mode: Mode = .qr
     @State private var qrImage: PlatformImage?
     @State private var status = "正在获取二维码…"
     @State private var refreshToken = UUID()
     @State private var isSaving = false
     @State private var pendingBodianKey: String?
+
+    @State private var phone = ""
+    @State private var smsCode = ""
+    @State private var smsCooldown = 0
+    @State private var smsSending = false
+    @State private var smsLoggingIn = false
+    @State private var smsMessage: String?
+    @State private var smsError: String?
+    @State private var cooldownTask: Task<Void, Never>?
+
     @StateObject private var qishuiAuth = QishuiMusicAPI(diagnostics: true)
 
+    private var supportsSms: Bool {
+        platform == .kugou || platform == .qishui
+    }
+
     var body: some View {
+        VStack(spacing: 16) {
+            if supportsSms {
+                Picker("", selection: $mode) {
+                    ForEach(Mode.allCases) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 210)
+                .disabled(isSaving || smsLoggingIn)
+            }
+
+            if supportsSms && mode == .sms {
+                smsPanel
+            } else {
+                qrPanel
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .task(id: "\(platform.rawValue)-\(mode.rawValue)-\(refreshToken.uuidString)") {
+            guard mode == .qr || !supportsSms else { return }
+            await runLogin()
+        }
+        .onChange(of: platform) { _ in
+            mode = .qr
+            resetSmsState()
+            qishuiAuth.cancelLogin()
+        }
+        .onChange(of: mode) { next in
+            smsError = nil
+            smsMessage = nil
+            if next != .qr {
+                qishuiAuth.cancelLogin()
+            }
+        }
+        .onDisappear {
+            cooldownTask?.cancel()
+            qishuiAuth.cancelLogin()
+            if platform == .bodian, let key = pendingBodianKey {
+                BodianMusicAPI.shared.cancelLogin(key)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { qishuiAuth.verificationWebView != nil },
+            set: { if !$0 { qishuiAuth.cancelVerification() } }
+        )) {
+            if let web = qishuiAuth.verificationWebView {
+                QishuiSecurityVerificationSheet(webView: web, onCancel: { qishuiAuth.cancelVerification() })
+            }
+        }
+    }
+
+    private var qrPanel: some View {
         VStack(spacing: 16) {
             Text(hintText)
                 .font(.footnote)
@@ -59,23 +135,180 @@ struct ExtraPlatformLoginView: View {
             .buttonStyle(.bordered)
             .disabled(isSaving)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .task(id: "\(platform.rawValue)-\(refreshToken.uuidString)") {
-            await runLogin()
+    }
+
+    private var smsPanel: some View {
+        VStack(spacing: 12) {
+            Text("输入手机号接收短信验证码登录\(platform.displayName)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+
+            HStack(spacing: 8) {
+                Text("+86")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField("手机号码", text: $phone)
+                    .textFieldStyle(.plain)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .onChange(of: phone) { next in
+                        let clean = next.filter(\.isNumber)
+                        if clean != next { phone = clean }
+                    }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 24)
+
+            HStack(spacing: 8) {
+                TextField("验证码", text: $smsCode)
+                    .textFieldStyle(.plain)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .onChange(of: smsCode) { next in
+                        let clean = next.filter(\.isNumber)
+                        if clean != next { smsCode = clean }
+                    }
+
+                Button {
+                    sendSmsCode()
+                } label: {
+                    if smsSending {
+                        ProgressView().controlSize(.small)
+                    } else if smsCooldown > 0 {
+                        Text("\(smsCooldown)s")
+                            .font(.caption.monospacedDigit())
+                    } else {
+                        Text("获取验证码")
+                            .font(.caption.weight(.medium))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(Theme.accent)
+                .disabled(smsSending || smsCooldown > 0 || phone.count < 6 || smsLoggingIn || isSaving)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 24)
+
+            if let smsMessage {
+                Text(smsMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+
+            if let smsError {
+                Text(smsError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+
+            Button {
+                signInWithSms()
+            } label: {
+                HStack(spacing: 6) {
+                    if smsLoggingIn || isSaving {
+                        ProgressView().controlSize(.small).tint(.white)
+                    }
+                    Text((smsLoggingIn || isSaving) ? "登录中…" : "登录")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(
+                    Capsule().fill(canSubmitSms ? AnyShapeStyle(Theme.accentGradient)
+                                                : AnyShapeStyle(Color.secondary.opacity(0.25)))
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSubmitSms)
+            .padding(.horizontal, 24)
+            .padding(.top, 4)
         }
-        .onDisappear {
-            if platform == .qishui { qishuiAuth.cancelLogin() }
-            if platform == .bodian, let key = pendingBodianKey {
-                BodianMusicAPI.shared.cancelLogin(key)
+        .frame(minHeight: 240)
+    }
+
+    private var canSubmitSms: Bool {
+        !smsLoggingIn && !isSaving && phone.count >= 6 && smsCode.count >= 4
+    }
+
+    private func resetSmsState() {
+        cooldownTask?.cancel()
+        cooldownTask = nil
+        smsCooldown = 0
+        smsSending = false
+        smsLoggingIn = false
+        smsMessage = nil
+        smsError = nil
+        smsCode = ""
+    }
+
+    private func startCooldown() {
+        smsCooldown = 60
+        cooldownTask?.cancel()
+        cooldownTask = Task {
+            while smsCooldown > 0, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                smsCooldown = max(0, smsCooldown - 1)
             }
         }
-        .sheet(isPresented: Binding(
-            get: { qishuiAuth.verificationWebView != nil },
-            set: { if !$0 { qishuiAuth.cancelVerification() } }
-        )) {
-            if let web = qishuiAuth.verificationWebView {
-                QishuiSecurityVerificationSheet(webView: web, onCancel: { qishuiAuth.cancelVerification() })
+    }
+
+    private func sendSmsCode() {
+        let trimmedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedPhone.count >= 6, !smsSending, smsCooldown == 0 else { return }
+        smsSending = true
+        smsMessage = nil
+        smsError = nil
+        Task {
+            defer { smsSending = false }
+            do {
+                if platform == .kugou {
+                    try await KugouMusicAPI.shared.sendSmsCode(phone: trimmedPhone)
+                } else if platform == .qishui {
+                    try await qishuiAuth.sendSmsCode(phone: trimmedPhone)
+                }
+                smsMessage = "验证码已发送"
+                startCooldown()
+            } catch is CancellationError {
+            } catch {
+                smsError = error.localizedDescription
+            }
+        }
+    }
+
+    private func signInWithSms() {
+        guard canSubmitSms else { return }
+        let trimmedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCode = smsCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        smsLoggingIn = true
+        smsMessage = nil
+        smsError = nil
+        Task {
+            defer { smsLoggingIn = false }
+            do {
+                var credentials: [String: String] = [:]
+                if platform == .kugou {
+                    credentials = try await KugouMusicAPI.shared.loginBySms(phone: trimmedPhone, code: trimmedCode)
+                } else if platform == .qishui {
+                    credentials = try await qishuiAuth.loginBySms(phone: trimmedPhone, code: trimmedCode)
+                }
+                guard !credentials.isEmpty else { return }
+                await complete(credentials: credentials)
+            } catch is CancellationError {
+            } catch {
+                smsError = error.localizedDescription
             }
         }
     }
@@ -226,7 +459,11 @@ struct ExtraPlatformLoginView: View {
             ToastCenter.shared.show("✓ \(platform.displayName)登录成功")
             onSuccess()
         } catch {
-            status = error.localizedDescription
+            if mode == .sms {
+                smsError = error.localizedDescription
+            } else {
+                status = error.localizedDescription
+            }
         }
     }
 

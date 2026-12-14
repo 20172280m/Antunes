@@ -1038,17 +1038,37 @@ final class ExtraPlatformRouter {
         }
     }
 
-    func playRecords(week: Bool) async throws -> [PlayRecordItem] {
-        guard activePlatform == .kugou else { return [] }
-        let ticket = MusicProviderContext.shared.ticket
-        let entries = try await KugouMusicAPI.shared.listeningRanking(week: week)
-        try MusicProviderContext.shared.check(ticket)
-        return entries.compactMap { entry in
-            let track = register(entry.song)
-            guard let data = try? JSONEncoder().encode(track),
-                  let obj = try? JSONSerialization.jsonObject(with: data) else { return nil }
-            return try? PlatformMusicAPI.decode(PlayRecordItem.self, ["playCount": entry.count, "score": entry.count, "song": obj])
+    func hotSearchWords(for platform: MusicPlatform, limit: Int = 20) async throws -> [String] {
+        switch platform {
+        case .kugou:
+            return try await KugouMusicAPI.shared.hotWords(limit: limit)
+        case .qishui:
+            return try await QishuiMusicAPI.shared.hotSearchWords(limit: limit)
+        case .bodian:
+            return Array(try await BodianMusicAPI.shared.hotSearchWords().prefix(max(limit, 1)))
+        case .netease, .qq:
+            return []
         }
+    }
+
+    func playRecords(week: Bool) async throws -> [PlayRecordItem] {
+        guard let provider = activePlatform else { return [] }
+        let scope = await MainActor.run { AccountStore.shared.offlineScope }
+        let local = await MainActor.run {
+            LocalPlayStatsStore.shared.playRecordItems(accountScope: scope, week: week)
+        }
+        if provider == .kugou {
+            let ticket = MusicProviderContext.shared.ticket
+            if let entries = try? await KugouMusicAPI.shared.listeningRanking(week: week) {
+                try MusicProviderContext.shared.check(ticket)
+                let remote: [PlayRecordItem] = entries.compactMap { entry in
+                    let track = register(entry.song)
+                    return PlayRecordItem(playCount: entry.count, score: entry.count, song: track)
+                }
+                if !remote.isEmpty { return remote }
+            }
+        }
+        return local
     }
 
     func cloudSongs() async throws -> MusicAPI.CloudResponse {

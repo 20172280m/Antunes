@@ -12,9 +12,23 @@ final class SearchViewModel: ObservableObject {
         var id: String { rawValue }
     }
 
+    struct HotSearchMeta: Equatable {
+        let coverURL: String?
+        let title: String?
+        let artist: String?
+    }
+
     var query: String
     @Published var tab: Tab = .all
     @Published var platform: MusicPlatform
+    @Published var hotSearchPlatform: MusicPlatform
+    @Published var hotWordsByPlatform: [MusicPlatform: [String]] = [:]
+    @Published var hotMetaByKey: [String: HotSearchMeta] = [:]
+    @Published private(set) var hotLoadingPlatform: MusicPlatform?
+    @Published private(set) var hotFailedPlatforms: Set<MusicPlatform> = []
+    private var hotFetchedAt: [MusicPlatform: Date] = [:]
+    private var hotCoverChecked: Set<String> = []
+    private var hotCoverTask: Task<Void, Never>?
     @Published var songs: [Track] = []
     @Published var artists: [ArtistSummary] = []
     @Published var albums: [AlbumSummary] = []
@@ -35,6 +49,160 @@ final class SearchViewModel: ObservableObject {
     init(query: String, platform: MusicPlatform) {
         self.query = query
         self.platform = platform
+        self.hotSearchPlatform = platform
+    }
+
+    private static let hotLimit = 30
+
+    private static func isValidHotWord(_ raw: String) -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= 40 else { return false }
+        return text.range(of: "^(?:20\\d{12}[0-9A-Fa-f]{6,}|[0-9A-Fa-f]{20,}|\\d{12,})$", options: .regularExpression) == nil
+    }
+
+    func hotCoverKey(_ platform: MusicPlatform, _ word: String) -> String {
+        "\(platform.rawValue):\(word)"
+    }
+
+    func selectHotPlatform(_ newPlatform: MusicPlatform) {
+        hotSearchPlatform = newPlatform
+        Task { await loadHotSearch(for: newPlatform) }
+    }
+
+    func loadHotSearch(for target: MusicPlatform, force: Bool = false) async {
+        if !force, let cached = hotWordsByPlatform[target], cached.count >= Self.hotLimit,
+           let at = hotFetchedAt[target], Date().timeIntervalSince(at) < 600 {
+            loadHotCovers(for: target, words: cached)
+            return
+        }
+        guard hotLoadingPlatform != target else { return }
+        hotFailedPlatforms.remove(target)
+        hotLoadingPlatform = target
+        defer {
+            if hotLoadingPlatform == target { hotLoadingPlatform = nil }
+        }
+        let fetched: [String]
+        do {
+            switch target {
+            case .netease:
+                fetched = try await MusicAPI.hotSearchWords(limit: Self.hotLimit)
+            case .qq:
+                fetched = await QQMusicAuth.shared.hotSearchWords(limit: Self.hotLimit)
+            case .kugou, .qishui, .bodian:
+                fetched = try await ExtraPlatformRouter.shared.hotSearchWords(for: target, limit: Self.hotLimit)
+            }
+        } catch {
+            fetched = []
+        }
+        guard !Task.isCancelled else { return }
+        var seen = Set<String>()
+        var words: [String] = []
+        for raw in fetched where words.count < Self.hotLimit {
+            let w = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard Self.isValidHotWord(w), seen.insert(w).inserted else { continue }
+            words.append(w)
+        }
+        if words.count < Self.hotLimit,
+           let chart = try? await MusicAPI.hotChartSongs(limit: 45, provider: .netease) {
+            guard !Task.isCancelled else { return }
+            for track in chart where words.count < Self.hotLimit {
+                let w = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard Self.isValidHotWord(w), seen.insert(w).inserted else { continue }
+                words.append(w)
+                let pic = track.album.picUrl
+                let artist = track.artistNames.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = hotCoverKey(target, w)
+                if hotMetaByKey[key] == nil, (pic?.isEmpty == false || !artist.isEmpty) {
+                    hotMetaByKey[key] = HotSearchMeta(coverURL: pic, title: w, artist: artist)
+                    if pic?.isEmpty == false, !artist.isEmpty {
+                        hotCoverChecked.insert(key)
+                    }
+                }
+            }
+        }
+        if !words.isEmpty {
+            hotWordsByPlatform[target] = words
+            hotFetchedAt[target] = Date()
+            loadHotCovers(for: target, words: words)
+        } else {
+            hotFailedPlatforms.insert(target)
+        }
+    }
+
+    private func loadHotCovers(for target: MusicPlatform, words: [String]) {
+        hotCoverTask?.cancel()
+        let pending = words.filter { !hotCoverChecked.contains(hotCoverKey(target, $0)) }
+        guard !pending.isEmpty else { return }
+        hotCoverTask = Task { [weak self] in
+            var index = 0
+            await withTaskGroup(of: (String, HotSearchMeta?).self) { group in
+                func enqueueNext() {
+                    guard index < pending.count else { return }
+                    let word = pending[index]
+                    index += 1
+                    group.addTask {
+                        let meta = await Self.fetchHotMeta(for: target, word: word)
+                        return (word, meta)
+                    }
+                }
+                for _ in 0..<min(4, pending.count) { enqueueNext() }
+                for await (word, meta) in group {
+                    guard !Task.isCancelled else { break }
+                    if let self {
+                        let key = self.hotCoverKey(target, word)
+                        self.hotCoverChecked.insert(key)
+                        if let meta {
+                            let existing = self.hotMetaByKey[key]
+                            self.hotMetaByKey[key] = HotSearchMeta(
+                                coverURL: (meta.coverURL?.isEmpty == false) ? meta.coverURL : existing?.coverURL,
+                                title: (meta.title?.isEmpty == false) ? meta.title : existing?.title,
+                                artist: (meta.artist?.isEmpty == false) ? meta.artist : existing?.artist
+                            )
+                        }
+                    }
+                    enqueueNext()
+                }
+            }
+        }
+    }
+
+    nonisolated private static func fetchHotMeta(for target: MusicPlatform, word: String) async -> HotSearchMeta? {
+        func searchOn(_ platform: MusicPlatform) async -> HotSearchMeta? {
+            let tracks: [Track]
+            switch platform {
+            case .netease:
+                tracks = (try? await MusicAPI.search(word, type: .songs, limit: 3, useActivePlatform: false))?.songs ?? []
+            case .qq:
+                tracks = await QQMusicAuth.shared.searchSongs(query: word, limit: 3)
+            case .kugou, .qishui, .bodian:
+                tracks = (try? await ExtraPlatformRouter.shared.search(word, type: .songs, limit: 3, offset: 0, platform: platform))?.songs ?? []
+            }
+            guard !tracks.isEmpty else { return nil }
+            let picked = tracks.first(where: { !($0.album.picUrl ?? "").isEmpty && !$0.artistNames.isEmpty })
+                ?? tracks.first(where: { !($0.album.picUrl ?? "").isEmpty })
+                ?? tracks[0]
+            return HotSearchMeta(
+                coverURL: picked.album.picUrl,
+                title: picked.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                artist: picked.artistNames.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        var cover: String?
+        var title: String?
+        var artist: String?
+        let order = [target, .netease, .qq].reduce(into: [MusicPlatform]()) { acc, item in
+            if !acc.contains(item) { acc.append(item) }
+        }
+        for platform in order {
+            if let hit = await searchOn(platform) {
+                if cover?.isEmpty != false, let c = hit.coverURL, !c.isEmpty { cover = c }
+                if title?.isEmpty != false, let t = hit.title, !t.isEmpty { title = t }
+                if artist?.isEmpty != false, let a = hit.artist, !a.isEmpty { artist = a }
+            }
+            if cover?.isEmpty == false, artist?.isEmpty == false { break }
+        }
+        if cover == nil && title == nil && artist == nil { return nil }
+        return HotSearchMeta(coverURL: cover, title: title, artist: artist)
     }
 
     private func resetResults() {
@@ -62,6 +230,7 @@ final class SearchViewModel: ObservableObject {
         hasUserSelectedPlatform = true
         guard newPlatform != platform else { return }
         platform = newPlatform
+        hotSearchPlatform = newPlatform
         resetResults()
     }
 
@@ -71,6 +240,7 @@ final class SearchViewModel: ObservableObject {
         hasUserSelectedPlatform = false
         guard activePlatform != platform else { return }
         platform = activePlatform
+        hotSearchPlatform = activePlatform
         resetResults()
     }
 
@@ -247,6 +417,11 @@ struct SearchView: View {
         .task(id: LoadKey(tab: model.tab, platform: model.platform)) {
             await model.load(tab: model.tab)
         }
+        .task(id: model.hotSearchPlatform) {
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                await model.loadHotSearch(for: model.hotSearchPlatform)
+            }
+        }
     }
 
     @ViewBuilder
@@ -323,7 +498,7 @@ struct SearchView: View {
                         .foregroundStyle(selected ? .white : .secondary)
                         .background(
                             Capsule()
-                                .fill(selected ? Theme.accent : Color.primary.opacity(0.06))
+                                .fill(selected ? Theme.brandCardColors(item)[1] : Color.primary.opacity(0.06))
                         )
                 }
                 .buttonStyle(.plain)
@@ -333,20 +508,132 @@ struct SearchView: View {
     }
 
     private var emptySearchPrompt: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 48, weight: .light))
-                .foregroundStyle(.tertiary)
-                .padding(.top, 60)
-            Text("探索海量华语流行与经典音乐")
-                .font(.headline)
-                .foregroundStyle(.secondary)
-            Text("输入歌曲名称、歌手名或歌单关键字开始搜索")
-                .font(.subheadline)
-                .foregroundStyle(.tertiary)
+        let currentHot = model.hotWordsByPlatform[model.hotSearchPlatform] ?? []
+        let loadingHot = model.hotLoadingPlatform == model.hotSearchPlatform
+        let failedHot = model.hotFailedPlatforms.contains(model.hotSearchPlatform)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("热门搜索", systemImage: "flame.fill")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Button {
+                    Task { await model.loadHotSearch(for: model.hotSearchPlatform, force: true) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("刷新热搜")
+            }
+            .padding(.horizontal, Theme.Layout.contentInset)
+            .padding(.top, 8)
+
+            HStack(spacing: 6) {
+                ForEach(MusicPlatform.allCases) { item in
+                    let selected = model.hotSearchPlatform == item
+                    Button {
+                        model.selectHotPlatform(item)
+                    } label: {
+                        Text(item.shortBadge)
+                            .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .foregroundStyle(selected ? .white : .secondary)
+                            .background(
+                                Capsule()
+                                    .fill(selected ? Theme.brandCardColors(item)[1] : Color.primary.opacity(0.06))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, Theme.Layout.contentInset)
+
+            if loadingHot && currentHot.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 160)
+            } else if currentHot.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 36, weight: .light))
+                        .foregroundStyle(.tertiary)
+                    Text(failedHot ? "热搜加载失败" : "暂无该平台热搜")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Button("点击重试") {
+                        Task { await model.loadHotSearch(for: model.hotSearchPlatform, force: true) }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity, minHeight: 160)
+            } else {
+                LazyVStack(spacing: 8) {
+                    ForEach(Array(currentHot.enumerated()), id: \.offset) { idx, word in
+                        let meta = model.hotMetaByKey[model.hotCoverKey(model.hotSearchPlatform, word)]
+                        let coverURL = meta?.coverURL.flatMap { $0.resizedImageURL(128) }
+                        let displayTitle = (meta?.title?.isEmpty == false ? meta?.title : nil) ?? word
+                        let displayArtist = meta?.artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        Button {
+                            model.setPlatform(model.hotSearchPlatform)
+                            searchText = word
+                            model.setQuery(word)
+                            Task { await model.load(tab: model.tab) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Text("\(idx + 1)")
+                                    .font(.subheadline.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(idx < 3 ? Theme.brandCardColors(model.hotSearchPlatform)[1] : .secondary)
+                                    .frame(width: 22, alignment: .center)
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color.primary.opacity(0.07))
+                                    if let coverURL {
+                                        CachedAsyncImage(url: coverURL)
+                                            .aspectRatio(contentMode: .fill)
+                                    } else {
+                                        Image(systemName: "music.note")
+                                            .font(.system(size: 14, weight: .medium))
+                                            .foregroundStyle(.secondary.opacity(0.6))
+                                    }
+                                }
+                                .frame(width: 40, height: 40)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(displayTitle)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if !displayArtist.isEmpty {
+                                        Text(displayArtist)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.primary.opacity(0.045))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, Theme.Layout.contentInset)
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            Task { await model.loadHotSearch(for: model.hotSearchPlatform) }
+        }
     }
 
     private var currentEmpty: Bool {

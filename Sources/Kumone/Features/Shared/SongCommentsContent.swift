@@ -1,7 +1,6 @@
 import Foundation
 
-/// Paging and like state for one song's comments: hot comments from the
-/// first page, then the latest ones a page at a time.
+/// Paging, platform switching, and like state for one song's comments.
 @MainActor
 final class SongCommentsContent: ObservableObject {
     enum Phase: Equatable {
@@ -14,7 +13,12 @@ final class SongCommentsContent: ObservableObject {
     let songID: Int
     let threadID: String
     let pageSize: Int
+    let trackTitle: String
+    let trackArtistNames: String
+    let trackDurationSeconds: TimeInterval
+    let originPlatform: MusicPlatform
 
+    @Published private(set) var selectedPlatform: MusicPlatform
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var hot: [SongComment] = []
     @Published private(set) var latest: [SongComment] = []
@@ -23,33 +27,106 @@ final class SongCommentsContent: ObservableObject {
     @Published private(set) var isLoadingMore = false
     /// Set when a later page failed; the comments already shown stay.
     @Published private(set) var loadMoreError: String?
+    @Published private(set) var unmatchedPlatformMessage: String?
     @Published private(set) var pendingLikes: Set<Int> = []
 
     private let client: MusicClient
     private var nextOffset = 0
     private var latestIDs: Set<Int> = []
+    private var matchedSongIDByPlatform: [MusicPlatform: Int] = [:]
+    private var loadGeneration = UUID()
 
-    init(songID: Int, pageSize: Int = 20, client: MusicClient = .shared) {
+    convenience init(songID: Int, pageSize: Int = 20, client: MusicClient = .shared) {
+        self.init(
+            songID: songID,
+            trackTitle: "",
+            trackArtistNames: "",
+            trackDurationSeconds: 0,
+            originPlatform: QQMusicAuth.shared.trackMeta(for: songID) != nil || QQMusicAuth.shared.isActivePlatform ? .qq : .netease,
+            pageSize: pageSize,
+            client: client
+        )
+    }
+
+    init(track: Track, pageSize: Int = 20, client: MusicClient = .shared) {
+        self.songID = track.id
+        self.threadID = MusicAPI.songCommentThread(songID: track.id)
+        self.pageSize = max(1, pageSize)
+        self.trackTitle = track.name
+        self.trackArtistNames = track.artistNames
+        self.trackDurationSeconds = track.duration
+        self.originPlatform = Self.resolveOriginPlatform(track: track)
+        self.selectedPlatform = self.originPlatform
+        self.matchedSongIDByPlatform = [self.originPlatform: track.id]
+        self.client = client
+    }
+
+    private init(songID: Int, trackTitle: String, trackArtistNames: String, trackDurationSeconds: TimeInterval,
+                 originPlatform: MusicPlatform, pageSize: Int = 20, client: MusicClient = .shared) {
         self.songID = songID
         self.threadID = MusicAPI.songCommentThread(songID: songID)
         self.pageSize = max(1, pageSize)
+        self.trackTitle = trackTitle
+        self.trackArtistNames = trackArtistNames
+        self.trackDurationSeconds = trackDurationSeconds
+        self.originPlatform = originPlatform
+        self.selectedPlatform = originPlatform
+        self.matchedSongIDByPlatform = [originPlatform: songID]
         self.client = client
     }
 
     var isEmpty: Bool { hot.isEmpty && latest.isEmpty }
 
-    /// Loads the first page, replacing whatever is shown. A no-op while it runs.
-    func loadFirstPage() async {
-        guard phase != .loading else { return }
+    static func resolveOriginPlatform(track: Track) -> MusicPlatform {
+        if let mapped = track.platformSong?.source.platform {
+            return mapped
+        }
+        if QQMusicAuth.shared.trackMeta(for: track.id) != nil || QQMusicAuth.shared.isActivePlatform {
+            return .qq
+        }
+        return .netease
+    }
+
+    func selectPlatform(_ platform: MusicPlatform) async {
+        guard platform != selectedPlatform || phase == .idle else { return }
+        loadGeneration = UUID()
+        selectedPlatform = platform
+        hot = []
+        latest = []
+        latestIDs = []
+        total = 0
+        nextOffset = 0
+        hasMore = false
+        isLoadingMore = false
+        loadMoreError = nil
+        unmatchedPlatformMessage = nil
+        await loadFirstPage(force: true)
+    }
+
+    /// Loads the first page, replacing whatever is shown. A no-op while it runs unless `force` is true.
+    func loadFirstPage(force: Bool = false) async {
+        if !force, phase == .loading { return }
+        let gen = UUID()
+        loadGeneration = gen
+        let platform = selectedPlatform
         phase = .loading
         loadMoreError = nil
+        unmatchedPlatformMessage = nil
         do {
-            let page: SongCommentsPage
-            if QQMusicAuth.shared.isActivePlatform || QQMusicAuth.shared.trackMeta(for: songID) != nil {
-                page = await QQMusicAuth.shared.fetchComments(songID: songID, pagenum: 0, pagesize: pageSize)
-            } else {
-                page = try await MusicAPI.songComments(songID: songID, limit: pageSize, offset: 0, using: client)
+            guard let targetID = try await resolveSongID(for: platform) else {
+                guard gen == loadGeneration, platform == selectedPlatform else { return }
+                hot = []
+                latest = []
+                latestIDs = []
+                total = 0
+                hasMore = false
+                unmatchedPlatformMessage = "未在\(platform.displayName)找到该歌曲"
+                phase = .loaded
+                return
             }
+            guard gen == loadGeneration, platform == selectedPlatform else { return }
+            let page = try await fetchCommentsPage(platform: platform, targetSongID: targetID, offset: 0)
+            guard gen == loadGeneration, platform == selectedPlatform else { return }
             var hotIDs: Set<Int> = []
             hot = page.hot.filter { hotIDs.insert($0.id).inserted }
             latestIDs = []
@@ -59,26 +136,32 @@ final class SongCommentsContent: ObservableObject {
             hasMore = page.more && !page.latest.isEmpty
             phase = .loaded
         } catch is CancellationError {
-            phase = .idle
+            if gen == loadGeneration, platform == selectedPlatform {
+                phase = .idle
+            }
         } catch {
-            phase = .failed(error.localizedDescription)
+            if gen == loadGeneration, platform == selectedPlatform {
+                phase = .failed(error.localizedDescription)
+            }
         }
     }
 
     /// Appends the next page of latest comments, skipping ones already shown.
     func loadMore() async {
         guard phase == .loaded, hasMore, !isLoadingMore else { return }
+        let gen = loadGeneration
+        let platform = selectedPlatform
+        guard let targetID = matchedSongIDByPlatform[platform] else { return }
         isLoadingMore = true
         loadMoreError = nil
-        defer { isLoadingMore = false }
-        do {
-            let page: SongCommentsPage
-            if QQMusicAuth.shared.isActivePlatform || QQMusicAuth.shared.trackMeta(for: songID) != nil {
-                page = await QQMusicAuth.shared.fetchComments(songID: songID, pagenum: nextOffset / pageSize, pagesize: pageSize)
-            } else {
-                page = try await MusicAPI.songComments(songID: songID, limit: pageSize, offset: nextOffset,
-                                                       using: client)
+        defer {
+            if gen == loadGeneration, platform == selectedPlatform {
+                isLoadingMore = false
             }
+        }
+        do {
+            let page = try await fetchCommentsPage(platform: platform, targetSongID: targetID, offset: nextOffset)
+            guard gen == loadGeneration, platform == selectedPlatform else { return }
             let fresh = page.latest.filter { latestIDs.insert($0.id).inserted }
             latest.append(contentsOf: fresh)
             if page.total > 0 { total = page.total }
@@ -88,14 +171,16 @@ final class SongCommentsContent: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
-            loadMoreError = error.localizedDescription
+            if gen == loadGeneration, platform == selectedPlatform {
+                loadMoreError = error.localizedDescription
+            }
         }
     }
 
     /// Retries whatever failed last: the first page, or the next one.
     func retry() async {
         if case .failed = phase {
-            await loadFirstPage()
+            await loadFirstPage(force: true)
         } else if loadMoreError != nil {
             await loadMore()
         }
@@ -108,17 +193,94 @@ final class SongCommentsContent: ObservableObject {
     /// Likes or unlikes a comment at once, and puts it back if the service
     /// refuses. Rethrows that refusal for the caller to report.
     func toggleLike(commentID: Int) async throws {
-        guard !pendingLikes.contains(commentID), let current = comment(id: commentID) else { return }
+        guard selectedPlatform == .netease,
+              let targetSongID = matchedSongIDByPlatform[.netease],
+              !pendingLikes.contains(commentID),
+              let current = comment(id: commentID) else { return }
         let like = !current.liked
+        let targetThreadID = MusicAPI.songCommentThread(songID: targetSongID)
         pendingLikes.insert(commentID)
         defer { pendingLikes.remove(commentID) }
         apply(commentID: commentID, liked: like)
         do {
-            try await MusicAPI.likeComment(threadID: threadID, commentID: commentID, like: like, using: client)
+            try await MusicAPI.likeComment(threadID: targetThreadID, commentID: commentID, like: like, using: client)
         } catch {
             apply(commentID: commentID, liked: !like)
             throw error
         }
+    }
+
+    private func fetchCommentsPage(platform: MusicPlatform, targetSongID: Int, offset: Int) async throws -> SongCommentsPage {
+        switch platform {
+        case .netease:
+            return try await MusicAPI.neteaseSongComments(songID: targetSongID, limit: pageSize, offset: offset, using: client)
+        case .qq:
+            return await QQMusicAuth.shared.fetchComments(songID: targetSongID, pagenum: offset / pageSize, pagesize: pageSize)
+        case .kugou, .qishui, .bodian:
+            return try await ExtraPlatformRouter.shared.songComments(songID: targetSongID, limit: pageSize, offset: offset)
+        }
+    }
+
+    private func resolveSongID(for platform: MusicPlatform) async throws -> Int? {
+        if let cached = matchedSongIDByPlatform[platform] {
+            return cached
+        }
+        let cleanTitle = trackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return nil }
+        let cleanArtist = trackArtistNames.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fullQuery = cleanArtist.isEmpty ? cleanTitle : "\(cleanTitle) \(cleanArtist)"
+        var candidates = try await searchSongs(query: fullQuery, platform: platform, limit: 8)
+        if candidates.isEmpty, !cleanArtist.isEmpty {
+            candidates = try await searchSongs(query: cleanTitle, platform: platform, limit: 8)
+        }
+        guard let best = bestMatchingTrack(in: candidates, targetTitle: cleanTitle, targetArtist: cleanArtist) else {
+            return nil
+        }
+        matchedSongIDByPlatform[platform] = best.id
+        return best.id
+    }
+
+    private func searchSongs(query: String, platform: MusicPlatform, limit: Int) async throws -> [Track] {
+        switch platform {
+        case .netease:
+            return try await MusicAPI.search(query, type: .songs, limit: limit, offset: 0, useActivePlatform: false, using: client).songs ?? []
+        case .qq:
+            return await QQMusicAuth.shared.searchSongs(query: query, limit: limit)
+        case .kugou, .qishui, .bodian:
+            return try await ExtraPlatformRouter.shared.search(query, type: .songs, limit: limit, offset: 0, platform: platform).songs ?? []
+        }
+    }
+
+    private func bestMatchingTrack(in candidates: [Track], targetTitle: String, targetArtist: String) -> Track? {
+        guard !candidates.isEmpty else { return nil }
+        let normTitle = Self.normalizedMatchKey(targetTitle)
+        let normArtist = Self.normalizedMatchKey(targetArtist)
+        return candidates.max { a, b in
+            score(track: a, normTitle: normTitle, normArtist: normArtist) < score(track: b, normTitle: normTitle, normArtist: normArtist)
+        } ?? candidates.first
+    }
+
+    private func score(track: Track, normTitle: String, normArtist: String) -> Int {
+        let title = Self.normalizedMatchKey(track.name)
+        let artist = Self.normalizedMatchKey(track.artistNames)
+        var s = 0
+        if !normTitle.isEmpty {
+            if title == normTitle { s += 100 }
+            else if title.contains(normTitle) || normTitle.contains(title) { s += 45 }
+        }
+        if !normArtist.isEmpty, !artist.isEmpty {
+            if artist == normArtist { s += 60 }
+            else if artist.contains(normArtist) || normArtist.contains(artist) { s += 40 }
+        }
+        if trackDurationSeconds > 0, track.duration > 0, abs(trackDurationSeconds - track.duration) <= 5 {
+            s += 20
+        }
+        return s
+    }
+
+    private static func normalizedMatchKey(_ text: String) -> String {
+        let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+        return String(folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
     }
 
     /// The same comment can be both hot and latest; both rows follow.

@@ -28,6 +28,7 @@ struct LyricSizeSheet: View {
             VStack(spacing: 16) {
                 Text("我遇见谁 会有怎样的对白")
                     .font(LyricFont.swiftUIFont(size: 27 * CGFloat(settings.lyricsScale), weight: .bold, rounded: false))
+                    .environment(\.dynamicTypeSize, .large)
                     .foregroundStyle(settings.usesWhitePlayerLyrics ? Color.white : (settings.lyricInk ?? .primary))
                     .multilineTextAlignment(settings.lyricsAlignment.textAlignment)
                     .lineLimit(2)

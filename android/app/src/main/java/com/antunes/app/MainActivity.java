@@ -121,6 +121,9 @@ public class MainActivity extends Activity {
                 if(!"app.kumone.local".equals(req.getUrl().getHost()))return null;
                 String path=req.getUrl().getPath();
                 if(path==null||path.contains(".."))return empty(403);
+                if(path.startsWith("/motion-cover/")){
+                    return serveMotionCover(path.substring("/motion-cover/".length()),req);
+                }
                 if(path.equals("/"))path="/index.html";
                 try{
                     String mime=(path.endsWith(".js")||path.endsWith(".mjs"))?"text/javascript":path.endsWith(".css")?"text/css":path.endsWith(".png")?"image/png":path.endsWith(".txt")?"text/plain":"text/html";
@@ -205,6 +208,54 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("document.documentElement.style.setProperty('--safe-top','"+(top/density)+"px');document.documentElement.style.setProperty('--safe-bottom','"+(bottom/density)+"px');",null);
     }
     private WebResourceResponse empty(int status){return new WebResourceResponse("text/plain","UTF-8",status,status==404?"Not Found":"Forbidden",Map.of(),new ByteArrayInputStream(new byte[0]));}
+    private WebResourceResponse serveMotionCover(String name,WebResourceRequest req){
+        File file=MotionCoverStore.shared(this).fileByName(name);
+        if(file==null)return empty(404);
+        long total=file.length();
+        String rangeHeader=null;
+        if(req!=null&&req.getRequestHeaders()!=null){
+            for(Map.Entry<String,String> entry:req.getRequestHeaders().entrySet()){
+                if("range".equalsIgnoreCase(entry.getKey())){rangeHeader=entry.getValue();break;}
+            }
+        }
+        try{
+            if(rangeHeader!=null&&rangeHeader.startsWith("bytes=")){
+                String spec=rangeHeader.substring(6).trim();
+                int comma=spec.indexOf(',');
+                if(comma>=0)spec=spec.substring(0,comma).trim();
+                int dash=spec.indexOf('-');
+                if(dash>=0&&total>0){
+                    String sPart=spec.substring(0,dash).trim();
+                    String ePart=spec.substring(dash+1).trim();
+                    long start=sPart.isEmpty()?Math.max(0,total-Long.parseLong(ePart)):Long.parseLong(sPart);
+                    long end=ePart.isEmpty()?total-1:Math.min(total-1,Long.parseLong(ePart));
+                    if(sPart.isEmpty())end=total-1;
+                    if(start>=0&&start<=end&&start<total){
+                        long len=end-start+1;
+                        FileInputStream raw=new FileInputStream(file);
+                        long skipped=0;
+                        while(skipped<start){
+                            long s=raw.skip(start-skipped);
+                            if(s<=0){if(raw.read()<0)break;s=1;}
+                            skipped+=s;
+                        }
+                        InputStream bounded=new InputStream(){
+                            private long remaining=len;
+                            @Override public int read()throws IOException{if(remaining<=0)return -1;int b=raw.read();if(b>=0)remaining--;return b;}
+                            @Override public int read(byte[] b,int off,int n)throws IOException{if(remaining<=0)return -1;int got=raw.read(b,off,(int)Math.min(n,remaining));if(got>0)remaining-=got;return got;}
+                            @Override public void close()throws IOException{raw.close();}
+                        };
+                        Map<String,String> headers=Map.of("Accept-Ranges","bytes","Content-Range","bytes "+start+"-"+end+"/"+total,"Content-Length",String.valueOf(len));
+                        return new WebResourceResponse("video/mp4",null,206,"Partial Content",headers,bounded);
+                    }
+                }
+            }
+            Map<String,String> headers=Map.of("Accept-Ranges","bytes","Content-Length",String.valueOf(total));
+            return new WebResourceResponse("video/mp4",null,200,"OK",headers,new FileInputStream(file));
+        }catch(Exception e){
+            return empty(404);
+        }
+    }
     private void reply(String id,Object data,String error){
         try{JSONObject result=new JSONObject().put("id",id).put("data",data==null?JSONObject.NULL:data).put("error",error==null?JSONObject.NULL:error);evaluate("window.dispatchEvent(new CustomEvent('native-reply',{detail:"+result+"}));");}catch(JSONException ignored){}
     }
@@ -226,8 +277,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void call(String id,String operation,String raw){
             if(destroyed||id==null||operation==null||raw==null||id.length()>100||raw.length()>2*1024*1024)return;
             final long requestSession=api.sessionEpoch();
-            if (Set.of("switchAccount","logout","loginImport","qqSwitchAccount","qqLogout","qqCookieLogin",
-                    "extraSwitchAccount","extraLogout","extraCookieLogin").contains(operation)) downloadAccountRevision.incrementAndGet();
+            if (Set.of("switchAccount","logout","loginImport","neteaseWebSync","qqSwitchAccount","qqLogout","qqCookieLogin","qqSmsLogin",
+                    "extraSwitchAccount","extraLogout","extraCookieLogin","extraSmsLogin").contains(operation)) downloadAccountRevision.incrementAndGet();
             final long requestDownloadRevision = downloadAccountRevision.get();
             final boolean isDownload = "download".equals(operation);
             final String requestDownloadOwner = (isDownload || "deleteDownload".equals(operation)) ? currentDownloadOwner() : null;
@@ -386,6 +437,7 @@ public class MainActivity extends Activity {
                     case "qqRefreshNickname":result=qqAuth.refreshActiveNickname(a.optString("uin"));break;
                     case "qqWebEmbed":ui.post(()->embedQQWebView(id,a));return;
                     case "qqWebSync":ui.post(()->syncQQWebView(id));return;
+                    case "neteaseWebSync":ui.post(()->syncNeteaseWebView(id,a.optString("attempt",""),requestSession));return;
                     case "qqWebClose":ui.post(()->{closeQQWebView();reply(id,new JSONObject(),null);});return;
                     case "qqQrStart":result=qqAuth.qrStart(a.optString("channel","qq"));break;
                     case "qqQrPoll": {
@@ -398,6 +450,27 @@ public class MainActivity extends Activity {
                     }
                     case "qqQrCancel":qqAuth.cancelQrLogin();result=new JSONObject();break;
                     case "qqCookieLogin":result=qqAuth.loginWithCookieHeader(a.getString("cookie"),api.savedAccountCount()+extraAuth.savedCount());api.deactivateForSwitch();extraAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());break;
+                    case "qqSmsSend": {
+                        String phone=a.getString("phone");
+                        JSONObject sendRes=qqAuth.sendSmsCode(phone);
+                        if(sendRes.optBoolean("needVerify",false)){
+                            String secUrl=sendRes.optString("securityUrl","");
+                            if(!showQQSecurityVerificationDialog(secUrl)){
+                                throw new IOException("已取消安全验证");
+                            }
+                            JSONObject retryRes=qqAuth.sendSmsCode(phone);
+                            if(retryRes.optBoolean("needVerify",false)){
+                                throw new IOException("QQ 音乐的安全验证没有通过，请重试或改用其他登录方式（20276）");
+                            }
+                        }
+                        result=new JSONObject().put("ok",true);
+                        break;
+                    }
+                    case "qqSmsLogin": {
+                        result=qqAuth.smsLogin(a.getString("phone"),a.getString("code"),api.savedAccountCount()+extraAuth.savedCount());
+                        api.deactivateForSwitch();extraAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());
+                        break;
+                    }
                     case "qqSwitchAccount":result=qqAuth.switchAccount(a.getString("uin"));api.deactivateForSwitch();extraAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());break;
                     case "qqRemoveAccount":qqAuth.removeAccount(a.getString("uin"));break;
                     case "qqLogout":result=qqAuth.logout();ui.post(()->resetPlaybackAfterAccountChange());break;
@@ -435,6 +508,32 @@ public class MainActivity extends Activity {
                         break;
                     }
                     case "extraCookieLogin":result=extraAuth.cookieLogin(a.getString("platform"),a.getString("cookie"),api.savedAccountCount()+qqAuth.savedCount());api.deactivateForSwitch();qqAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());break;
+                    case "extraSmsSend": {
+                        String p=a.getString("platform");
+                        if("kugou".equals(p)){
+                            result=extraAuth.kugouSmsSend(a.getString("phone"));
+                        }else if("qishui".equals(p)){
+                            if(qishuiPassport==null)qishuiPassport=new QishuiPassportWeb(MainActivity.this,rootContainer);
+                            result=qishuiPassport.sendSmsCode(a.getString("phone"));
+                        }else{
+                            throw new IOException("该平台暂不支持短信验证码登录");
+                        }
+                        break;
+                    }
+                    case "extraSmsLogin": {
+                        String p=a.getString("platform");
+                        if("kugou".equals(p)){
+                            result=extraAuth.kugouSmsLogin(a.getString("phone"),a.getString("code"),api.savedAccountCount()+qqAuth.savedCount());
+                            api.deactivateForSwitch();qqAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());
+                        }else if("qishui".equals(p)){
+                            if(qishuiPassport==null)qishuiPassport=new QishuiPassportWeb(MainActivity.this,rootContainer);
+                            result=qishuiPassport.smsLogin(a.getString("phone"),a.getString("code"),extraAuth,api.savedAccountCount()+qqAuth.savedCount());
+                            api.deactivateForSwitch();qqAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());
+                        }else{
+                            throw new IOException("该平台暂不支持短信验证码登录");
+                        }
+                        break;
+                    }
                     case "extraSwitchAccount":result=extraAuth.switchAccount(a.getString("id"));api.deactivateForSwitch();qqAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());break;
                     case "extraRemoveAccount":extraAuth.removeAccount(a.getString("id"));break;
                     case "extraLogout":result=extraAuth.logout();ui.post(()->resetPlaybackAfterAccountChange());break;
@@ -483,10 +582,44 @@ public class MainActivity extends Activity {
                     case "extraDaily":result=extraAuth.fetchDaily(a.optString("platform",""));break;
                     case "extraFm":result=extraAuth.fetchFM(a.optString("platform",""));break;
                     case "extraRank":result=extraAuth.fetchRank(a.optBoolean("week",true));break;
+                    case "extraRecents":result=new JSONObject().put("data",extraAuth.fetchRecents());break;
+                    case "extraRecordRecent":{final JSONObject rt=a.optJSONObject("track");if(rt!=null)new Thread(()->extraAuth.reportRecentPlay(rt)).start();result=new JSONObject().put("ok",true);break;}
                     case "extraCloud":result=extraAuth.fetchCloud();break;
                     case "extraLibrary":result=extraAuth.fetchLibrary();break;
                     case "extraEntityTracks":result=extraAuth.entityTracks(a.getString("platform"),a.getString("kind"),a.getString("id"));break;
                     case "extraSearch":result=extraAuth.search(a.getString("query"),a.optInt("type",1),a.optInt("limit",30),a.optString("platform",""));break;
+                    case "hotSearch":{
+                        String p=a.optString("platform","netease");
+                        int lim=a.optInt("limit",30);
+                        JSONArray words=new JSONArray();
+                        if("qq".equals(p)){words=qqAuth.hotSearch(lim);}
+                        else if("kugou".equals(p)||"qishui".equals(p)||"bodian".equals(p)){words=extraAuth.hotSearch(p,lim);}
+                        else{
+                            LinkedHashSet<String> seen=new LinkedHashSet<>();
+                            try{
+                                JSONObject resp=api.request("/search/hot/detail",new JSONObject());
+                                JSONArray data=resp.optJSONArray("data");
+                                if(data!=null)for(int i=0;i<data.length()&&seen.size()<lim;i++){
+                                    JSONObject r=data.optJSONObject(i);
+                                    String w=r!=null?r.optString("searchWord","").trim():"";
+                                    if(!w.isEmpty())seen.add(w);
+                                }
+                            }catch(Exception ignored){}
+                            if(seen.size()<lim){
+                                JSONObject resp=api.request("/search/hot",new JSONObject().put("type","1111"));
+                                JSONObject res=resp.optJSONObject("result");
+                                JSONArray hots=res!=null?res.optJSONArray("hots"):null;
+                                if(hots!=null)for(int i=0;i<hots.length()&&seen.size()<lim;i++){
+                                    JSONObject r=hots.optJSONObject(i);
+                                    String w=r!=null?r.optString("first","").trim():"";
+                                    if(!w.isEmpty())seen.add(w);
+                                }
+                            }
+                            for(String w:seen)words.put(w);
+                        }
+                        result=new JSONObject().put("words",words);
+                        break;
+                    }
                     case "extraQishuiRadioTracks":result=extraAuth.fetchQishuiRadioTracks(a.optString("id",""));break;
                     case "artworkTexture":result=ArtworkSpectrum.cover();break;
                     case "imageSamples":result=MusicApi.imageSamples(a.optString("url",""),a.optInt("size",16));break;
@@ -507,6 +640,7 @@ public class MainActivity extends Activity {
                     case "qqToplistDetail":result=qqAuth.fetchToplistDetail(Integer.parseInt(a.getString("id")));break;
                     case "qqFm":result=qqAuth.fetchFM();break;
                     case "qqListenRank":result=qqAuth.fetchListeningRank(a.optBoolean("week",true));break;
+                    case "qqRecents":result=qqAuth.fetchRecentPlays();break;
                     case "qqSearch":result=qqAuth.search(a.getString("query"),a.optInt("type",1),a.optInt("limit",30));break;
                     case "qqAlbumDetail":result=qqAuth.fetchAlbumDetail(a.getString("mid"));break;
                     case "qqArtistDetail":result=qqAuth.fetchArtistDetail(a.getString("mid"));break;
@@ -561,6 +695,20 @@ public class MainActivity extends Activity {
                         break;
                     }
                     case "quality":getSharedPreferences("player",MODE_PRIVATE).edit().putString("quality",MusicApi.normalizeQuality(a.optString("value"))).apply();break;
+                    case "qualityWifi":{
+                        SharedPreferences p=getSharedPreferences("player",MODE_PRIVATE);
+                        p.edit().putString("qualityWifi",MusicApi.normalizeQuality(a.optString("value"))).apply();
+                        p.edit().putString("quality",PlaybackService.effectivePlaybackQuality(MainActivity.this)).apply();
+                        result=new JSONObject().put("cellular",PlaybackService.isCellularNetwork(MainActivity.this));
+                        break;
+                    }
+                    case "qualityCellular":{
+                        SharedPreferences p=getSharedPreferences("player",MODE_PRIVATE);
+                        p.edit().putString("qualityCellular",MusicApi.normalizeQuality(a.optString("value"))).apply();
+                        p.edit().putString("quality",PlaybackService.effectivePlaybackQuality(MainActivity.this)).apply();
+                        result=new JSONObject().put("cellular",PlaybackService.isCellularNetwork(MainActivity.this));
+                        break;
+                    }
                     case "downloadQuality":getSharedPreferences("player",MODE_PRIVATE).edit().putString("download_quality",MusicApi.normalizeQuality(a.optString("value"))).apply();break;
                     case "eq":
                         JSONArray bands=a.getJSONArray("bands");if(bands.length()!=10)throw new Exception("音效参数无效");for(int n=0;n<10;n++)if(Math.abs(bands.getInt(n))>12)throw new Exception("音效参数无效");
@@ -572,6 +720,18 @@ public class MainActivity extends Activity {
                     case "lyricStats":result=lyricStats();break;
                     case "clearSongCache":clearSongCache();break;
                     case "clearLyrics":clearLyrics();break;
+                    case "motionCover":{
+                        JSONObject track=a.optJSONObject("track");
+                        boolean cachedOnly=a.optBoolean("cachedOnly",false);
+                        MotionCoverStore store=MotionCoverStore.shared(MainActivity.this);
+                        File video=cachedOnly?store.cached(track):store.video(track);
+                        String url=video!=null?("https://app.kumone.local/motion-cover/"+video.getName()):"";
+                        result=new JSONObject().put("url",url).put("albumKey",MotionCoverStore.albumKey(track));
+                        break;
+                    }
+                    case "clearMotionCoverCache":
+                        MotionCoverStore.shared(MainActivity.this).clear();
+                        break;
                     case "download":result=download(a.getJSONObject("track"),requestSession,requestDownloadOwner,requestDownloadQuality,requestDownloadMode,requestDownloadRevision);break;
                     case "deleteDownload":
                         long songId=a.getLong("id");if(songId<=0)throw new Exception("歌曲无效");
@@ -912,11 +1072,27 @@ public class MainActivity extends Activity {
         String platform=track.optString("platform","");
         boolean isQQ="qq".equals(platform)||!track.optString("mid").isEmpty();
         boolean isExtra=isExtraPlatform(platform);
-        String url;
+        String url=null;
         java.util.Map<String,String> extraHeaders=null;
         boolean usingCustom = sourceMode == PlaybackSources.Mode.CUSTOM;
         boolean usingMember = sourceMode == PlaybackSources.Mode.ACCOUNTS;
-        if (usingCustom) {
+        PlaybackService.ActivePlaybackStream playing = PlaybackService.current != null ? PlaybackService.current.activeStream : null;
+        boolean reusedPlaying = playing != null && playing.trackId == id && !playing.preview
+                && playing.url != null && !playing.url.isEmpty()
+                && OfflineDownload.sameLevel(playing.quality, quality)
+                && !track.has("pc") && track.optString("kugouCloudAudioId","").isEmpty();
+        boolean reusedPlayingCustom = reusedPlaying && playing.isCustomSource;
+        if (reusedPlaying) {
+            url = playing.url;
+            if (playing.referer != null && !playing.referer.isEmpty()) {
+                extraHeaders = new LinkedHashMap<>();
+                extraHeaders.put("Referer", playing.referer);
+            }
+            if (playing.cookie != null && !playing.cookie.isEmpty()) {
+                if (extraHeaders == null) extraHeaders = new LinkedHashMap<>();
+                extraHeaders.put("Cookie", playing.cookie);
+            }
+        } else if (usingCustom) {
             if(track.has("pc") || !track.optString("kugouCloudAudioId","").isEmpty()) throw new IOException("云盘歌曲暂不支持自定义音源下载");
             try (var lease = customSources.acquireAudio(track, quality, owner, null, api, qqAuth, extraAuth)) {
                 var audio = lease.audio();
@@ -935,8 +1111,7 @@ public class MainActivity extends Activity {
                     return track;
                 } finally { tmp.delete(); }
             }
-        }
-        if(usingMember) {
+        } else if(usingMember) {
             if(!track.optString("kugouCloudAudioId","").isEmpty())throw new IOException("酷狗云盘歌曲暂不支持其他平台下载");
             String active = extraAuth.isLoggedIn() ? extraAuth.activePlatform() : qqAuth.isLoggedIn() ? "qq" : "netease";
             var stream = PlaybackSources.resolveAccountAudio(track, sourceMode, active,
@@ -967,14 +1142,27 @@ public class MainActivity extends Activity {
             long expected;
             InputStream input;
             if (url.startsWith("file:")) {
-                File local=OfflineDownload.qishuiLocalFile(this,url);
+                File local;
+                if (reusedPlaying) {
+                    String path = android.net.Uri.parse(url).getPath();
+                    if (path == null) throw new IOException("无效的本地音频");
+                    File candidate = new File(path).getCanonicalFile();
+                    String cacheRoot = getCacheDir().getCanonicalPath() + File.separator;
+                    String filesRoot = getFilesDir().getCanonicalPath() + File.separator;
+                    if (!candidate.isFile() || (!candidate.getPath().startsWith(cacheRoot) && !candidate.getPath().startsWith(filesRoot))) {
+                        throw new IOException("无效的本地音频");
+                    }
+                    local = candidate;
+                } else {
+                    local = OfflineDownload.qishuiLocalFile(this, url);
+                }
                 expected=local.length();
                 input=new FileInputStream(local);
             } else {
                 con=(HttpURLConnection)new URL(url).openConnection();
                 con.setInstanceFollowRedirects(true);con.setConnectTimeout(15000);con.setReadTimeout(30000);
                 con.setRequestProperty("Accept-Encoding","identity");
-                if(isQQ&&!usingMember)con.setRequestProperty("Referer","https://y.qq.com/");
+                if(isQQ&&!usingMember&&!reusedPlaying)con.setRequestProperty("Referer","https://y.qq.com/");
                 if(extraHeaders!=null)for(var h:extraHeaders.entrySet())con.setRequestProperty(h.getKey(),h.getValue());
                 int code=con.getResponseCode();
                 expected=con.getContentLengthLong();
@@ -995,14 +1183,18 @@ public class MainActivity extends Activity {
             final String actualQuality;
             try { actualQuality=OfflineDownload.verify(tmp,track.optLong("duration",track.optLong("dt",0))); }
             catch (IOException invalid) { throw new TransferRejected(invalid); }
-            if(MusicApi.qualityTierRank(actualQuality)>MusicApi.qualityTierRank(quality))
+            if(!reusedPlayingCustom && MusicApi.qualityTierRank(actualQuality)>MusicApi.qualityTierRank(quality))
                 throw new TransferRejected("实际音质高于所选档位");
             requireDownloadOwner(owner,submittedSession,revision);
             // 实测只能分辨到 Hi-Res：母带/全景声的物理文件就是 24bit/96kHz FLAC，和 Hi-Res 同分辨率。
-            // 声明档位高于 Hi-Res 且实测不低于 Hi-Res 时保留声明档位，否则下载列表会把臻品母带 2.0 写成 Hi-Res。
+            // 声明档位高于 Hi-Res 且实测不低于 Hi-Res 时保留声明档位；自定义音源直接跟随脚本返回标识。
             String shownQuality = actualQuality;
-            if (MusicApi.qualityTierRank(quality) > MusicApi.qualityTierRank("hires")
-                    && MusicApi.qualityTierRank(actualQuality) >= MusicApi.qualityTierRank("hires")) shownQuality = quality;
+            if (reusedPlayingCustom && playing.quality != null && !playing.quality.isEmpty()) {
+                shownQuality = playing.quality;
+            } else if (MusicApi.qualityTierRank(quality) > MusicApi.qualityTierRank("hires")
+                    && MusicApi.qualityTierRank(actualQuality) >= MusicApi.qualityTierRank("hires")) {
+                shownQuality = quality;
+            }
             track.put("quality",shownQuality).put("verifiedAudio",true).put("downloadedAt",System.currentTimeMillis());
             OfflineDownload.publish(dir,fileKey,tmp,track,owner);
             return track;
@@ -1030,6 +1222,11 @@ public class MainActivity extends Activity {
         lp.leftMargin=left;
         lp.topMargin=top;
 
+        String targetUrl=bounds.optString("url",QQMusicAuth.WEB_LOGIN_URL);
+        String targetUa=bounds.optString("userAgent",QQMusicAuth.WEB_LOGIN_UA);
+        if(qqEmbeddedWeb!=null&&!targetUa.equals(qqEmbeddedWeb.getSettings().getUserAgentString())){
+            closeQQWebView();
+        }
         if(qqEmbeddedWeb==null){
             WebView wv=new WebView(this);
             wv.setBackgroundColor(Color.WHITE);
@@ -1037,7 +1234,7 @@ public class MainActivity extends Activity {
             ws.setJavaScriptEnabled(true);
             ws.setDomStorageEnabled(true);
             ws.setDatabaseEnabled(true);
-            ws.setUserAgentString(QQMusicAuth.WEB_LOGIN_UA);
+            ws.setUserAgentString(targetUa);
             ws.setUseWideViewPort(true);
             ws.setLoadWithOverviewMode(true);
             ws.setSupportZoom(true);
@@ -1054,18 +1251,17 @@ public class MainActivity extends Activity {
                     return true;
                 }
                 @Override public boolean onRenderProcessGone(WebView view,RenderProcessGoneDetail detail){
-                    Log.w("Antunes","QQ embedded WebView render process gone, didCrash="+(detail!=null&&detail.didCrash()));
+                    Log.w("Antunes","Embedded WebView render process gone, didCrash="+(detail!=null&&detail.didCrash()));
                     closeQQWebView();
                     return true;
                 }
             });
             qqEmbeddedWeb=wv;
             rootContainer.addView(wv,lp);
-            wv.loadUrl(bounds.optString("url",QQMusicAuth.WEB_LOGIN_URL));
+            wv.loadUrl(targetUrl);
         }else{
             qqEmbeddedWeb.setLayoutParams(lp);
             qqEmbeddedWeb.setVisibility(View.VISIBLE);
-            String targetUrl=bounds.optString("url","");
             if(!targetUrl.isEmpty()&&!targetUrl.equals(qqEmbeddedWeb.getUrl()))qqEmbeddedWeb.loadUrl(targetUrl);
         }
         reply(requestId,new JSONObject(),null);
@@ -1082,6 +1278,117 @@ public class MainActivity extends Activity {
             try{
                 JSONObject status=qqAuth.loginWithMergedCookies(merged,api.savedAccountCount()+extraAuth.savedCount());
                 api.deactivateForSwitch();extraAuth.deactivateForSwitch();
+                ui.post(()->{
+                    closeQQWebView();
+                    resetPlaybackAfterAccountChange();
+                    reply(requestId,status,null);
+                });
+            }catch(Exception e){
+                reply(requestId,null,e.getMessage()==null?"读取登录状态失败，请重试":e.getMessage());
+            }
+        });
+    }
+
+    private boolean showQQSecurityVerificationDialog(String url){
+        if(destroyed||isFinishing()||url==null||url.isEmpty())return false;
+        CompletableFuture<Boolean> fut=new CompletableFuture<>();
+        final WebView[] holder=new WebView[1];
+        ui.post(()->{
+            if(destroyed||isFinishing()){fut.complete(false);return;}
+            try{
+                android.widget.LinearLayout root=new android.widget.LinearLayout(MainActivity.this);
+                root.setOrientation(android.widget.LinearLayout.VERTICAL);
+                root.setBackgroundColor(Color.WHITE);
+
+                android.widget.LinearLayout topBar=new android.widget.LinearLayout(MainActivity.this);
+                topBar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                topBar.setGravity(Gravity.CENTER_VERTICAL);
+                int pad=(int)(12*getResources().getDisplayMetrics().density);
+                topBar.setPadding(pad,pad,pad,pad);
+                topBar.setBackgroundColor(Color.parseColor("#F5F5F7"));
+
+                android.widget.Button cancelBtn=new android.widget.Button(MainActivity.this);
+                cancelBtn.setText("取消");
+                topBar.addView(cancelBtn);
+
+                android.widget.TextView title=new android.widget.TextView(MainActivity.this);
+                title.setText("QQ 音乐安全验证");
+                title.setTextSize(16);
+                title.setGravity(Gravity.CENTER);
+                title.setTextColor(Color.parseColor("#171719"));
+                topBar.addView(title,new android.widget.LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+
+                android.widget.Button doneBtn=new android.widget.Button(MainActivity.this);
+                doneBtn.setText("已完成验证");
+                topBar.addView(doneBtn);
+
+                root.addView(topBar,new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                WebView wv=new WebView(MainActivity.this);
+                wv.setBackgroundColor(Color.WHITE);
+                WebSettings ws=wv.getSettings();
+                ws.setJavaScriptEnabled(true);
+                ws.setDomStorageEnabled(true);
+                ws.setDatabaseEnabled(true);
+                android.webkit.CookieManager cm=android.webkit.CookieManager.getInstance();
+                cm.setAcceptCookie(true);
+                cm.setAcceptThirdPartyCookies(wv,true);
+                wv.setWebViewClient(new WebViewClient(){
+                    @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest req){
+                        String scheme=req.getUrl().getScheme();
+                        return !"http".equalsIgnoreCase(scheme)&&!"https".equalsIgnoreCase(scheme);
+                    }
+                    @Override public boolean onRenderProcessGone(WebView view,RenderProcessGoneDetail detail){
+                        if(!fut.isDone())fut.complete(false);
+                        return true;
+                    }
+                });
+                holder[0]=wv;
+                root.addView(wv,new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f));
+
+                Dialog dlg=new Dialog(MainActivity.this,android.R.style.Theme_DeviceDefault_Light_NoActionBar_Fullscreen);
+                dlg.setContentView(root);
+                if(dlg.getWindow()!=null){
+                    dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+                }
+                Runnable cleanup=()->{
+                    if(holder[0]!=null){
+                        try{holder[0].stopLoading();holder[0].destroy();}catch(Exception ignored){}
+                        holder[0]=null;
+                    }
+                    try{if(dlg.isShowing())dlg.dismiss();}catch(Exception ignored){}
+                };
+                cancelBtn.setOnClickListener(v->{cleanup.run();if(!fut.isDone())fut.complete(false);});
+                doneBtn.setOnClickListener(v->{cleanup.run();if(!fut.isDone())fut.complete(true);});
+                dlg.setOnCancelListener(d->{cleanup.run();if(!fut.isDone())fut.complete(false);});
+                dlg.show();
+                wv.loadUrl(url);
+            }catch(Exception e){
+                if(!fut.isDone())fut.complete(false);
+            }
+        });
+        try{return Boolean.TRUE.equals(fut.get(310,TimeUnit.SECONDS));}
+        catch(Exception e){return false;}
+    }
+
+    private void syncNeteaseWebView(String requestId, String attempt, long submittedSession){
+        android.webkit.CookieManager cm=android.webkit.CookieManager.getInstance();
+        cm.flush();
+        Map<String,String> merged=new LinkedHashMap<>();
+        for(String domain:new String[]{"https://music.163.com/","https://163.com/"}){
+            merged.putAll(QQMusicAuth.parseCookieString(cm.getCookie(domain)));
+        }
+        String musicU=merged.get("MUSIC_U");
+        String csrf=merged.get("__csrf");
+        if(musicU==null||musicU.trim().isEmpty()){
+            reply(requestId,null,"未检测到网易云登录状态，请先在网页中完成登录后再同步");
+            return;
+        }
+        String header="MUSIC_U="+musicU.trim()+((csrf!=null&&!csrf.trim().isEmpty())?("; __csrf="+csrf.trim()):"");
+        network.execute(()->{
+            try{
+                JSONObject status=api.cookieLogin(header,attempt,submittedSession,qqAuth.savedCount()+extraAuth.savedCount());
+                qqAuth.deactivateForSwitch();extraAuth.deactivateForSwitch();
                 ui.post(()->{
                     closeQQWebView();
                     resetPlaybackAfterAccountChange();

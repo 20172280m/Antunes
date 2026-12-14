@@ -11,6 +11,8 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -18,6 +20,12 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.MessageDigest;
+import java.security.PublicKey;
+import java.security.SecureRandom;
+import java.security.spec.X509EncodedKeySpec;
+import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
@@ -2255,6 +2263,50 @@ final class QQMusicAuth {
         return new JSONObject().put("data", out);
     }
 
+    JSONObject fetchRecentPlays() throws Exception {
+        if (!isLoggedIn()) throw new IOException("请先登录 QQ 音乐");
+        JSONObject payload = new JSONObject()
+            .put("comm", buildAndroidComm())
+            .put("req_0", new JSONObject()
+                .put("module", "music.musicasset.PlayRecentlyRead")
+                .put("method", "GetPlayRecentlyInfo")
+                .put("param", new JSONObject()
+                    .put("requestCnt", 200)
+                    .put("type", 2)
+                    .put("updateTime", 0)
+                    .put("lastTime", 0)));
+        JSONObject res = postMusicu(payload);
+        JSONObject req0 = res != null ? res.optJSONObject("req_0") : null;
+        JSONObject data = req0 != null ? req0.optJSONObject("data") : null;
+        JSONArray list = data != null ? data.optJSONArray("songList") : null;
+        if (list == null && data != null) list = data.optJSONArray("songlist");
+        if (list == null && data != null) list = data.optJSONArray("list");
+        List<JSONObject> items = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        if (list != null) {
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                JSONObject rawTrack = item.optJSONObject("track");
+                if (rawTrack == null) rawTrack = item.optJSONObject("songInfo");
+                if (rawTrack == null) rawTrack = item.optJSONObject("song");
+                if (rawTrack == null) rawTrack = item;
+                JSONObject song = normalizeQQSong(rawTrack, i);
+                if (song == null) continue;
+                String mid = song.optString("mid", "");
+                String dedupe = !mid.isEmpty() ? mid : String.valueOf(song.optLong("id", 0));
+                if (!seen.add(dedupe)) continue;
+                long rawLast = item.optLong("lastTime", item.optLong("playTime", 0L));
+                long lastMs = rawLast > 10_000_000_000L ? rawLast : rawLast * 1000L;
+                items.add(new JSONObject().put("song", song).put("lastTime", lastMs > 0 ? lastMs : (System.currentTimeMillis() - i * 1000L)));
+            }
+        }
+        items.sort((a, b) -> Long.compare(b.optLong("lastTime", 0L), a.optLong("lastTime", 0L)));
+        JSONArray out = new JSONArray();
+        for (JSONObject row : items) out.put(row);
+        return new JSONObject().put("data", out);
+    }
+
     JSONObject fetchFM() throws Exception {
         int[] topIds = {26, 27, 4, 62};
         int pick = topIds[new java.security.SecureRandom().nextInt(topIds.length)];
@@ -2270,6 +2322,60 @@ final class QQMusicAuth {
 
     JSONObject search(String query, int antunesType, int limit) throws Exception {
         return search(query, antunesType, limit, null);
+    }
+
+    JSONArray hotSearch(int limit) {
+        int cap = Math.max(1, limit);
+        LinkedHashSet<String> words = new LinkedHashSet<>();
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("comm", new JSONObject().put("ct", 19).put("cv", 1859).put("uin", 0));
+            payload.put("req", new JSONObject()
+                .put("module", "tencent_musicsoso_hotkey.HotkeyService")
+                .put("method", "GetHotkeyForQQMusicMobile")
+                .put("param", new JSONObject().put("search_id", "").put("remoteplace", "txt.newclient.top")));
+            JSONObject res = postMusicu(payload);
+            JSONObject reqObj = res != null ? res.optJSONObject("req") : null;
+            JSONObject data = reqObj != null ? reqObj.optJSONObject("data") : null;
+            JSONArray vec = data != null ? data.optJSONArray("vec_hotkey") : null;
+            if (vec != null) {
+                for (int i = 0; i < vec.length() && words.size() < cap; i++) {
+                    JSONObject row = vec.optJSONObject(i);
+                    if (row == null) continue;
+                    String w = row.optString("query", row.optString("title", "")).trim();
+                    if (!w.isEmpty()) words.add(w);
+                }
+            }
+        } catch (Exception ignored) {}
+        if (words.isEmpty()) {
+            HttpURLConnection con = null;
+            try {
+                con = (HttpURLConnection) new URL("https://c.y.qq.com/splcloud/fcgi-bin/gethotkey.fcg?format=json&inCharset=utf8&outCharset=utf-8").openConnection();
+                con.setConnectTimeout(8000);
+                con.setReadTimeout(10000);
+                con.setRequestProperty("Referer", "https://y.qq.com/");
+                con.setRequestProperty("User-Agent", API_UA);
+                if (con.getResponseCode() == 200) {
+                    JSONObject root = new JSONObject(readStream(con.getInputStream()));
+                    JSONObject data = root.optJSONObject("data");
+                    JSONArray list = data != null ? data.optJSONArray("hotkey") : null;
+                    if (list != null) {
+                        for (int i = 0; i < list.length() && words.size() < cap; i++) {
+                            JSONObject row = list.optJSONObject(i);
+                            if (row == null) continue;
+                            String w = row.optString("k", "").trim();
+                            if (!w.isEmpty()) words.add(w);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (con != null) con.disconnect();
+            }
+        }
+        JSONArray out = new JSONArray();
+        for (String w : words) out.put(w);
+        return out;
     }
 
     JSONObject search(String query, int antunesType, int limit, PlaybackSources.Account account) throws Exception {
@@ -3205,6 +3311,463 @@ final class QQMusicAuth {
         if (out.containsKey("encryptUin")) {
             out.put("euin", out.get("encryptUin"));
         }
+    }
+
+    // MARK: - SMS Login (QIMEI + Android musicu LoginServer)
+
+    private static final String QIMEI_RSA_DER_B64 = "MIGJAoGBAMQjGDCi61/CgnFwZB552A/sUb2poi5LSrN9HyBaSuRNkozaJYefZqNCkFFmMxKhJ/r4oka9qvY5GEF+kNfJW1kIqmotD4UuSmdwKUpUisHC/o8fJS+4JvSshquaAOfOR9ACpW58S1HriJrMYMpq28n3LoH00xsd10ZIBSZFMKsdAgMBAAE=";
+    private static final String ANDROID_APP_UA = "QQMusic 14090008(android 10)";
+    private static final String PREF_COLLECTION_DEVICE = "collection_device_v1";
+    private static final Set<Integer> EXPIRED_RPC_CODES = new HashSet<>(Arrays.asList(1000, 4000, 104400, 104401));
+    private static final Map<Integer, String> PHONE_PROBLEMS = new HashMap<>();
+    static {
+        PHONE_PROBLEMS.put(20271, "验证码错误");
+        PHONE_PROBLEMS.put(20261, "登录参数错误");
+        PHONE_PROBLEMS.put(20277, "账号受限，请到 QQ 音乐 App 处理");
+        PHONE_PROBLEMS.put(20278, "账号受限，请到 QQ 音乐 App 处理");
+        PHONE_PROBLEMS.put(20450, "账号受限，请到 QQ 音乐 App 处理");
+        PHONE_PROBLEMS.put(20279, "这个账号登录的设备数已到上限，请到 QQ 音乐 App 移除设备");
+        PHONE_PROBLEMS.put(100001, "验证码发送太频繁，请稍后再试");
+        PHONE_PROBLEMS.put(104604, "操作太频繁，请稍后再试");
+    }
+
+    private static final class CollectionRpcException extends Exception {
+        final boolean authExpired;
+        final int code;
+        final JSONObject data;
+        CollectionRpcException(boolean authExpired, int code, JSONObject data, String message) {
+            super(message);
+            this.authExpired = authExpired;
+            this.code = code;
+            this.data = data;
+        }
+    }
+
+    JSONObject sendSmsCode(String phone) throws Exception {
+        String trimmed = phone == null ? "" : phone.trim();
+        if (trimmed.isEmpty()) throw new IOException("请输入手机号码");
+        try {
+            JSONObject param = new JSONObject()
+                .put("tmeAppid", "qqmusic")
+                .put("areaCode", "86")
+                .put("phoneNo", trimmed);
+            JSONObject commOverrides = new JSONObject().put("tmeLoginMethod", 3);
+            loginCall("SendPhoneAuthCode", param, commOverrides);
+            return new JSONObject().put("ok", true);
+        } catch (CollectionRpcException e) {
+            if (e.code == 20276 && e.data != null) {
+                String page = e.data.optString("securityURL", e.data.optString("securityUrl", "")).trim();
+                String validated = validatedSecurityUrl(page);
+                if (validated != null) {
+                    return new JSONObject()
+                        .put("needVerify", true)
+                        .put("securityUrl", validated);
+                }
+            }
+            throw mappedPhoneException(e);
+        }
+    }
+
+    JSONObject smsLogin(String phone, String code, int otherPlatformCount) throws Exception {
+        String trimmedPhone = phone == null ? "" : phone.trim();
+        String trimmedCode = code == null ? "" : code.trim();
+        if (trimmedPhone.isEmpty() || trimmedCode.isEmpty()) throw new IOException("请输入手机号和验证码");
+        JSONObject data;
+        try {
+            JSONObject param = new JSONObject()
+                .put("phoneNo", trimmedPhone)
+                .put("code", trimmedCode)
+                .put("loginMode", 1);
+            JSONObject commOverrides = new JSONObject()
+                .put("tmeLoginMethod", 3)
+                .put("tmeLoginType", 0);
+            data = loginCall("Login", param, commOverrides);
+        } catch (CollectionRpcException e) {
+            throw mappedPhoneException(e);
+        }
+        Map<String, String> merged = new LinkedHashMap<>();
+        mergeQrLoginData(data, merged, 2);
+        return completeLogin(merged, false, otherPlatformCount);
+    }
+
+    private static IOException mappedPhoneException(CollectionRpcException e) {
+        if (e.authExpired) {
+            return new IOException("QQ 音乐拒绝了这次请求，请核对手机号和验证码（" + e.code + "）");
+        }
+        if (e.code == 20276) {
+            return new IOException("QQ 音乐的安全验证没有通过，请重试或改用其他登录方式（20276）");
+        }
+        if (e.code != 0) {
+            String msg = PHONE_PROBLEMS.containsKey(e.code) ? PHONE_PROBLEMS.get(e.code) : "QQ 音乐手机号登录失败";
+            return new IOException(msg + "（" + e.code + "）");
+        }
+        return new IOException(e.getMessage() != null ? e.getMessage() : "QQ 音乐手机号登录失败");
+    }
+
+    private static String validatedSecurityUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            URL u = new URL(raw);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return null;
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
+            if ("qq.com".equals(host) || host.endsWith(".qq.com")
+                || "tencentmusic.com".equals(host) || host.endsWith(".tencentmusic.com")) {
+                return u.toString();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private synchronized JSONObject loadCollectionDevice() {
+        String raw = prefs.getString(PREF_COLLECTION_DEVICE, "");
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                JSONObject dev = new JSONObject(raw);
+                if (!dev.optString("openID", "").isEmpty()) return dev;
+            } catch (Exception ignored) {}
+        }
+        SecureRandom rng = new SecureRandom();
+        int[] digits = new int[15];
+        for (int i = 0; i < 14; i++) digits[i] = rng.nextInt(10);
+        int sum = 0;
+        for (int i = 0; i < 14; i++) {
+            int v = (i % 2 == 0) ? digits[i] : (digits[i] * 2);
+            sum += v > 9 ? (v - 9) : v;
+        }
+        digits[14] = (10 - (sum % 10)) % 10;
+        StringBuilder imei = new StringBuilder(15);
+        for (int d : digits) imei.append(d);
+
+        JSONObject dev = new JSONObject();
+        try {
+            dev.put("openID", randomHex(rng, 32));
+            dev.put("androidID", randomHex(rng, 16));
+            dev.put("fingerprint", "xiaomi/iarim/sagit:10/eomam.200122.001/" + (1000000 + rng.nextInt(9000000)) + ":user/release-keys");
+            dev.put("imei", imei.toString());
+            dev.put("kernel", "Linux 5.4.0-54-generic-" + randomHex(rng, 8) + " (android-build@google.com)");
+        } catch (Exception ignored) {}
+        saveCollectionDevice(dev);
+        return dev;
+    }
+
+    private synchronized void saveCollectionDevice(JSONObject dev) {
+        prefs.edit().putString(PREF_COLLECTION_DEVICE, dev.toString()).apply();
+    }
+
+    private JSONObject readyCollectionDevice() throws Exception {
+        JSONObject dev = loadCollectionDevice();
+        long nowMs = System.currentTimeMillis();
+        if (dev.optString("qimei", "").isEmpty() || dev.optLong("qimeiExpiry", 0L) <= nowMs) {
+            fetchQIMEI(dev, nowMs, true);
+        }
+        if (dev.optString("sid", "").isEmpty()) {
+            JSONObject param = new JSONObject()
+                .put("uid", dev.optString("uid", ""))
+                .put("vkey", 0)
+                .put("caller", 0);
+            JSONObject data = collectionRPC(dev, "music.getSession.session", "GetSession", param, null);
+            JSONObject info = data.optJSONObject("session");
+            String uid = info != null ? info.optString("uid", "") : "";
+            String sid = info != null ? info.optString("sid", "") : "";
+            if (uid.isEmpty() || sid.isEmpty()) throw new IOException("QQ 音乐设备会话初始化失败");
+            dev.put("uid", uid);
+            dev.put("sid", sid);
+            saveCollectionDevice(dev);
+        }
+        return dev;
+    }
+
+    private void fetchQIMEI(JSONObject dev, long dateMs, boolean retryOnSkew) throws Exception {
+        SecureRandom rng = new SecureRandom();
+        long ts = dateMs / 1000L;
+        String appKey = "0AND0HD6FE4HY80F";
+        String key = randomHex(rng, 16);
+        String nonce = randomHex(rng, 16);
+        String extra = "{\"appKey\":\"" + appKey + "\"}";
+
+        SimpleDateFormat monthFmt = new SimpleDateFormat("yyyy-MM", Locale.US);
+        monthFmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+        String month = monthFmt.format(new Date(dateMs));
+        String beaconDate = month + "-01" + (100000 + rng.nextInt(900000)) + "." + (100000000 + rng.nextInt(900000000));
+        Set<Integer> dated = new HashSet<>(Arrays.asList(1, 2, 13, 14, 17, 18, 21, 22, 25, 26, 29, 30, 33, 34, 37, 38));
+        StringBuilder beacon = new StringBuilder();
+        for (int i = 1; i <= 40; i++) {
+            String val;
+            if (i == 3) val = "0000000000000000";
+            else if (i == 4) val = randomHex(rng, 16).replace('0', '1');
+            else if (dated.contains(i)) val = beaconDate;
+            else val = String.valueOf(rng.nextInt(10000));
+            beacon.append('k').append(i).append(':').append(val).append(';');
+        }
+        SimpleDateFormat uptimeFmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
+        uptimeFmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+        String uptime = uptimeFmt.format(new Date(dateMs - (long) rng.nextInt(14401) * 1000L));
+
+        String reserved = new JSONObject()
+            .put("harmony", "0")
+            .put("clone", "0")
+            .put("containe", "")
+            .put("oz", "UhYmelwouA+V2nPWbOvLTgN2/m8jwGB+yUB5v9tysQg=")
+            .put("oo", "Xecjt+9S1+f8Pz2VLSxgpw==")
+            .put("kelong", "0")
+            .put("uptimes", uptime)
+            .put("multiUser", "0")
+            .put("bod", "Xiaomi")
+            .put("dv", "sagit")
+            .put("firstLevel", "")
+            .put("manufact", "Xiaomi")
+            .put("name", "MI 6")
+            .put("host", "se.infra")
+            .put("kernel", dev.optString("kernel", ""))
+            .toString();
+
+        String payload = new JSONObject()
+            .put("androidId", dev.optString("androidID", ""))
+            .put("platformId", 1)
+            .put("appKey", appKey)
+            .put("appVersion", "14.9.0.8")
+            .put("beaconIdSrc", beacon.toString())
+            .put("brand", "Xiaomi")
+            .put("channelId", "10003505")
+            .put("cid", "")
+            .put("imei", dev.optString("imei", ""))
+            .put("imsi", "")
+            .put("mac", "")
+            .put("model", "MI 6")
+            .put("networkType", "unknown")
+            .put("oaid", "")
+            .put("osVersion", "Android 10,level 29")
+            .put("qimei", "")
+            .put("qimei36", "")
+            .put("sdkVersion", "1.2.13.6")
+            .put("targetSdkVersion", "33")
+            .put("audit", "")
+            .put("userId", "{}")
+            .put("packageId", "com.tencent.qqmusic")
+            .put("deviceType", "Phone")
+            .put("sdkName", "")
+            .put("reserved", reserved)
+            .toString();
+
+        String wrappedKey = rsaEncryptPkcs1Base64(key.getBytes(StandardCharsets.UTF_8), QIMEI_RSA_DER_B64);
+        String params = aes128CbcEncryptBase64(payload.getBytes(StandardCharsets.UTF_8), key, key);
+        JSONObject reqBody = new JSONObject()
+            .put("app", 0)
+            .put("os", 1)
+            .put("qimeiParams", new JSONObject()
+                .put("key", wrappedKey)
+                .put("params", params)
+                .put("time", String.valueOf(ts))
+                .put("nonce", nonce)
+                .put("sign", md5Hex(wrappedKey + params + String.valueOf(ts * 1000L) + nonce + "ZdJqM15EeO2zWc08" + extra))
+                .put("extra", extra));
+
+        HttpURLConnection conn = (HttpURLConnection) new URL("https://api.tencentmusic.com/tme/trpc/proxy").openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(20000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("method", "GetQimei");
+        conn.setRequestProperty("service", "trpc.tme_datasvr.qimeiproxy.QimeiProxy");
+        conn.setRequestProperty("appid", "qimei_qq_android");
+        conn.setRequestProperty("sign", md5Hex("qimei_qq_androidpzAuCmaFAaFaHrdakPjLIEqKrGnSOOvH" + ts));
+        conn.setRequestProperty("User-Agent", "QQMusic");
+        conn.setRequestProperty("timestamp", String.valueOf(ts));
+
+        int status;
+        String respText;
+        String dateHeader;
+        try {
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(reqBody.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            status = conn.getResponseCode();
+            dateHeader = conn.getHeaderField("Date");
+            respText = new String(readAllBytes(status < 400 ? conn.getInputStream() : conn.getErrorStream()), StandardCharsets.UTF_8);
+        } finally {
+            conn.disconnect();
+        }
+        JSONObject outer = null;
+        try { outer = new JSONObject(respText); } catch (Exception ignored) {}
+        JSONObject inner = null;
+        if (outer != null) {
+            Object rawInner = outer.opt("data");
+            if (rawInner instanceof String) {
+                try { inner = new JSONObject((String) rawInner); } catch (Exception ignored) {}
+            } else if (rawInner instanceof JSONObject) {
+                inner = (JSONObject) rawInner;
+            }
+        }
+        JSONObject data = inner != null ? inner.optJSONObject("data") : null;
+        String q16 = data != null ? data.optString("q16", "") : "";
+        String q36 = data != null ? data.optString("q36", "") : "";
+        if (status != 200 || q16.isEmpty() || q36.isEmpty()) {
+            if (retryOnSkew && dateHeader != null && !dateHeader.isEmpty()) {
+                long serverMs = parseHttpDateMs(dateHeader);
+                if (serverMs > 0 && Math.abs(serverMs - dateMs) > 300_000L) {
+                    fetchQIMEI(dev, serverMs, false);
+                    return;
+                }
+            }
+            throw new IOException("QQ 音乐设备验证失败");
+        }
+        dev.put("qimei", q16);
+        dev.put("qimei36", q36);
+        dev.put("qimeiExpiry", System.currentTimeMillis() + 86_400_000L);
+        saveCollectionDevice(dev);
+    }
+
+    private JSONObject loginCall(String method, JSONObject param, JSONObject commOverrides) throws Exception {
+        JSONObject dev = readyCollectionDevice();
+        return collectionRPC(dev, "music.login.LoginServer", method, param, commOverrides);
+    }
+
+    private JSONObject collectionRPC(JSONObject dev, String module, String method, JSONObject param, JSONObject commOverrides) throws Exception {
+        JSONObject comm = new JSONObject()
+            .put("ct", 11)
+            .put("cv", 14090008)
+            .put("v", 14090008)
+            .put("chid", "10003505")
+            .put("tmeAppID", "qqmusic")
+            .put("QIMEI", dev.optString("qimei", ""))
+            .put("QIMEI36", dev.optString("qimei36", ""))
+            .put("OpenUDID", dev.optString("openID", ""))
+            .put("udid", dev.optString("openID", ""))
+            .put("OpenUDID2", dev.optString("openID", ""))
+            .put("aid", dev.optString("androidID", ""))
+            .put("os_ver", "10")
+            .put("phonetype", "MI 6")
+            .put("devicelevel", "29")
+            .put("newdevicelevel", "29")
+            .put("rom", dev.optString("fingerprint", ""));
+        if (!dev.optString("uid", "").isEmpty()) comm.put("uid", dev.optString("uid"));
+        if (!dev.optString("sid", "").isEmpty()) comm.put("sid", dev.optString("sid"));
+        if (commOverrides != null) {
+            Iterator<String> it = commOverrides.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                comm.put(k, commOverrides.get(k));
+            }
+        }
+        JSONObject reqBody = new JSONObject()
+            .put("comm", comm)
+            .put("req_0", new JSONObject()
+                .put("module", module)
+                .put("method", method)
+                .put("param", param));
+
+        HttpURLConnection conn = (HttpURLConnection) new URL("https://u.y.qq.com/cgi-bin/musicu.fcg").openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(25000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("User-Agent", ANDROID_APP_UA);
+        int status;
+        String respText;
+        try {
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(reqBody.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            status = conn.getResponseCode();
+            respText = new String(readAllBytes(status < 400 ? conn.getInputStream() : conn.getErrorStream()), StandardCharsets.UTF_8);
+        } finally {
+            conn.disconnect();
+        }
+        if (status < 200 || status >= 300) {
+            throw new CollectionRpcException(false, status, null, "HTTP " + status);
+        }
+        JSONObject json;
+        try { json = new JSONObject(respText); } catch (Exception e) {
+            throw new CollectionRpcException(false, -1, null, "QQ Music " + method);
+        }
+        if (!json.has("code") || !(json.optJSONObject("req_0") != null)) {
+            throw new CollectionRpcException(false, -1, null, "QQ Music " + method);
+        }
+        JSONObject block = json.getJSONObject("req_0");
+        JSONObject blockData = block.optJSONObject("data");
+        int[] codes = block.has("subcode")
+            ? new int[]{json.optInt("code", -1), block.optInt("code", -1), block.optInt("subcode", -1)}
+            : new int[]{json.optInt("code", -1), block.optInt("code", -1)};
+        for (int c : codes) {
+            if (EXPIRED_RPC_CODES.contains(c)) {
+                throw new CollectionRpcException(true, c, blockData, "QQ 音乐登录已过期，请重新登录");
+            }
+            if (c != 0) {
+                throw new CollectionRpcException(false, c, blockData, "QQ 音乐 " + method + " 失败（" + c + "）");
+            }
+        }
+        if (blockData == null) {
+            throw new CollectionRpcException(false, -1, null, "QQ Music " + method);
+        }
+        return blockData;
+    }
+
+    private static String randomHex(SecureRandom rng, int len) {
+        String chars = "0123456789abcdef";
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) sb.append(chars.charAt(rng.nextInt(16)));
+        return sb.toString();
+    }
+
+    private static String md5Hex(String text) throws Exception {
+        byte[] d = MessageDigest.getInstance("MD5").digest(text.getBytes(StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder(32);
+        for (byte b : d) sb.append(String.format(Locale.US, "%02x", b));
+        return sb.toString();
+    }
+
+    private static String rsaEncryptPkcs1Base64(byte[] data, String pkcs1DerB64) throws Exception {
+        byte[] pkcs1 = Base64.decode(pkcs1DerB64, Base64.DEFAULT);
+        byte[] algId = new byte[]{0x30, 0x0d, 0x06, 0x09, 0x2a, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00};
+        byte[] bsLen = derEncodeLength(pkcs1.length + 1);
+        byte[] bitString = new byte[1 + bsLen.length + 1 + pkcs1.length];
+        bitString[0] = 0x03;
+        System.arraycopy(bsLen, 0, bitString, 1, bsLen.length);
+        bitString[1 + bsLen.length] = 0x00;
+        System.arraycopy(pkcs1, 0, bitString, 2 + bsLen.length, pkcs1.length);
+
+        int innerLen = algId.length + bitString.length;
+        byte[] seqLen = derEncodeLength(innerLen);
+        byte[] spki = new byte[1 + seqLen.length + innerLen];
+        spki[0] = 0x30;
+        System.arraycopy(seqLen, 0, spki, 1, seqLen.length);
+        System.arraycopy(algId, 0, spki, 1 + seqLen.length, algId.length);
+        System.arraycopy(bitString, 0, spki, 1 + seqLen.length + algId.length, bitString.length);
+
+        PublicKey pub = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(spki));
+        Cipher c = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+        c.init(Cipher.ENCRYPT_MODE, pub);
+        return Base64.encodeToString(c.doFinal(data), Base64.NO_WRAP);
+    }
+
+    private static byte[] derEncodeLength(int len) {
+        if (len < 128) return new byte[]{(byte) len};
+        if (len < 256) return new byte[]{(byte) 0x81, (byte) len};
+        return new byte[]{(byte) 0x82, (byte) ((len >> 8) & 0xff), (byte) (len & 0xff)};
+    }
+
+    private static String aes128CbcEncryptBase64(byte[] data, String keyStr, String ivStr) throws Exception {
+        SecretKeySpec key = new SecretKeySpec(keyStr.getBytes(StandardCharsets.UTF_8), "AES");
+        IvParameterSpec iv = new IvParameterSpec(ivStr.getBytes(StandardCharsets.UTF_8));
+        Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        c.init(Cipher.ENCRYPT_MODE, key, iv);
+        return Base64.encodeToString(c.doFinal(data), Base64.NO_WRAP);
+    }
+
+    private static long parseHttpDateMs(String header) {
+        for (String fmt : new String[]{"EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"}) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat(fmt, Locale.US);
+                sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+                Date d = sdf.parse(header);
+                if (d != null) return d.getTime();
+            } catch (Exception ignored) {}
+        }
+        return -1L;
     }
 
     private HttpURLConnection openQrConnection(String urlStr, String method, String referer, String cookie, String contentType) throws IOException {

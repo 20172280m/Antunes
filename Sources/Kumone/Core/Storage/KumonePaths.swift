@@ -19,6 +19,14 @@ enum KumonePaths {
             .appendingPathComponent("sb.moe.kumone/images", isDirectory: true)
     }
 
+    static var motionCovers: URL {
+        #if DEBUG
+        if isOfflineUITest { return applicationSupport.appendingPathComponent("motion-covers", isDirectory: true) }
+        #endif
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("sb.moe.kumone/motion-covers", isDirectory: true)
+    }
+
     static var isOfflineUITest: Bool {
         #if DEBUG
         return Bundle.main.object(forInfoDictionaryKey: "KumoneTestingDirectory") is String

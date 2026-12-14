@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -53,10 +54,13 @@ final class ExtraPlatformAuth {
     private static final String KEY_ACTIVE_ID = "active_id";
     private static final String KEY_KG_GUID = "kg_guid";
     private static final String KEY_KG_MID = "kg_mid";
+    private static final String KEY_KG_MAC = "kg_mac";
+    private static final String KEY_KG_DEV = "kg_dev";
     private static final String KEY_BD_DEVID = "bd_devid";
 
     static final String KG_GATEWAY = "https://gateway.kugou.com";
     static final String KG_LOGIN = "https://login-user.kugou.com";
+    static final String KG_PHONE_LOGIN = "https://loginserviceretry.kugou.com";
     static final String KG_LISTEN = "https://listenservice.kugou.com";
     static final String KG_CLOUD = "https://mcloudservice.kugou.com";
     static final String KG_RSA_PUBLIC_KEY = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDECi0Np2UR87scwrvTr72L6oO01rBbbBPriSDFPxr3Z5syug0O24QyQO8bg27+0+4kBzTBTBOZ/WWU0WryL1JSXRTXLgFVxtzIY41Pe7lPOgsfTCn5kZcvKhYKJesKnnJDNr5/abvTGf+rHG3YRwsCHcQ08/q6ifSioBszvb3QiwIDAQAB";
@@ -98,6 +102,8 @@ final class ExtraPlatformAuth {
     private String activeId = "";
     private final String kgGuid;
     private final String kgMid;
+    private final String kgMac;
+    private final String kgDev;
     private final String bdDevId;
 
     static synchronized ExtraPlatformAuth shared(Context context) {
@@ -128,6 +134,18 @@ final class ExtraPlatformAuth {
             prefs.edit().putString(KEY_KG_MID, m).apply();
         }
         kgMid = m;
+        String mac = prefs.getString(KEY_KG_MAC, "");
+        if (mac.length() != 12) {
+            mac = randomUpperAlphaNum(12);
+            prefs.edit().putString(KEY_KG_MAC, mac).apply();
+        }
+        kgMac = mac;
+        String dev = prefs.getString(KEY_KG_DEV, "");
+        if (dev.length() != 16) {
+            dev = randomUpperAlphaNum(16);
+            prefs.edit().putString(KEY_KG_DEV, dev).apply();
+        }
+        kgDev = dev;
         String bd = prefs.getString(KEY_BD_DEVID, "");
         if (bd.length() != 32) {
             bd = md5Hex(UUID.randomUUID().toString());
@@ -683,6 +701,143 @@ final class ExtraPlatformAuth {
         out.put("state", "success");
         out.put("status", st);
         return out;
+    }
+
+    JSONObject kugouSmsSend(String phone) throws Exception {
+        String trimmed = phone == null ? "" : phone.trim();
+        if (trimmed.isEmpty()) throw new IOException("请输入手机号码");
+        JSONObject payload = new JSONObject();
+        payload.put("businessid", 5);
+        payload.put("mobile", trimmed);
+        payload.put("plat", 3);
+        kugouPhoneRequest(KG_LOGIN, "/v7/send_mobile_code", payload, null);
+        return new JSONObject().put("ok", true);
+    }
+
+    JSONObject kugouSmsLogin(String phone, String code, int otherPlatformCount) throws Exception {
+        String trimmedPhone = phone == null ? "" : phone.trim();
+        String trimmedCode = code == null ? "" : code.trim();
+        if (trimmedPhone.isEmpty() || trimmedCode.isEmpty()) throw new IOException("请输入手机号和验证码");
+        long now = System.currentTimeMillis();
+        String tempKey = randomLower(16);
+        String digest = md5Hex(tempKey);
+        String guidHex = md5Hex(kgGuid);
+        String t1 = aesCBC256EncryptHex("|" + now, "5e4ef500e9597fe004bd09a46d8add98", "04bd09a46d8add98");
+        String t2 = aesCBC256EncryptHex(guidHex + "|0f607264fc6318a92b9e13c65db7cd3c|" + kgMac + "|" + kgDev + "|" + now,
+            "fd14b35e3f81af3817a20ae7adae7020", "17a20ae7adae7020");
+        JSONObject pkJson = new JSONObject().put("clienttime_ms", now).put("key", tempKey);
+        byte[] pkBytes = rsaEncryptRaw(pkJson.toString().getBytes(StandardCharsets.UTF_8), KG_RSA_PUBLIC_KEY);
+        if (pkBytes == null) throw new IOException("酷狗登录加密失败");
+        String paramsJson = new JSONObject().put("mobile", trimmedPhone).put("code", trimmedCode).toString();
+        String sealedParams = aesCBC256EncryptHex(paramsJson, digest, digest.substring(16));
+        String maskedMobile = trimmedPhone.length() >= 11
+            ? (trimmedPhone.substring(0, 2) + "*****" + trimmedPhone.substring(10, 11))
+            : trimmedPhone;
+        JSONObject body = new JSONObject();
+        body.put("plat", 1);
+        body.put("support_multi", 1);
+        body.put("t1", t1);
+        body.put("t2", t2);
+        body.put("clienttime_ms", now);
+        body.put("mobile", maskedMobile);
+        body.put("key", md5Hex(KG_APPID + KG_ANDROID_SIGN + KG_CLIENTVER + now));
+        body.put("pk", bytesToHex(pkBytes));
+        body.put("params", sealedParams);
+        body.put("dfid", "-");
+        body.put("dev", kgDev);
+        body.put("gitversion", "5f0b7c4");
+
+        Map<String, String> extraHeaders = new LinkedHashMap<>();
+        extraHeaders.put("support-calm", "1");
+        extraHeaders.put("User-Agent", "Android16-1070-11440-130-0-LOGIN-wifi");
+        JSONObject data = kugouPhoneRequest(KG_PHONE_LOGIN, "/v7/login_by_verifycode", body, extraHeaders);
+        String token = data.optString("token", "").trim();
+        String secuParams = data.optString("secu_params", "").trim();
+        if (!secuParams.isEmpty()) {
+            try {
+                String opened = aesCBC256DecryptString(secuParams, digest, digest.substring(16));
+                JSONObject parsed = null;
+                try { parsed = new JSONObject(opened); } catch (Exception ignored) {}
+                if (parsed != null) {
+                    String dt = parsed.optString("token", "").trim();
+                    if (!dt.isEmpty()) token = dt;
+                } else if (opened != null && !opened.isEmpty()) {
+                    token = opened;
+                }
+            } catch (Exception ignored) {}
+        }
+        String uid = digitsOnly(data.optString("userid", ""));
+        if (uid.isEmpty() || "0".equals(uid) || token.isEmpty()) {
+            throw new IOException("酷狗没有返回登录凭证；手机号绑定了多个账号时请改用扫码登录");
+        }
+        String nick = firstNonEmpty(data.optString("nickname", ""), "酷狗音乐用户 " + uid);
+        String avatar = data.optString("pic", "");
+        int vip = data.optInt("vip_type", 0);
+        JSONObject creds = new JSONObject();
+        creds.put("userid", uid);
+        creds.put("token", token);
+        creds.put("nickname", nick);
+        creds.put("avatar", avatar);
+        creds.put("vipType", String.valueOf(vip));
+        creds.put("KUGOU_API_GUID", kgGuid);
+        creds.put("KUGOU_API_MID", kgMid);
+        creds.put("KUGOU_API_MAC", kgMac);
+        creds.put("KUGOU_API_DEV", kgDev);
+        creds.put("dfid", "-");
+        return saveAndActivate("kugou", uid, nick, avatar, vip > 0 ? "VIP" : "", creds, otherPlatformCount);
+    }
+
+    private JSONObject kugouPhoneRequest(String baseUrl, String path, JSONObject bodyObj, Map<String, String> extraHeaders) throws Exception {
+        TreeMap<String, String> sorted = new TreeMap<>();
+        String clientTime = String.valueOf(System.currentTimeMillis() / 1000L);
+        sorted.put("dfid", "-");
+        sorted.put("mid", kgMid);
+        sorted.put("uuid", "-");
+        sorted.put("appid", KG_APPID);
+        sorted.put("clientver", KG_CLIENTVER);
+        sorted.put("clienttime", clientTime);
+        String bodyStr = bodyObj == null ? "{}" : bodyObj.toString();
+        StringBuilder sb = new StringBuilder(KG_ANDROID_SIGN);
+        for (Map.Entry<String, String> e : sorted.entrySet()) {
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        sb.append(bodyStr).append(KG_ANDROID_SIGN);
+        sorted.put("signature", md5Hex(sb.toString()));
+
+        StringBuilder url = new StringBuilder(baseUrl).append(path).append('?');
+        boolean first = true;
+        for (Map.Entry<String, String> e : sorted.entrySet()) {
+            if (!first) url.append('&');
+            first = false;
+            url.append(urlEncode(e.getKey())).append('=').append(urlEncode(e.getValue()));
+        }
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", KG_UA);
+        headers.put("Content-Type", "application/json");
+        headers.put("kg-rc", "1");
+        headers.put("kg-thash", "5d816a0");
+        headers.put("kg-rec", "1");
+        headers.put("kg-rf", "B9EDA08A64250DEFFBCADDEE00F8F25F");
+        headers.put("dfid", "-");
+        headers.put("mid", kgMid);
+        headers.put("clienttime", clientTime);
+        if (extraHeaders != null) headers.putAll(extraHeaders);
+
+        JSONObject json = new JSONObject(httpPost(url.toString(), bodyStr, headers));
+        if (json.optInt("status", 0) == 1) {
+            JSONObject data = json.optJSONObject("data");
+            return data != null ? data : new JSONObject();
+        }
+        int code = json.has("error_code") ? json.optInt("error_code", 0) : json.optInt("errcode", 0);
+        String dataStr = json.opt("data") instanceof String ? json.optString("data", "") : "";
+        String reason = firstNonEmpty(json.optString("error_msg", ""), json.optString("err_msg", ""), json.optString("msg", ""), dataStr);
+        if (code == 20028) {
+            throw new IOException("酷狗要求先完成安全验证，请改用扫码登录（" + code + "）");
+        }
+        if (reason.matches(".*[\\u4e00-\\u9fff].*")) {
+            throw new IOException(reason + "（" + code + "）");
+        }
+        throw new IOException("酷狗没有接受这次请求，请稍后再试或改用扫码登录（" + code + "）");
     }
 
     private JSONObject kugouRequest(String baseUrl, String path, Map<String, String> params,
@@ -2201,6 +2356,286 @@ final class ExtraPlatformAuth {
             out.put(item);
         }
         return out;
+    }
+
+    JSONArray hotSearch(String platform, int limit) {
+        int cap = Math.max(1, limit);
+        LinkedHashSet<String> words = new LinkedHashSet<>();
+        String p = platform == null ? "" : platform;
+        try {
+            if ("kugou".equals(p)) {
+                try {
+                    String clientTime = String.valueOf(System.currentTimeMillis() / 1000L);
+                    TreeMap<String, String> sorted = new TreeMap<>();
+                    sorted.put("dfid", "-");
+                    sorted.put("mid", kgMid);
+                    sorted.put("uuid", "-");
+                    sorted.put("appid", KG_UPSTREAM_APPID);
+                    sorted.put("clientver", KG_UPSTREAM_VER);
+                    sorted.put("clienttime", clientTime);
+                    sorted.put("navid", "1");
+                    sorted.put("plat", "2");
+                    StringBuilder sb = new StringBuilder(KG_UPSTREAM_SALT);
+                    for (Map.Entry<String, String> e : sorted.entrySet()) sb.append(e.getKey()).append('=').append(e.getValue());
+                    sb.append(KG_UPSTREAM_SALT);
+                    sorted.put("signature", md5Hex(sb.toString()));
+                    StringBuilder url = new StringBuilder("https://msearch.kugou.com/api/v3/search/hot_tab?");
+                    boolean first = true;
+                    for (Map.Entry<String, String> e : sorted.entrySet()) {
+                        if (!first) url.append('&');
+                        first = false;
+                        url.append(urlEncode(e.getKey())).append('=').append(urlEncode(e.getValue()));
+                    }
+                    Map<String, String> headers = new LinkedHashMap<>();
+                    headers.put("User-Agent", KG_UA);
+                    headers.put("clienttime", clientTime);
+                    headers.put("dfid", "-");
+                    headers.put("mid", kgMid);
+                    JSONObject resp = new JSONObject(httpGet(url.toString(), headers));
+                    JSONObject data = resp.optJSONObject("data");
+                    JSONArray lists = data != null ? data.optJSONArray("list") : null;
+                    JSONObject firstTab = lists != null && lists.length() > 0 ? lists.optJSONObject(0) : null;
+                    JSONArray kws = firstTab != null ? firstTab.optJSONArray("keywords") : null;
+                    if (kws != null) {
+                        for (int i = 0; i < kws.length() && words.size() < cap; i++) {
+                            JSONObject row = kws.optJSONObject(i);
+                            if (row == null) continue;
+                            String w = row.optString("keyword", "").trim();
+                            if (!w.isEmpty()) words.add(w);
+                        }
+                    }
+                } catch (Exception ignored) {}
+                if (words.size() < cap) {
+                    JSONObject fallback = new JSONObject(httpGet(
+                        "https://mobilecdn.kugou.com/api/v3/search/hot?format=json&plat=0&count=" + Math.max(30, cap),
+                        Collections.singletonMap("User-Agent", BROWSER_UA)));
+                    JSONObject data = fallback.optJSONObject("data");
+                    JSONArray info = data != null ? data.optJSONArray("info") : null;
+                    if (info != null) {
+                        for (int i = 0; i < info.length() && words.size() < cap; i++) {
+                            JSONObject row = info.optJSONObject(i);
+                            if (row == null) continue;
+                            String w = row.optString("keyword", "").trim();
+                            if (!w.isEmpty()) words.add(w);
+                        }
+                    }
+                }
+            } else if ("qishui".equals(p)) {
+                Map<String, String> q = new LinkedHashMap<>();
+                q.put("aid", "386088");
+                q.put("app_name", "luna_pc");
+                q.put("device_platform", "windows");
+                q.put("version_code", "30030000");
+                JSONObject resp = qishuiGet("/luna/suggest-words/default", q, null, "LunaPC/3.3.0(359450208)");
+                collectQishuiKeywords(resp, words, cap, 0);
+            } else if ("bodian".equals(p)) {
+                JSONObject resp = bodianCall("/api/search/topic/word/list", Collections.emptyMap(), null, "GET", true, true);
+                JSONObject data = resp.optJSONObject("data");
+                JSONArray list = data != null ? data.optJSONArray("hotWord") : null;
+                if (list != null) {
+                    List<JSONObject> sortedRows = new ArrayList<>();
+                    for (int i = 0; i < list.length(); i++) {
+                        JSONObject row = list.optJSONObject(i);
+                        if (row != null) sortedRows.add(row);
+                    }
+                    sortedRows.sort((a, b) -> Integer.compare(a.optInt("sort", 0), b.optInt("sort", 0)));
+                    for (JSONObject row : sortedRows) {
+                        if (words.size() >= cap) break;
+                        String w = row.optString("key", "").trim();
+                        if (!w.isEmpty()) words.add(w);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        JSONArray out = new JSONArray();
+        for (String w : words) out.put(w);
+        return out;
+    }
+
+    private static boolean isValidHotKeyword(String text) {
+        if (text == null) return false;
+        String t = text.trim();
+        if (t.isEmpty() || t.length() > 40) return false;
+        return !t.matches("^(?:20\\d{12}[0-9A-Fa-f]{6,}|[0-9A-Fa-f]{20,}|\\d{12,})$");
+    }
+
+    private static void collectQishuiKeywords(Object val, LinkedHashSet<String> out, int cap, int depth) {
+        if (val == null || depth >= 6 || out.size() >= cap) return;
+        if (val instanceof String s) {
+            String t = s.trim();
+            if (isValidHotKeyword(t)) out.add(t);
+            return;
+        }
+        if (val instanceof JSONArray arr) {
+            for (int i = 0; i < arr.length() && out.size() < cap; i++) {
+                collectQishuiKeywords(arr.opt(i), out, cap, depth + 1);
+            }
+            return;
+        }
+        if (val instanceof JSONObject obj) {
+            for (String k : new String[]{"suggestion", "word", "query", "sug", "text", "keyword", "content", "display_text", "show_word", "title"}) {
+                String t = obj.optString(k, "").trim();
+                if (isValidHotKeyword(t)) {
+                    out.add(t);
+                    return;
+                }
+            }
+            Iterator<String> it = obj.keys();
+            while (it.hasNext() && out.size() < cap) {
+                String key = it.next();
+                if ("status_info".equals(key) || "log_pb".equals(key) || "extra".equals(key)
+                        || "log_id".equals(key) || "impr_id".equals(key) || "trace_id".equals(key)
+                        || "request_id".equals(key) || "req_id".equals(key) || "search_id".equals(key)
+                        || "msg".equals(key) || "message".equals(key) || "status_msg".equals(key)
+                        || "error".equals(key) || "code".equals(key) || "status_code".equals(key)) {
+                    continue;
+                }
+                collectQishuiKeywords(obj.opt(key), out, cap, depth + 1);
+            }
+        }
+    }
+
+    JSONArray fetchRecents() throws Exception {
+        String p = activePlatform();
+        JSONArray out = new JSONArray();
+        JSONObject rec = activeRecord();
+        JSONObject creds = rec != null ? rec.optJSONObject("credentials") : null;
+        if ("kugou".equals(p)) {
+            String uid = creds != null ? creds.optString("userid", "") : "";
+            String token = creds != null ? creds.optString("token", "") : "";
+            if (uid.isEmpty() || token.isEmpty()) return out;
+            String cursor = "";
+            Set<String> seen = new HashSet<>();
+            for (int page = 0; page < 5 && out.length() < 200; page++) {
+                JSONObject body = new JSONObject();
+                body.put("userid", Long.parseLong(uid));
+                body.put("token", token);
+                body.put("source_classify", "app");
+                body.put("to_subdivide_sr", 1);
+                if (!cursor.isEmpty()) body.put("bp", cursor);
+                Map<String, String> pr = new LinkedHashMap<>();
+                pr.put("userid", uid);
+                pr.put("token", token);
+                pr.put("uuid", "-");
+                JSONObject json = kugouRequest(KG_GATEWAY, "/playhistory/v1/get_songs", pr, false, creds, body, null);
+                JSONObject data = json.optJSONObject("data");
+                JSONArray songs = data != null ? data.optJSONArray("songs") : null;
+                if (songs == null) break;
+                for (int i = 0; i < songs.length() && out.length() < 200; i++) {
+                    JSONObject row = songs.optJSONObject(i);
+                    JSONObject info = row != null ? row.optJSONObject("info") : null;
+                    if (info == null) continue;
+                    if (!info.has("mixsongid") && row.has("mxid")) info.put("mixsongid", row.opt("mxid"));
+                    JSONObject track = parseKugouSingleTrack(info);
+                    if (track == null) continue;
+                    String hash = track.optString("kugouHash", "").toLowerCase(Locale.ROOT);
+                    if (!hash.isEmpty() && !seen.add(hash)) continue;
+                    long ot = row.optLong("ot", 0L);
+                    long playedAt = ot > 10_000_000_000L ? ot : ot * 1000L;
+                    out.put(new JSONObject().put("song", track).put("playedAt", playedAt));
+                }
+                if (data.optInt("has_more", 0) != 1) break;
+                String next = data.optString("bp", "");
+                if (next.isEmpty() || next.equals(cursor)) break;
+                cursor = next;
+            }
+        } else if ("qishui".equals(p)) {
+            String cookie = qishuiCookieFor("qishui");
+            if (cookie == null || cookie.isEmpty()) return out;
+            String cursor = "";
+            Set<String> seen = new HashSet<>();
+            for (int page = 0; page < 5 && out.length() < 200; page++) {
+                Map<String, String> pr = new LinkedHashMap<>();
+                pr.put("aid", "386088");
+                pr.put("app_name", "luna_pc");
+                pr.put("device_platform", "windows");
+                pr.put("version_name", "3.3.0");
+                pr.put("version_code", "30030000");
+                pr.put("cursor", cursor);
+                pr.put("count", "50");
+                pr.put("media_type", "track");
+                pr.put("scene", "");
+                JSONObject resp = qishuiGet("/luna/pc/me/recently-played-media", pr, cookie, "LunaPC/3.3.0(359450208)");
+                JSONArray media = resp.optJSONArray("media");
+                if (media == null) break;
+                for (int i = 0; i < media.length() && out.length() < 200; i++) {
+                    JSONObject row = media.optJSONObject(i);
+                    if (row == null) continue;
+                    JSONArray parsed = parseQishuiTracks(new JSONObject().put("tracks", new JSONArray().put(row)));
+                    if (parsed.length() == 0) continue;
+                    JSONObject track = parsed.getJSONObject(0);
+                    String tid = track.optString("qishuiId", "");
+                    if (!tid.isEmpty() && !seen.add(tid)) continue;
+                    long rawT = row.optLong("play_start_timestamp", 0L);
+                    long playedAt = rawT > 10_000_000_000L ? rawT : rawT * 1000L;
+                    out.put(new JSONObject().put("song", track).put("playedAt", playedAt));
+                }
+                if (!resp.optBoolean("has_more", false)) break;
+                String next = resp.optString("next_cursor", "");
+                if (next.isEmpty() || next.equals(cursor)) break;
+                cursor = next;
+            }
+        } else if ("bodian".equals(p)) {
+            if (creds == null || creds.optString("token", "").isEmpty()) return out;
+            for (int page = 1; page <= 2 && out.length() < 200; page++) {
+                Map<String, String> pr = new LinkedHashMap<>();
+                pr.put("sourceType", "1");
+                pr.put("pn", String.valueOf(page));
+                pr.put("rn", "100");
+                JSONObject resp = bodianCall("/api/playlist/history/page", pr, null, "GET", true, creds);
+                JSONObject data = resp.optJSONObject("data");
+                JSONArray tracks = parseBodianTracks(data != null ? data : resp);
+                for (int i = 0; i < tracks.length() && out.length() < 200; i++) {
+                    out.put(new JSONObject().put("song", tracks.getJSONObject(i)).put("playedAt", System.currentTimeMillis() - out.length() * 1000L));
+                }
+                if (tracks.length() < 100) break;
+            }
+        }
+        return out;
+    }
+
+    void reportRecentPlay(JSONObject track) {
+        if (track == null) return;
+        String p = firstNonEmpty(track.optString("platform", ""), activePlatform());
+        JSONObject rec = activeRecord();
+        JSONObject creds = rec != null ? rec.optJSONObject("credentials") : null;
+        try {
+            if ("kugou".equals(p) && creds != null) {
+                String uid = creds.optString("userid", ""), token = creds.optString("token", "");
+                String mxidStr = firstNonEmpty(track.optString("kugouAlbumAudioId", ""), track.optString("kugouMixSongId", ""));
+                long mxid = mxidStr.isEmpty() ? 0L : Long.parseLong(mxidStr);
+                if (!uid.isEmpty() && !token.isEmpty() && mxid > 0) {
+                    JSONObject body = new JSONObject()
+                        .put("userid", Long.parseLong(uid))
+                        .put("token", token)
+                        .put("songs", new JSONArray().put(new JSONObject()
+                            .put("mxid", mxid).put("op", 1)
+                            .put("ot", System.currentTimeMillis() / 1000L).put("pc", 1)));
+                    Map<String, String> pr = new LinkedHashMap<>();
+                    pr.put("plat", "3");
+                    pr.put("userid", uid);
+                    pr.put("token", token);
+                    pr.put("uuid", "-");
+                    kugouRequest(KG_GATEWAY, "/playhistory/v1/upload_songs", pr, false, creds, body, null);
+                }
+            } else if ("qishui".equals(p)) {
+                String tid = firstNonEmpty(track.optString("qishuiTrackId", ""), track.optString("qishuiId", ""));
+                String cookie = qishuiCookieFor("qishui");
+                if (!tid.isEmpty() && cookie != null && !cookie.isEmpty()) {
+                    qishuiPcPost("/luna/pc/me/recently-played-media",
+                        new JSONObject().put("media", new JSONArray().put(new JSONObject().put("id", tid).put("type", "track"))),
+                        cookie);
+                }
+            } else if ("bodian".equals(p) && creds != null) {
+                String mid = firstNonEmpty(track.optString("bodianId", ""), track.optString("musicId", ""));
+                if (!mid.isEmpty()) {
+                    long id = Long.parseLong(mid);
+                    JSONObject body = new JSONObject().put("sourceType", 1)
+                        .put("items", new JSONArray().put(new JSONObject().put("sourceId", id)));
+                    bodianCall("/api/playlist/history/add", Collections.emptyMap(), body, "POST", true, creds);
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     JSONObject fetchCloud() throws Exception {
@@ -4073,7 +4508,13 @@ final class ExtraPlatformAuth {
                 }
                 String ext = resp.optString("extName", playUrl.contains(".flac") ? "flac" : "mp3").toLowerCase(Locale.ROOT);
                 int bitRate = resp.optInt("bitRate", resp.optInt("bitrate", 0));
-                String served = inferServedQuality(ext, bitRate, quality, "kugou");
+                JSONObject kugouData = resp.optJSONObject("data");
+                String reportedQuality = firstNonEmpty(
+                        resp.optString("quality"),
+                        resp.optString("audio_quality"),
+                        kugouData != null ? kugouData.optString("quality") : "",
+                        kugouData != null ? kugouData.optString("audio_quality") : "");
+                String served = inferServedQuality(ext, bitRate, reportedQuality, quality);
                 int rank = qualityRank(served);
                 if (best == null || rank > bestRank) {
                     best = new ResolvedAudio(playUrl, served, ext, Collections.singletonMap("User-Agent", KG_UA));
@@ -4973,27 +5414,38 @@ final class ExtraPlatformAuth {
         return 2;
     }
 
-    private static String inferServedQuality(String ext, int rawBitrate, String requested, String platform) {
-        int bps = rawBitrate > 0 ? (rawBitrate < 10_000 ? rawBitrate * 1000 : rawBitrate) : 0;
+    private static String inferServedQuality(String ext, int rawBitrate, String reportedQuality, String requested) {
+        String reported = reportedQuality != null ? reportedQuality.trim().toLowerCase(Locale.ROOT) : "";
+        switch (reported) {
+            case "hires":
+            case "hi-res":
+            case "high":
+                return "hires";
+            case "flac":
+            case "lossless":
+            case "sq":
+                return "lossless";
+            case "320":
+            case "exhigh":
+            case "hq":
+                return "exhigh";
+            case "192":
+            case "higher":
+                return "higher";
+            case "128":
+            case "standard":
+                return "standard";
+            default:
+                break;
+        }
         String fmt = ext != null ? ext.toLowerCase(Locale.ROOT) : "";
-        String inferred;
+        String req = MusicApi.normalizeQuality(requested);
         if ("flac".equals(fmt) || "ape".equals(fmt) || "wav".equals(fmt)) {
-            if (qualityRank(requested) >= 4 && bps >= 1_800_000) {
-                inferred = "hires";
-            } else {
-                inferred = "lossless";
-            }
-        } else if (bps >= 256_000) {
-            inferred = "exhigh";
-        } else if (bps > 0) {
-            inferred = "standard";
-        } else {
-            inferred = requested != null && !requested.isEmpty() ? requested : "standard";
+            return qualityRank(req) >= 4 ? "hires" : "lossless";
         }
-        if (qualityRank(inferred) > qualityRank(requested)) {
-            return requested != null && !requested.isEmpty() ? requested : inferred;
-        }
-        return inferred;
+        if ("exhigh".equals(req) || "higher".equals(req) || "standard".equals(req)) return req;
+        int bps = rawBitrate > 0 ? (rawBitrate < 10_000 ? rawBitrate * 1000 : rawBitrate) : 0;
+        return bps >= 256_000 ? "exhigh" : "standard";
     }
 
     private static String mapQishuiStreamQuality(String rawQuality, String format, int bps) {
@@ -5002,15 +5454,12 @@ final class ExtraPlatformAuth {
         boolean losslessFormat = "flac".equals(fmt) || "alac".equals(fmt) || "wav".equals(fmt)
                 || "ape".equals(fmt) || "dsd".equals(fmt) || "aiff".equals(fmt);
         if (losslessFormat) {
-            // 无损容器里才有 Hi-Res：标签之外还要有码率/位深佐证
-            if (bps >= 1_800_000 || (name.contains("hires") && bps >= 1_000_000)) return "hires";
-            return "lossless";
+            return name.contains("hires") ? "hires" : "lossless";
         }
-        // 有损流最高只到极高：此前 hi_res 的 aac 323k 被当作 Hi-Res（rank 4，压过无损），选 Hi-Res 反而更差
-        String tier = bps >= 256_000 ? "exhigh" : bps >= 96_000 ? "higher" : "standard";
-        if (name.contains("highest") || name.contains("exhigh")) tier = "exhigh";
-        else if (name.contains("higher") && bps >= 96_000) tier = "higher";
-        return tier;
+        if (name.contains("highest") || name.contains("exhigh")) return "exhigh";
+        if (name.contains("higher")) return "higher";
+        if (name.contains("medium") || name.contains("standard") || name.contains("lower")) return "standard";
+        return bps >= 256_000 ? "exhigh" : bps >= 96_000 ? "higher" : "standard";
     }
 
     private static void extractQishuiLyric(JSONObject root, JSONObject out) {
@@ -5644,12 +6093,46 @@ final class ExtraPlatformAuth {
         return 0;
     }
 
+    private static String randomUpperAlphaNum(int len) {
+        String chars = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        SecureRandom rng = new SecureRandom();
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) sb.append(chars.charAt(rng.nextInt(chars.length())));
+        return sb.toString();
+    }
+
     private static String randomLower(int len) {
         String chars = "abcdefghijklmnopqrstuvwxyz0123456789";
         SecureRandom rng = new SecureRandom();
         StringBuilder sb = new StringBuilder(len);
         for (int i = 0; i < len; i++) sb.append(chars.charAt(rng.nextInt(chars.length())));
         return sb.toString();
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        int len = hex.length();
+        byte[] out = new byte[len / 2];
+        for (int i = 0; i < len; i += 2) {
+            out[i / 2] = (byte) Integer.parseInt(hex.substring(i, i + 2), 16);
+        }
+        return out;
+    }
+
+    private static String aesCBC256EncryptHex(String text, String key32, String iv16) throws Exception {
+        SecretKeySpec key = new SecretKeySpec(key32.getBytes(StandardCharsets.UTF_8), "AES");
+        IvParameterSpec iv = new IvParameterSpec(iv16.getBytes(StandardCharsets.UTF_8));
+        Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        c.init(Cipher.ENCRYPT_MODE, key, iv);
+        return bytesToHex(c.doFinal(text.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String aesCBC256DecryptString(String hex, String key32, String iv16) throws Exception {
+        byte[] raw = hexToBytes(hex);
+        SecretKeySpec key = new SecretKeySpec(key32.getBytes(StandardCharsets.UTF_8), "AES");
+        IvParameterSpec iv = new IvParameterSpec(iv16.getBytes(StandardCharsets.UTF_8));
+        Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        c.init(Cipher.DECRYPT_MODE, key, iv);
+        return new String(c.doFinal(raw), StandardCharsets.UTF_8);
     }
 
     private static String bytesToHex(byte[] data) {

@@ -31,13 +31,16 @@ extension QishuiMusicAPI {
         var verifiedLevel: AudioQuality? = nil
 
         var level: AudioQuality {
-            if let verifiedLevel { return verifiedLevel }
+            let name = quality.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
             if AudioQualityCheck.isLossless(format) {
-                return AudioQualityCheck.losslessTier(sampleRate: sampleRate, bitDepth: bitDepth)
+                return name.contains("hires") ? .hires : .lossless
             }
-            let name = quality.lowercased()
-            if name.contains("highest") { return .exhigh }
+            if name.contains("lossless") && !AudioQualityCheck.isLossy(format) {
+                return .lossless
+            }
+            if name.contains("highest") || name.contains("exhigh") { return .exhigh }
             if name.contains("higher") { return .higher }
+            if name.contains("medium") || name.contains("standard") || name.contains("lower") { return .standard }
             if let bitrate, bitrate >= 256_000 { return .exhigh }
             if let bitrate, bitrate >= 160_000 { return .higher }
             return .standard
@@ -205,16 +208,7 @@ extension QishuiMusicAPI {
         let account = credentials
         var lastError: Error = QishuiError.unavailable
         let verifiesPremium = limit.map { $0 >= (AudioQuality.allCases.firstIndex(of: .lossless) ?? 0) } ?? true
-        let candidates: [PlaybackResource]
-        if verifiesPremium {
-            // Read each uncertain encrypted stream's real tier from its header
-            // first, so only the stream that is actually best is downloaded in full.
-            let checked = await Self.headerVerified(matching, session: session, agent: Self.browserAgent)
-            try Task.checkCancellation()
-            candidates = checked.sorted { ($0.potentialRank, $0.bitrate ?? 0, $0.size) > ($1.potentialRank, $1.bitrate ?? 0, $1.size) }
-        } else {
-            candidates = matching
-        }
+        let candidates: [PlaybackResource] = matching
         var best: PlaybackResource?
         for stream in candidates {
             if let best, stream.potentialRank < best.rank { break }
@@ -529,11 +523,7 @@ extension QishuiMusicAPI {
 
     private func prepare(_ stream: PlaybackResource, trackID: String) async throws -> PlaybackResource {
         guard !stream.playAuth.isEmpty else {
-            var checked = stream
-            if stream.potentialRank > stream.rank || [.lossless, .hires].contains(stream.level) {
-                checked.verifiedLevel = await AudioQualityCheck.remoteTier(url: stream.url, session: session, bitrate: stream.bitrate.map(Double.init))
-            }
-            return checked
+            return stream
         }
         guard let url = Self.mediaURL(stream.url) else { throw QishuiError.unavailable }
         let account = credentials
@@ -560,10 +550,9 @@ extension QishuiMusicAPI {
         }
         try Task.checkCancellation()
         guard isCurrentSession(account) else { throw CancellationError() }
-        let verified = AudioQualityCheck.localTier(url: destination, bitrate: stream.bitrate.map(Double.init), fallback: stream.level)
         return .init(url: destination.absoluteString, durationMS: stream.durationMS, bitrate: stream.bitrate,
                      size: stream.size, format: stream.format, quality: stream.quality, playAuth: "",
-                     sampleRate: stream.sampleRate, bitDepth: stream.bitDepth, verifiedLevel: verified)
+                     sampleRate: stream.sampleRate, bitDepth: stream.bitDepth, verifiedLevel: nil)
     }
 
     // MARK: - Faster media transfer

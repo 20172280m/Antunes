@@ -18,8 +18,9 @@ final class StorageSpaceModel: ObservableObject {
         self.images = images
         let musicCaches = Self.musicCacheDirectories
         self.reader = reader ?? StorageUsageReader(
-            roots: KumonePaths.storageRoots + [images.directory, Bundle.main.bundleURL] + musicCaches,
-            imageDirectory: images.directory, musicCacheDirectories: musicCaches,
+            roots: KumonePaths.storageRoots + [images.directory, KumonePaths.motionCovers, Bundle.main.bundleURL] + musicCaches,
+            imageDirectory: images.directory, motionCoverDirectory: KumonePaths.motionCovers,
+            musicCacheDirectories: musicCaches,
             downloadDirectory: audio.directory.appendingPathComponent("downloads"),
             volumeURL: KumonePaths.applicationSupport)
         self.accountScope = accountScope
@@ -62,6 +63,7 @@ final class StorageSpaceModel: ObservableObject {
             switch category {
             case .imageCache:
                 try await images.clear()
+                MotionCoverStore.shared.clear()
                 message = String(localized: "图片缓存已清除")
             case .musicCache:
                 #if os(macOS)

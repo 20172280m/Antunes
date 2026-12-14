@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// 主歌词页的对齐方式：整行文字靠左 / 居中 / 靠右。
@@ -331,6 +332,8 @@ final class SettingsManager: ObservableObject {
     /// the key the same way.
     enum Keys {
         static let quality = "settings.audioQuality"
+        static let qualityWifi = "settings.audioQualityWifi"
+        static let qualityCellular = "settings.audioQualityCellular"
         static let downloadQuality = "settings.downloadQuality"
         /// One-time marker: 1.1 split play/download quality and defaults both to
         /// lossless, so the old untouched `exhigh` default is not carried over.
@@ -351,11 +354,13 @@ final class SettingsManager: ObservableObject {
         static let showLikedInCreatedMigrated = "settings.showLikedInCreatedMigrated"
         static let nowPlayingMode = "settings.nowPlayingMode"
         static let landscapeNowPlayingStyle = "settings.landscapeNowPlayingStyle"
+        static let motionCoverEnabled = "player.motionCoverEnabled"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
         static let showTranslation = "settings.showLyricsTranslation"
         static let showRomaji = "settings.showLyricsRomaji"  // migrated to `annotation`
         static let annotation = "settings.lyricsAnnotation"
         static let verbatimLyrics = "settings.verbatimLyrics"
+        static let uiFontScale = "settings.uiFontScale"
         static let lyricsScale = "settings.lyricsScale"
         static let lyricsAlignment = "settings.lyricsAlignment"
         static let hideTransportWhilePlaying = "settings.hideTransportWhilePlaying"
@@ -404,9 +409,51 @@ final class SettingsManager: ObservableObject {
         #endif
     }
 
-    /// Quality used when streaming.
+    private var isCellularNetwork = false
+    private var syncingAudioQuality = false
+    private var networkQualityCancellable: AnyCancellable?
+
+    /// Quality used when streaming (routed between Wi-Fi and cellular).
     @Published var audioQuality: AudioQuality {
-        didSet { UserDefaults.standard.set(audioQuality.rawValue, forKey: Keys.quality) }
+        didSet {
+            UserDefaults.standard.set(audioQuality.rawValue, forKey: Keys.quality)
+            guard !syncingAudioQuality else { return }
+            syncingAudioQuality = true
+            defer { syncingAudioQuality = false }
+            if isCellularNetwork {
+                if audioQualityCellular != audioQuality { audioQualityCellular = audioQuality }
+            } else {
+                if audioQualityWifi != audioQuality { audioQualityWifi = audioQuality }
+            }
+        }
+    }
+
+    @Published var audioQualityWifi: AudioQuality {
+        didSet {
+            UserDefaults.standard.set(audioQualityWifi.rawValue, forKey: Keys.qualityWifi)
+            guard !syncingAudioQuality, !isCellularNetwork, audioQuality != audioQualityWifi else { return }
+            syncingAudioQuality = true
+            defer { syncingAudioQuality = false }
+            audioQuality = audioQualityWifi
+        }
+    }
+
+    @Published var audioQualityCellular: AudioQuality {
+        didSet {
+            UserDefaults.standard.set(audioQualityCellular.rawValue, forKey: Keys.qualityCellular)
+            guard !syncingAudioQuality, isCellularNetwork, audioQuality != audioQualityCellular else { return }
+            syncingAudioQuality = true
+            defer { syncingAudioQuality = false }
+            audioQuality = audioQualityCellular
+        }
+    }
+
+    private func syncActiveAudioQuality() {
+        let target = isCellularNetwork ? audioQualityCellular : audioQualityWifi
+        guard audioQuality != target else { return }
+        syncingAudioQuality = true
+        defer { syncingAudioQuality = false }
+        audioQuality = target
     }
 
     /// Quality used when saving a track. Independent of playback: a lossless
@@ -593,6 +640,31 @@ final class SettingsManager: ObservableObject {
     /// 起止色按 e（0…1）插值的 RGB；透明通道跟着端点走。
     func flowColor(at t: Double) -> Color {
         flowRamp.color(at: t)
+    }
+
+    static let uiFontScaleRange: ClosedRange<Double> = 0.85...1.35
+    @Published var uiFontScale: Double {
+        didSet {
+            let clamped = min(max(uiFontScale, Self.uiFontScaleRange.lowerBound), Self.uiFontScaleRange.upperBound)
+            if clamped != uiFontScale { uiFontScale = clamped; return }
+            UserDefaults.standard.set(uiFontScale, forKey: Keys.uiFontScale)
+        }
+    }
+
+    var uiDynamicTypeSize: DynamicTypeSize {
+        switch uiFontScale {
+        case ..<0.90: return .small
+        case ..<0.97: return .medium
+        case ..<1.05: return .large
+        case ..<1.13: return .xLarge
+        case ..<1.22: return .xxLarge
+        case ..<1.30: return .xxxLarge
+        default: return .accessibility1
+        }
+    }
+
+    @Published var motionCoverEnabled: Bool {
+        didSet { UserDefaults.standard.set(motionCoverEnabled, forKey: Keys.motionCoverEnabled) }
     }
 
     /// 歌词字号倍率。1 是设计基准，拖动条在 `lyricsScaleRange` 内无级调整。
@@ -829,6 +901,8 @@ final class SettingsManager: ObservableObject {
             "showLibrary": showLibrary,
             "showLikedInCreated": showLikedInCreated,
             "audioQuality": audioQuality.rawValue,
+            "audioQualityWifi": audioQualityWifi.rawValue,
+            "audioQualityCellular": audioQualityCellular.rawValue,
             "downloadQuality": downloadQuality.rawValue,
             "appearance": appearance.rawValue,
             "openAlbumOnArtworkClick": openAlbumOnArtworkClick,
@@ -857,7 +931,14 @@ final class SettingsManager: ObservableObject {
         if let v = snap["showSearch"] as? Bool { showSearch = v }
         if let v = snap["showLibrary"] as? Bool { showLibrary = v }
         if let v = snap["showLikedInCreated"] as? Bool { showLikedInCreated = v }
-        if let raw = snap["audioQuality"] as? String, let v = AudioQuality(rawValue: raw) { audioQuality = v }
+        let fallbackQuality = (snap["audioQuality"] as? String).flatMap(AudioQuality.init(rawValue:))
+        if let v = (snap["audioQualityWifi"] as? String).flatMap(AudioQuality.init(rawValue:)) ?? fallbackQuality {
+            audioQualityWifi = v
+        }
+        if let v = (snap["audioQualityCellular"] as? String).flatMap(AudioQuality.init(rawValue:)) ?? fallbackQuality {
+            audioQualityCellular = v
+        }
+        syncActiveAudioQuality()
         if let raw = snap["downloadQuality"] as? String, let v = AudioQuality(rawValue: raw) { downloadQuality = v }
         if let raw = snap["appearance"] as? String, let v = AppAppearance(rawValue: raw) { appearance = v }
         #if os(iOS)
@@ -1006,8 +1087,13 @@ final class SettingsManager: ObservableObject {
 
     private init() {
         let defaults = UserDefaults.standard
-        // 音质可选（七档）；旧键里存的 higher 归到极高。
-        audioQuality = AudioQuality(rawValue: defaults.string(forKey: Keys.quality) ?? "") ?? .exhigh
+        // 音质可选（七档）；旧键里存的 higher 归到极高；Wi-Fi / 移动数据默认承接原音质。
+        let legacyQuality = AudioQuality(rawValue: defaults.string(forKey: Keys.quality) ?? "") ?? .exhigh
+        let initialWifiQuality = AudioQuality(rawValue: defaults.string(forKey: Keys.qualityWifi) ?? "") ?? legacyQuality
+        let initialCellularQuality = AudioQuality(rawValue: defaults.string(forKey: Keys.qualityCellular) ?? "") ?? legacyQuality
+        audioQualityWifi = initialWifiQuality
+        audioQualityCellular = initialCellularQuality
+        audioQuality = initialWifiQuality
         downloadQuality = AudioQuality(rawValue: defaults.string(forKey: Keys.downloadQuality) ?? "") ?? .exhigh
         enableAudioCache = defaults.object(forKey: Keys.enableAudioCache) as? Bool ?? true
         // A size somebody chose stays chosen; the untouched default becomes automatic.
@@ -1162,6 +1248,11 @@ final class SettingsManager: ObservableObject {
         #else
         verbatimLyrics = defaults.object(forKey: Keys.verbatimLyrics) as? Bool ?? true
         #endif
+        uiFontScale = min(
+            max(defaults.object(forKey: Keys.uiFontScale) as? Double ?? 1, Self.uiFontScaleRange.lowerBound),
+            Self.uiFontScaleRange.upperBound
+        )
+        motionCoverEnabled = defaults.object(forKey: Keys.motionCoverEnabled) as? Bool ?? false
         lyricsScale = min(
             max(defaults.object(forKey: Keys.lyricsScale) as? Double ?? 1, Self.lyricsScaleRange.lowerBound),
             Self.lyricsScaleRange.upperBound
@@ -1235,6 +1326,19 @@ final class SettingsManager: ObservableObject {
         publishSoundEffectParameters()
         startObservingSectionDefaults()
         #endif
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isCellularNetwork = DownloadManager.shared.network.cellular
+            self.syncActiveAudioQuality()
+            self.networkQualityCancellable = DownloadManager.shared.$network
+                .map(\.cellular)
+                .removeDuplicates()
+                .sink { [weak self] cellular in
+                    guard let self else { return }
+                    self.isCellularNetwork = cellular
+                    self.syncActiveAudioQuality()
+                }
+        }
     }
 }
 

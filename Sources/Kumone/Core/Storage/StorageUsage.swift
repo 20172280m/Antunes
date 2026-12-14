@@ -42,13 +42,15 @@ struct StorageUsageSnapshot {
 actor StorageUsageReader {
     let roots: [URL]
     let imageDirectory: URL
+    let motionCoverDirectory: URL?
     let musicCacheDirectories: [URL]
     let downloadDirectory: URL
     let volumeURL: URL
 
-    init(roots: [URL], imageDirectory: URL, musicCacheDirectories: [URL], downloadDirectory: URL, volumeURL: URL) {
+    init(roots: [URL], imageDirectory: URL, motionCoverDirectory: URL? = nil, musicCacheDirectories: [URL], downloadDirectory: URL, volumeURL: URL) {
         self.roots = roots
         self.imageDirectory = imageDirectory.standardizedFileURL
+        self.motionCoverDirectory = motionCoverDirectory?.standardizedFileURL
         self.musicCacheDirectories = musicCacheDirectories.map(\.standardizedFileURL)
         self.downloadDirectory = downloadDirectory.standardizedFileURL
         self.volumeURL = volumeURL
@@ -91,7 +93,8 @@ actor StorageUsageReader {
                 guard info.isSymbolicLink != true, info.isRegularFile == true else { return }
                 let size = Int64(max(0, info.totalFileAllocatedSize ?? info.fileAllocatedSize ?? info.fileSize ?? 0))
                 let category: StorageCategory
-                if Self.contains(url, in: imageDirectory) {
+                if Self.contains(url, in: imageDirectory)
+                    || motionCoverDirectory.map({ Self.contains(url, in: $0) }) == true {
                     category = .imageCache
                 } else if musicCacheDirectories.contains(where: { Self.contains(url, in: $0) }) {
                     category = .musicCache

@@ -87,12 +87,8 @@ struct PlayerLyricsList: View {
                     guard index != activeIndex else { return }
                     activeIndex = index
                     guard !isUserScrolling, let index else { return }
-                    // 歌词时间戳重复/倒挂时游标可能在两行之间来回跳，这里限速，
-                    // 免得每一跳都起一次 spring 动画把主线程压死。
-                    let now = Date()
-                    guard now.timeIntervalSince(Self.lastScrollAt) > 0.18 else { return }
-                    Self.lastScrollAt = now
-                    withAnimation(.spring(response: 0.8, dampingFraction: 0.85)) {
+                    Self.lastScrollAt = Date()
+                    withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)) {
                         proxy.scrollTo(index, anchor: .center)
                     }
                 }
@@ -104,6 +100,7 @@ struct PlayerLyricsList: View {
                     isUserScrolling = false
                 }
             }
+            .environment(\.dynamicTypeSize, .large)
         } else if player.lyrics?.isInstrumental == true {
             VStack(spacing: 10) {
                 Image(systemName: "music.quarternote.3")
@@ -159,7 +156,7 @@ struct PlayerLyricsList: View {
                 }
                 LyricMainText(
                     line: line, isActive: isActive,
-                    size: isActive ? activeSize : idleSize, weight: isActive ? .bold : .semibold,
+                    size: idleSize, weight: isActive ? .bold : .semibold,
                     verbatim: settings.verbatimLyrics,
                     inactiveOpacity: inactiveOpacity,
                     alignment: settings.lyricsAlignment.nsTextAlignment,
@@ -178,10 +175,10 @@ struct PlayerLyricsList: View {
             .contentShape(Rectangle())
             .opacity(isPlayerPage && backdropInk != nil && !settings.playerFlowInk ? 1
                               : (isActive || isUserScrolling ? 1 : idleRowOpacity))
-            .scaleEffect(isActive ? 1.02 : 1, anchor: settings.lyricsAlignment.scaleAnchor)
+            .scaleEffect(isActive ? max(1.04, activeSize / max(1, idleSize)) : 1, anchor: settings.lyricsAlignment.scaleAnchor)
         }
         .buttonStyle(.plain)
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: isActive)
+        .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.36), value: isActive)
         .animation(.easeOut(duration: 0.25), value: isUserScrolling)
     }
 }

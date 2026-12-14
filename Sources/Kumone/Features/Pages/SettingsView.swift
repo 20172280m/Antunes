@@ -244,9 +244,9 @@ struct SettingsView: View {
         case .qq:
             all = ["liked", "daily", "recents", "collections", "downloads", "rank"]
         case .bodian:
-            all = ["liked", "daily", "recents", "collections", "downloads"]
+            all = ["liked", "daily", "recents", "collections", "downloads", "rank"]
         case .qishui:
-            all = ["liked", "recents", "collections", "downloads"]
+            all = ["liked", "recents", "collections", "downloads", "rank"]
         }
         return orderedKeys(all, stored: libraryOrder)
     }
@@ -622,13 +622,28 @@ struct SettingsView: View {
         qualityOptions.last { $0.qualityRank <= quality.qualityRank }
     }
 
-    private var audioQualityBinding: Binding<AudioQuality?> {
+    private var wifiAudioQualityBinding: Binding<AudioQuality?> {
         Binding(
-            get: { clamped(settings.audioQuality) },
+            get: { clamped(settings.audioQualityWifi) },
             set: { newValue in
-                guard let newValue, settings.audioQuality != newValue else { return }
-                settings.audioQuality = newValue
-                PlayerService.shared.reloadCurrentTrackForQualityChange()
+                guard let newValue, settings.audioQualityWifi != newValue else { return }
+                settings.audioQualityWifi = newValue
+                if !DownloadManager.shared.network.cellular {
+                    PlayerService.shared.reloadCurrentTrackForQualityChange()
+                }
+            }
+        )
+    }
+
+    private var cellularAudioQualityBinding: Binding<AudioQuality?> {
+        Binding(
+            get: { clamped(settings.audioQualityCellular) },
+            set: { newValue in
+                guard let newValue, settings.audioQualityCellular != newValue else { return }
+                settings.audioQualityCellular = newValue
+                if DownloadManager.shared.network.cellular {
+                    PlayerService.shared.reloadCurrentTrackForQualityChange()
+                }
             }
         )
     }
@@ -652,13 +667,18 @@ struct SettingsView: View {
                     let message = playbackSources.mode == .custom
                         ? (customSources.hasEnabledSources ? "未检测到可用音质" : "未启用自定义音源")
                         : "无可用会员平台"
-                    LabeledContent("音质", value: message)
+                    LabeledContent("Wi-Fi 音质", value: message)
+                    LabeledContent("移动数据音质", value: message)
                     LabeledContent("下载音质", value: message)
                 } else {
-                    Picker("音质", selection: audioQualityBinding) {
+                    Picker("Wi-Fi 音质", selection: wifiAudioQualityBinding) {
                         ForEach(qualityOptions) { quality in Text(qualityLabel(quality)).tag(Optional(quality)) }
-                        if clamped(settings.audioQuality) == nil { Text("请选择").tag(nil as AudioQuality?) }
-                    }.accessibilityIdentifier("settingsAudioQuality")
+                        if clamped(settings.audioQualityWifi) == nil { Text("请选择").tag(nil as AudioQuality?) }
+                    }.accessibilityIdentifier("settingsAudioQualityWifi")
+                    Picker("移动数据音质", selection: cellularAudioQualityBinding) {
+                        ForEach(qualityOptions) { quality in Text(qualityLabel(quality)).tag(Optional(quality)) }
+                        if clamped(settings.audioQualityCellular) == nil { Text("请选择").tag(nil as AudioQuality?) }
+                    }.accessibilityIdentifier("settingsAudioQualityCellular")
                     Picker("下载音质", selection: downloadQualityBinding) {
                         ForEach(qualityOptions) { quality in Text(qualityLabel(quality)).tag(Optional(quality)) }
                         if clamped(settings.downloadQuality) == nil { Text("请选择").tag(nil as AudioQuality?) }
@@ -709,17 +729,6 @@ struct SettingsView: View {
                 let members = await playbackSources.rankedAccounts(excluding: account.activePlatform.source)
                 guard !Task.isCancelled else { return }
                 confirmedMemberPlatforms = members.filter { $0.isMember == true }.map { $0.platform.platform }
-            }
-            #endif
-            #if os(iOS)
-            // 与安卓一致：「冷启动板块」单独成组，紧跟在「播放与音效」之后。
-            Section("启动") {
-                Picker("冷启动板块", selection: $startTab) {
-                    Text("自动（第一个板块）").tag("auto")
-                    ForEach(orderedTabs, id: \.self) { tab in
-                        Text(tabTitle(tab)).tag(tab)
-                    }
-                }
             }
             #endif
             CustomSourcesSection(presentation: customSourcesPresentation)
@@ -815,22 +824,14 @@ struct SettingsView: View {
                     collectionCoverOptions
                     Text("渐变封面流光").tag("gradientFlow")
                 }
-                #endif
-                Picker("主题", selection: $settings.appearance) {
-                    ForEach(AppAppearance.allCases) { appearance in
-                        Text(appearance.displayName).tag(appearance)
+                Toggle(isOn: $settings.motionCoverEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("动态封面")
+                        Text("用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                #if os(iOS)
-                // 与安卓「外观」分组同一顺序：底栏歌词 → 对齐 → 底栏文字 → 我的页搜索按钮。
-                Toggle("底栏歌词", isOn: $bottomBarLyrics)
-                Picker("底栏歌词对齐", selection: $lyricBarAlignment) {
-                    Text("居左").tag("left")
-                    Text("居中").tag("center")
-                    Text("居右").tag("right")
-                }
-                Toggle("底栏文字", isOn: $showsTabBarLabels)
-                // 与安卓「外观」同序：底栏文字 → “我的”页玻璃 → 我的页搜索按钮。
                 // 只有一个开关：材质随设备自动选——iOS 26+ 液态玻璃，其余磨砂玻璃。
                 Toggle(isOn: $libraryGlassOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -878,21 +879,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Toggle("我的页搜索按钮", isOn: $librarySearchButton)
                 #endif
-                #if os(macOS)
-                Toggle("点击封面打开专辑", isOn: $settings.openAlbumOnArtworkClick)
-                Toggle("显示歌词翻译", isOn: $settings.showLyricsTranslation)
-                Toggle("逐字歌词（卡拉OK）", isOn: $settings.verbatimLyrics)
-                #endif
-                Picker("日文歌词读音", selection: $settings.lyricsAnnotation) {
-                    ForEach(LyricsAnnotation.allCases) { annotation in
-                        Text(annotation.displayName).tag(annotation)
-                    }
-                }
-                Text("罗马音在歌词上方另起一行，汉字读音把假名标在汉字正上方；缺少官方罗马音时自动生成读音")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 Toggle("主界面环境色", isOn: $settings.showMainWindowAmbientBackground)
                 if settings.showMainWindowAmbientBackground {
                     VStack(alignment: .leading, spacing: 6) {
@@ -916,7 +903,15 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                     }
                 }
+                #if os(iOS)
+                Toggle("底栏歌词", isOn: $bottomBarLyrics)
+                Toggle("底栏文字", isOn: $showsTabBarLabels)
+                Toggle("我的页搜索按钮", isOn: $librarySearchButton)
+                #endif
                 #if os(macOS)
+                Toggle("点击封面打开专辑", isOn: $settings.openAlbumOnArtworkClick)
+                Toggle("显示歌词翻译", isOn: $settings.showLyricsTranslation)
+                Toggle("逐字歌词（卡拉OK）", isOn: $settings.verbatimLyrics)
                 Toggle("桌面歌词", isOn: $settings.showDesktopLyrics)
                 if settings.showDesktopLyrics {
                     Toggle("桌面歌词水平居中", isOn: $settings.desktopLyricsCentered)
@@ -925,6 +920,56 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 #endif
+                #if os(iOS)
+                Picker("冷启动板块", selection: $startTab) {
+                    Text("自动（第一个板块）").tag("auto")
+                    ForEach(orderedTabs, id: \.self) { tab in
+                        Text(tabTitle(tab)).tag(tab)
+                    }
+                }
+                Picker("底栏歌词对齐", selection: $lyricBarAlignment) {
+                    Text("居左").tag("left")
+                    Text("居中").tag("center")
+                    Text("居右").tag("right")
+                }
+                #endif
+                Picker("主题", selection: $settings.appearance) {
+                    ForEach(AppAppearance.allCases) { appearance in
+                        Text(appearance.displayName).tag(appearance)
+                    }
+                }
+                Picker("日文歌词读音", selection: $settings.lyricsAnnotation) {
+                    ForEach(LyricsAnnotation.allCases) { annotation in
+                        Text(annotation.displayName).tag(annotation)
+                    }
+                }
+                Text("罗马音在歌词上方另起一行，汉字读音把假名标在汉字正上方；缺少官方罗马音时自动生成读音")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("全局字体大小")
+                        Spacer()
+                        Text("\(Int((settings.uiFontScale * 100).rounded()))%")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        if abs(settings.uiFontScale - 1) > 0.01 {
+                            Button("恢复默认") {
+                                settings.uiFontScale = 1
+                            }
+                            .font(.caption)
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    Slider(
+                        value: $settings.uiFontScale,
+                        in: SettingsManager.uiFontScaleRange,
+                        step: 0.05
+                    )
+                    Text("等比例缩放界面文字（不影响歌词大小）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("存储") {

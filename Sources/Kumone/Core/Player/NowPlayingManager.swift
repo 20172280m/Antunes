@@ -20,6 +20,10 @@ final class NowPlayingManager {
     private weak var player: PlayerService?
     private var currentTrackID: Int?
     private var artworkTask: Task<Void, Never>?
+    #if os(iOS)
+    private var motionArtworkTask: Task<Void, Never>?
+    private var motionArtworkTrackID: Int?
+    #endif
     private var playbackStateCancellables: Set<AnyCancellable> = []
     private var lyricCancellables: Set<AnyCancellable> = []
     private var info: [String: Any] = [:]
@@ -65,6 +69,21 @@ final class NowPlayingManager {
                 self.infoCenter.playbackState = playing ? .playing : .paused
             }
             .store(in: &lyricCancellables)
+
+        #if os(iOS)
+        SettingsManager.shared.$motionCoverEnabled
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                if !enabled {
+                    self.clearMotionArtwork(updateInfoCenter: true)
+                } else if let track = self.player?.currentTrack, !self.info.isEmpty {
+                    self.refreshMotionArtwork(for: track)
+                }
+            }
+            .store(in: &lyricCancellables)
+        #endif
     }
 
     /// The line being sung, or empty between lines and before the lyrics load.
@@ -271,8 +290,18 @@ final class NowPlayingManager {
             infoCenter.nowPlayingInfo = info
             infoCenter.playbackState = playing ? .playing : .paused
             refreshLikeState()
+            #if os(iOS)
+            if motionArtworkTrackID != track.id && motionArtworkTask == nil {
+                refreshMotionArtwork(for: track)
+            }
+            #endif
             if info[MPMediaItemPropertyArtwork] != nil { return }
         } else {
+            #if os(iOS)
+            motionArtworkTask?.cancel()
+            motionArtworkTask = nil
+            motionArtworkTrackID = nil
+            #endif
             info = [
                 MPMediaItemPropertyTitle: titleLine,
                 MPMediaItemPropertyArtist: subtitle,
@@ -287,6 +316,9 @@ final class NowPlayingManager {
             infoCenter.nowPlayingInfo = info
             infoCenter.playbackState = playing ? .playing : .paused
             refreshLikeState()
+            #if os(iOS)
+            refreshMotionArtwork(for: track)
+            #endif
         }
 
         artworkTask?.cancel()
@@ -331,6 +363,11 @@ final class NowPlayingManager {
     func clear() {
         artworkTask?.cancel()
         artworkTask = nil
+        #if os(iOS)
+        motionArtworkTask?.cancel()
+        motionArtworkTask = nil
+        motionArtworkTrackID = nil
+        #endif
         currentTrackID = nil
         info = [:]
         artistLine = ""
@@ -340,4 +377,104 @@ final class NowPlayingManager {
         infoCenter.playbackState = .stopped
         commandCenter.likeCommand.isActive = false
     }
+
+    #if os(iOS)
+    private func clearMotionArtwork(updateInfoCenter: Bool) {
+        motionArtworkTask?.cancel()
+        motionArtworkTask = nil
+        motionArtworkTrackID = nil
+        if #available(iOS 26.0, *) {
+            info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
+            info.removeValue(forKey: MPNowPlayingInfoProperty1x1AnimatedArtwork)
+            if updateInfoCenter && !info.isEmpty {
+                infoCenter.nowPlayingInfo = info
+            }
+        }
+    }
+
+    private func refreshMotionArtwork(for track: Track) {
+        guard #available(iOS 26.0, *) else { return }
+        let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        guard SettingsManager.shared.motionCoverEnabled, !supportedKeys.isEmpty else { return }
+
+        motionArtworkTask?.cancel()
+        let expectedTrackID = track.id
+        motionArtworkTask = Task { [weak self] in
+            if MotionCoverStore.shared.cached(for: track) == nil {
+                guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+            }
+            guard !Task.isCancelled else { return }
+            guard let videoURL = await MotionCoverStore.shared.video(for: track), !Task.isCancelled else {
+                await MainActor.run {
+                    guard let self, self.currentTrackID == expectedTrackID else { return }
+                    self.motionArtworkTask = nil
+                }
+                return
+            }
+            let extracted = await Self.extractMotionArtworkAsset(from: videoURL)
+            guard let self, !Task.isCancelled else { return }
+            if self.currentTrackID == expectedTrackID {
+                self.motionArtworkTask = nil
+            }
+            guard let extracted,
+                  self.currentTrackID == expectedTrackID,
+                  SettingsManager.shared.motionCoverEnabled,
+                  !self.info.isEmpty else { return }
+
+            let key: String
+            let otherKey: String
+            if abs(extracted.ratio - 0.75) <= 0.15 {
+                key = MPNowPlayingInfoProperty3x4AnimatedArtwork
+                otherKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
+            } else if abs(extracted.ratio - 1.0) <= 0.15 {
+                key = MPNowPlayingInfoProperty1x1AnimatedArtwork
+                otherKey = MPNowPlayingInfoProperty3x4AnimatedArtwork
+            } else {
+                return
+            }
+            guard MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) else { return }
+
+            let preview = extracted.preview
+            let animatedArtwork = MPMediaItemAnimatedArtwork(
+                artworkID: "\(videoURL.lastPathComponent)-\(key)",
+                previewImageRequestHandler: { _, completion in
+                    completion(preview)
+                },
+                videoAssetFileURLRequestHandler: { _, completion in
+                    completion(FileManager.default.fileExists(atPath: videoURL.path) ? videoURL : nil)
+                }
+            )
+            self.info.removeValue(forKey: otherKey)
+            self.info[key] = animatedArtwork
+            self.motionArtworkTrackID = expectedTrackID
+            self.infoCenter.nowPlayingInfo = self.info
+        }
+    }
+
+    nonisolated private static func extractMotionArtworkAsset(from url: URL) async -> (ratio: CGFloat, preview: UIImage)? {
+        let asset = AVURLAsset(url: url)
+        guard let tracks = try? await asset.loadTracks(withMediaType: .video),
+              let track = tracks.first,
+              let (naturalSize, preferredTransform) = try? await track.load(.naturalSize, .preferredTransform) else {
+            return nil
+        }
+        let transformed = naturalSize.applying(preferredTransform)
+        let width = abs(transformed.width)
+        let height = abs(transformed.height)
+        guard width > 0, height > 0 else { return nil }
+        let ratio = width / height
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        var cgImage: CGImage?
+        for time in [CMTime.zero, CMTime(seconds: 0.5, preferredTimescale: 600)] {
+            if let result = try? await generator.image(at: time) {
+                cgImage = result.image
+                break
+            }
+        }
+        guard let cgImage else { return nil }
+        return (ratio, UIImage(cgImage: cgImage))
+    }
+    #endif
 }

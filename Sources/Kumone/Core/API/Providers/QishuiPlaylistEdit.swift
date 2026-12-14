@@ -71,7 +71,7 @@ extension QishuiMusicAPI {
     }
 
     /// `GET /luna/suggest-words/default`: hot or recommended search words.
-    func hotSearchWords(limit: Int = 8) async throws -> [String] {
+    func hotSearchWords(limit: Int = 30) async throws -> [String] {
         let body = try await send(host: .pc, path: "/luna/suggest-words/default", query: Self.keywordQuery, cookie: nil,
                                   userAgent: "LunaPC/3.3.0(359450208)").0
         return Array(Self.keywordTexts(body, excluding: "").prefix(limit))
@@ -80,10 +80,17 @@ extension QishuiMusicAPI {
     /// Accepts plain strings or objects; the response shape varies by client version.
     nonisolated static func keywordTexts(_ value: Any?, excluding excluded: String) -> [String] {
         let keys = ["suggestion", "word", "query", "sug", "text", "keyword", "content", "display_text", "show_word", "title"]
+        let ignoredKeys: Set<String> = [
+            "status_info", "log_pb", "extra", "log_id", "impr_id", "trace_id",
+            "request_id", "req_id", "search_id", "msg", "message", "status_msg",
+            "error", "code", "status_code"
+        ]
         var seen = Set<String>(), result: [String] = []
         func add(_ raw: String) {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, text != excluded, text.count <= 40, seen.insert(text).inserted else { return }
+            guard !text.isEmpty, text != excluded, text.count <= 40,
+                  text.range(of: "^(?:20\\d{12}[0-9A-Fa-f]{6,}|[0-9A-Fa-f]{20,}|\\d{12,})$", options: .regularExpression) == nil,
+                  seen.insert(text).inserted else { return }
             result.append(text)
         }
         func walk(_ value: Any?, depth: Int) {
@@ -95,7 +102,7 @@ extension QishuiMusicAPI {
                 add(text); return
             }
             for (key, child) in object.sorted(by: { $0.key < $1.key })
-            where child is [Any] || (child is [String: Any] && !["status_info", "log_pb", "extra"].contains(key)) {
+            where !ignoredKeys.contains(key) && (child is [Any] || child is [String: Any]) {
                 walk(child, depth: depth + 1)
             }
         }

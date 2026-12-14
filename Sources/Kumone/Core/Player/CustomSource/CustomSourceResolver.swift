@@ -19,6 +19,7 @@ enum CustomSourceResolver {
         let sourcePlatform: String
         let isFLAC: Bool
         var format: OfflineAudioFormat? = nil
+        var bitrateKbps: Double? = nil
     }
 
     enum ResolveError: LocalizedError {
@@ -97,12 +98,13 @@ enum CustomSourceResolver {
         let stream: ResolvedStream
         let format: OfflineAudioFormat
         let byteCount: Int64
+        var bitrateKbps: Double? = nil
         var id: String { "\(sourceID)|\(platform)|\(token)" }
 
         var menuOption: MenuOption {
             MenuOption(sourceID: sourceID, sourceName: sourceName, platform: platform, token: token,
                        quality: quality, byteCount: byteCount > 0 ? byteCount : nil,
-                       format: format.rawValue.uppercased())
+                       format: format.rawValue.uppercased(), bitrateKbps: bitrateKbps)
         }
     }
 
@@ -113,9 +115,10 @@ enum CustomSourceResolver {
         let token: String
         let quality: AudioQuality
         var previous: Bool? = nil
-        /// 这一档文件的字节数与容器格式；老缓存里没有这两项时按 nil 显示。
+        /// 这一档文件的字节数、容器格式与码率；老缓存里没有这些项时按 nil 显示。
         var byteCount: Int64? = nil
         var format: String? = nil
+        var bitrateKbps: Double? = nil
         var id: String { "\(sourceID)|\(platform)|\(token)" }
         var requestedTier: AudioQuality {
             CustomSourceResolver.queryTier(for: token) ?? (quality == .higher ? .exhigh : quality)
@@ -355,15 +358,19 @@ enum CustomSourceResolver {
                   ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
                   let (file, bitrate) = try? await audioFile(at: url, durationMS: track.durationMS),
                   let quality = deliveredTier(file, bitrate: bitrate, token: token) else { continue }
-            let selection = selectionTier(requested: queryTier(for: token) ?? .standard, measured: quality,
-                                          isMP4: file.isMP4, bitrate: bitrate)
-            if let ceiling, quality.qualityRank > ceiling.qualityRank || selection.qualityRank > ceiling.qualityRank { continue }
+            let returnedTier = queryTier(for: token) ?? quality
+            let selection = returnedTier
+            if let ceiling, returnedTier.qualityRank > ceiling.qualityRank { continue }
+            let kbps: Double? = bitrate.map { $0 / 1000.0 }
+                ?? ((file.byteCount ?? 0) > 0 && track.durationMS > 10_000
+                    ? Double(file.byteCount!) * 8.0 / Double(track.durationMS)
+                    : nil)
             let format: OfflineAudioFormat = file.isFLAC ? .flac : file.isMP4 ? .m4a : .mp3
-            let stream = ResolvedStream(url: url, quality: quality.rawValue, scriptName: sourceName,
-                                        sourcePlatform: platform, isFLAC: file.isFLAC, format: format)
+            let stream = ResolvedStream(url: url, quality: returnedTier.rawValue, scriptName: sourceName,
+                                        sourcePlatform: platform, isFLAC: file.isFLAC, format: format, bitrateKbps: kbps)
             let row = Candidate(sourceID: sourceID, sourceName: sourceName, platform: platform, token: token,
-                                quality: quality, selectionTier: selection, stream: stream, format: format,
-                                byteCount: Int64(file.byteCount ?? 0))
+                                quality: returnedTier, selectionTier: selection, stream: stream, format: format,
+                                byteCount: Int64(file.byteCount ?? 0), bitrateKbps: kbps)
             rows.append(row)
             rememberStream(stream, key: streamKey(track: track, sourceID: sourceID, platform: platform, token: token))
             if onVerified != nil || onCandidate != nil, !Task.isCancelled, await lookupContext(track).1 == key {
@@ -488,13 +495,13 @@ enum CustomSourceResolver {
         try FileManager.default.moveItem(at: temporary, to: local)
         var keep = false
         defer { if !keep { try? FileManager.default.removeItem(at: local) } }
-        let inspected = try await downloadResource(url: local, track: track, quality: ceiling, source: stream.sourcePlatform, accountScope: scope)
-        guard inspected.descriptor.identity.format == format,
-              let level = OfflineAudioValidator.measuredQuality(url: local, bytes: Int64(size)),
-              let actual = AudioQuality(rawValue: level), actual.qualityRank <= ceiling.qualityRank else { throw OfflineAudioError.invalidAudio }
+        let storedTier = AudioQuality(rawValue: stream.quality) ?? ceiling
+        let inspected = try await downloadResource(url: local, track: track, quality: storedTier, source: stream.sourcePlatform, accountScope: scope)
+        guard inspected.descriptor.identity.format == format else { throw OfflineAudioError.invalidAudio }
         let identity = OfflineAudioIdentity(accountScope: scope, trackID: track.id, source: Upstream.tag,
-                                             quality: actual.rawValue, format: format, contentMD5: Data(uuid.uuidString.utf8).md5Hex())
-        let descriptor = OfflineAudioDescriptor(identity: identity, byteCount: Int64(size), duration: track.duration)
+                                             quality: storedTier.rawValue, format: format, contentMD5: Data(uuid.uuidString.utf8).md5Hex())
+        let descriptor = OfflineAudioDescriptor(identity: identity, byteCount: Int64(size), duration: track.duration,
+                                                preservesDeclaredQuality: true)
         try descriptor.validate()
         try OfflineAudioValidator.validate(url: local, descriptor: descriptor)
         keep = true
@@ -522,7 +529,7 @@ enum CustomSourceResolver {
         let mp3 = header.starts(with: "ID3".utf8) || (header.count >= 2 && header[0] == 0xff && header[1] & 0xe0 == 0xe0 && header[1] & 0x06 != 0)
         guard size > 0, flac || mp4 || mp3 else { throw OfflineAudioError.invalidAudio }
         let format: OfflineAudioFormat = flac ? .flac : mp4 ? .m4a : .mp3
-        let served = flac ? (AudioQualityCheck.flacTier(header: Data(header)) ?? .lossless) : quality
+        let served = quality
         let key = Data("saved:\(source):\(track.id):\(served.rawValue):\(Int64(size))".utf8).md5Hex()
         let identity = OfflineAudioIdentity(accountScope: accountScope, trackID: track.id, source: Upstream.tag,
                                             quality: served.rawValue, format: format, contentMD5: key)
@@ -546,18 +553,24 @@ enum CustomSourceResolver {
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               let (file, bitrate) = try? await audioFile(at: url, durationMS: track.durationMS),
               let quality = deliveredTier(file, bitrate: bitrate, token: candidate.token) else { return nil }
+        let returnedTier = queryTier(for: candidate.token) ?? quality
+        let kbps: Double? = bitrate.map { $0 / 1000.0 }
+            ?? ((file.byteCount ?? 0) > 0 && track.durationMS > 10_000
+                ? Double(file.byteCount!) * 8.0 / Double(track.durationMS)
+                : nil)
+        let format: OfflineAudioFormat = file.isFLAC ? .flac : file.isMP4 ? .m4a : .mp3
         if let key {
             guard await lookupContext(track).1 == key else { return nil }
             let verified = MenuOption(sourceID: candidate.sourceID, sourceName: candidate.sourceName,
-                                      platform: candidate.platform, token: candidate.token, quality: quality,
+                                      platform: candidate.platform, token: candidate.token, quality: returnedTier,
                                       byteCount: file.byteCount.flatMap { $0 > 0 ? Int64($0) : nil },
-                                      format: (file.isFLAC ? OfflineAudioFormat.flac
-                                              : file.isMP4 ? .m4a : .mp3).rawValue.uppercased())
+                                      format: format.rawValue.uppercased(),
+                                      bitrateKbps: kbps)
             await history.keepOptions([verified], for: key)
         }
-        return ResolvedStream(url: url, quality: quality.rawValue, scriptName: candidate.sourceName,
+        return ResolvedStream(url: url, quality: returnedTier.rawValue, scriptName: candidate.sourceName,
                               sourcePlatform: candidate.platform, isFLAC: file.isFLAC,
-                              format: file.isFLAC ? .flac : file.isMP4 ? .m4a : .mp3)
+                              format: format, bitrateKbps: kbps)
     }
 
     private static func resolveSingle(track: Track, quality: AudioQuality, scriptName: String,
@@ -792,20 +805,15 @@ enum CustomSourceResolver {
             let isFlac = url.pathExtension.lowercased() == "flac" || highTiers.contains(requestedQuality)
             return ResolvedStream(url: url, quality: fallbackQuality, scriptName: scriptName, sourcePlatform: sourcePlatform, isFLAC: isFlac)
         }
-        let served = AudioQualityCheck.flacTier(header: file.header)
-            ?? AudioQualityCheck.lossyTier(bitrate: bitrate.map { $0 * 0.95 })
-        let level: String
-        if requestedQuality == .jymaster && served == .hires {
-            level = requestedQuality.rawValue
-        } else if (requestedQuality == .sky || requestedQuality == .jyeffect)
-                    && (served == .hires || served == .lossless || (file.isMP4 && (bitrate ?? 0) >= 240_000)) {
-            level = requestedQuality.rawValue
-        } else {
-            level = served?.rawValue ?? fallbackQuality
-        }
+        let level = requestedQuality.rawValue
+        let kbps: Double? = bitrate.map { $0 / 1000.0 }
+            ?? ((file.byteCount ?? 0) > 0 && durationMS > 10_000
+                ? Double(file.byteCount!) * 8.0 / Double(durationMS)
+                : nil)
+        let format: OfflineAudioFormat = file.isFLAC ? .flac : file.isMP4 ? .m4a : .mp3
         let flacLevels: Set<String> = ["lossless", "hires", "jyeffect", "sky", "jymaster"]
         let isFlac = file.isFLAC || (!file.isMP4 && flacLevels.contains(level))
-        return ResolvedStream(url: url, quality: level, scriptName: scriptName, sourcePlatform: sourcePlatform, isFLAC: isFlac)
+        return ResolvedStream(url: url, quality: level, scriptName: scriptName, sourcePlatform: sourcePlatform, isFLAC: isFlac, format: format, bitrateKbps: kbps)
     }
 
     private static func audioFile(at url: URL, durationMS: Int) async throws -> (file: Probe, bitrate: Double?)? {

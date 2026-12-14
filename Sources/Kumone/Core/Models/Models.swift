@@ -353,40 +353,21 @@ struct SongURLData: Decodable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, url, br, size, type, level, fee, freeTrialInfo, time, code, md5
     }
-    /// 结合请求档位与服务端返回信息推断实际播放档位：
-    /// - 16bit/44.1~48kHz 标准无损（CD 级）码率常见在 700~1700 kbps，之前用 1.4 Mbps 阈值会把普通无损误判成 Hi-Res；
-    /// - 同时实际档位不应越过用户本次请求的档位上限（例如选「无损」时展示「无损」，不会误标成「Hi-Res ↓」）。
+    /// 优先跟随服务端返回的官方 `level` 标识；仅在缺失时按格式与请求档位回落。
     func servedQualityLevel(forRequested requested: String) -> String {
         let reqQuality = (AudioQuality(rawValue: requested) ?? .lossless).normalized
         let format = (type ?? "").lowercased()
-        let rawLevel = (level ?? "").lowercased()
+        let rawLevel = (level ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        let inferred: AudioQuality
-        if let explicit = AudioQuality(rawValue: rawLevel),
-           [.jymaster, .sky, .jyeffect, .hires].contains(explicit) {
-            inferred = explicit.normalized
-        } else if format == "flac" || format == "ape" || format == "wav" {
-            if reqQuality.tierRank >= AudioQuality.hires.tierRank && br >= 1_800_000 {
-                inferred = .hires
-            } else if br >= 600_000 || rawLevel == "lossless" {
-                inferred = .lossless
-            } else {
-                inferred = .exhigh
-            }
-        } else if rawLevel == "lossless" {
-            inferred = .lossless
-        } else if br >= 256_000 || rawLevel == "exhigh" {
-            inferred = .exhigh
-        } else if br >= 160_000 || rawLevel == "higher" {
-            inferred = .higher
-        } else {
-            inferred = .standard
+        if let explicit = AudioQuality(rawValue: rawLevel) {
+            return explicit.normalized.apiLevel
         }
-
-        if inferred.tierRank > reqQuality.tierRank {
-            return reqQuality.apiLevel
+        if format == "flac" || format == "ape" || format == "wav" {
+            return reqQuality.tierRank >= AudioQuality.hires.tierRank ? reqQuality.apiLevel : AudioQuality.lossless.apiLevel
         }
-        return inferred.apiLevel
+        if br >= 256_000 { return AudioQuality.exhigh.apiLevel }
+        if br >= 160_000 { return AudioQuality.higher.apiLevel }
+        return reqQuality.apiLevel
     }
 
 
@@ -484,6 +465,12 @@ struct PlayRecordItem: Decodable, Hashable {
     let playCount: Int
     let score: Int
     let song: Track
+
+    init(playCount: Int, score: Int = 0, song: Track) {
+        self.playCount = playCount
+        self.score = score
+        self.song = song
+    }
 
     private enum CodingKeys: String, CodingKey {
         case playCount, score, song

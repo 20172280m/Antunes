@@ -59,6 +59,8 @@ struct OfflineAudioDescriptor: Codable, Equatable {
     let duration: TimeInterval
     /// Only populated for a real upstream checksum, never a synthetic resource identifier.
     var checksumMD5: String? = nil
+    /// 自定义音源下载时保留脚本声明的返回音质标识，不被本地实测覆盖。
+    var preservesDeclaredQuality: Bool? = nil
 
     func validate() throws {
         guard !identity.accountScope.isEmpty, identity.trackID > 0,
@@ -73,6 +75,7 @@ struct OfflineAudioDescriptor: Codable, Equatable {
 struct OfflineAudioResource {
     let descriptor: OfflineAudioDescriptor
     let url: URL
+    var headers: [String: String] = [:]
     var sharedCustomFile: CustomSourceAudioFiles.Clip? = nil
 }
 

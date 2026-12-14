@@ -25,6 +25,8 @@ extension SettingsManager {
     var syncPreferenceChanges: AnyPublisher<Void, Never> {
         return Publishers.MergeMany([
             $audioQuality.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            $audioQualityWifi.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            $audioQualityCellular.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             $downloadQuality.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             $appearance.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
             $showLyricsTranslation.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
@@ -40,6 +42,8 @@ extension SettingsManager {
     var syncPreferences: [String: PreferenceValue] {
         let common: [String: PreferenceValue] = [
             Keys.quality: .string(audioQuality.rawValue),
+            Keys.qualityWifi: .string(audioQualityWifi.rawValue),
+            Keys.qualityCellular: .string(audioQualityCellular.rawValue),
             Keys.downloadQuality: .string(downloadQuality.rawValue),
             Keys.appearance: .string(appearance.rawValue),
             Keys.showTranslation: .boolean(showLyricsTranslation),
@@ -55,7 +59,8 @@ extension SettingsManager {
         // Validate the entire known projection before any setter runs its side effects.
         for (key, edit) in preferences.fields {
             switch (key, edit.value) {
-            case (Keys.quality, .string(let value)), (Keys.downloadQuality, .string(let value)):
+            case (Keys.quality, .string(let value)), (Keys.qualityWifi, .string(let value)),
+                 (Keys.qualityCellular, .string(let value)), (Keys.downloadQuality, .string(let value)):
                 guard AudioQuality(rawValue: value) != nil else { throw SyncError.invalidRecord }
             case (Keys.appearance, .string(let value)):
                 guard AppAppearance(rawValue: value) != nil else { throw SyncError.invalidRecord }
@@ -67,7 +72,8 @@ extension SettingsManager {
                 }
             case (Keys.showTranslation, .boolean), (Keys.verbatimLyrics, .boolean),
                  (Keys.mainWindowAmbientBackground, .boolean): break
-            case (Keys.quality, _), (Keys.downloadQuality, _), (Keys.appearance, _), (Keys.annotation, _),
+            case (Keys.quality, _), (Keys.qualityWifi, _), (Keys.qualityCellular, _),
+                 (Keys.downloadQuality, _), (Keys.appearance, _), (Keys.annotation, _),
                  (Keys.mainWindowAmbientBackgroundIntensity, _), (Keys.showTranslation, _),
                  (Keys.verbatimLyrics, _), (Keys.mainWindowAmbientBackground, _):
                 throw SyncError.invalidRecord
@@ -77,7 +83,8 @@ extension SettingsManager {
         let current = syncPreferences
         for (key, edit) in preferences.fields where current[key] != edit.value {
             switch (key, edit.value) {
-            case (Keys.quality, .string), (Keys.downloadQuality, .string):
+            case (Keys.quality, .string), (Keys.qualityWifi, .string), (Keys.qualityCellular, .string),
+                 (Keys.downloadQuality, .string):
                 // 音质锁定极高：忽略其它设备推来的档位。
                 break
             case (Keys.appearance, .string(let value)):

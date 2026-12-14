@@ -104,12 +104,11 @@ struct RecentsView: View {
     }
 
     private func load() async {
-        if !account.hasAuthCookie && QQMusicAuth.shared.isLoggedIn {
+        let isQQ = !account.hasAuthCookie && QQMusicAuth.shared.isLoggedIn
+        let isExtra = !account.hasAuthCookie && ExtraPlatformAuthStore.shared.isLoggedIn
+        let uid = account.profile?.userId
+        guard isQQ || isExtra || uid != nil else {
             records = []
-            isLoading = false
-            return
-        }
-        guard let uid = account.profile?.userId else {
             isLoading = false
             return
         }
@@ -120,13 +119,34 @@ struct RecentsView: View {
             loadedMode = nil
         }
         isLoading = records.isEmpty
+        let scope = account.offlineScope
         let loaded: [Record]
         switch requested {
         case .recent:
-            let plays = (try? await MusicAPI.recentSongs()) ?? []
+            let remote: [RecentPlay]
+            if isQQ {
+                remote = await QQMusicAuth.shared.fetchRecentPlays()
+            } else {
+                remote = (try? await MusicAPI.recentSongs()) ?? []
+            }
+            let local = LocalPlayStatsStore.shared.recentSongs(accountScope: scope)
+            let plays = LocalPlayStatsStore.mergeRecents(remote: remote, local: local)
             loaded = plays.map { Record(song: $0.song, detail: Self.relativeTime($0.playedAt)) }
         case .week, .allTime:
-            let ranking = (try? await MusicAPI.playRecords(uid: uid, week: requested == .week)) ?? []
+            let week = requested == .week
+            let remote: [PlayRecord]
+            if isQQ {
+                remote = await QQMusicAuth.shared.fetchListeningRank(week: week)
+            } else if isExtra {
+                remote = ((try? await ExtraPlatformRouter.shared.playRecords(week: week)) ?? [])
+                    .map { PlayRecord(song: $0.song, playCount: $0.playCount) }
+            } else if let uid {
+                remote = (try? await MusicAPI.userPlayRecords(userID: uid, week: week)) ?? []
+            } else {
+                remote = []
+            }
+            let local = LocalPlayStatsStore.shared.playRecords(accountScope: scope, week: week)
+            let ranking = LocalPlayStatsStore.mergeRank(remote: remote, local: local)
             loaded = ranking.map { Record(song: $0.song, detail: String(localized: "\($0.playCount) 次")) }
         }
         guard !Task.isCancelled, requested == mode else { return }

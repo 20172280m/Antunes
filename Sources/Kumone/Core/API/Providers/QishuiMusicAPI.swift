@@ -133,6 +133,7 @@ final class QishuiMusicAPI: ObservableObject {
     }
     private var qrCookies: [String: QRFlow] = [:]
     private var qrGeneration = UUID()
+    private var smsFlowActive = false
     private var passportDeviceID = String(UInt64.random(in: 1_000_000_000_000_000...9_999_999_999_999_999))
     private var passportInstallID = String(UInt64.random(in: 100_000_000_000_000...999_999_999_999_999))
     private var passportPortraitID = UUID().uuidString.lowercased() + ".login"
@@ -176,6 +177,7 @@ final class QishuiMusicAPI: ObservableObject {
     func cancelLogin() {
         qrGeneration = UUID()
         qrCookies = [:]
+        smsFlowActive = false
         verificationWebView = nil
         passportSession?.close()
         passportSession = nil
@@ -224,34 +226,11 @@ final class QishuiMusicAPI: ObservableObject {
             flow.cookies.merge(Self.cookieDictionary(received)) { _, new in new }
             flow.expiresAt = now().addingTimeInterval(600)
             qrCookies[token] = flow
-            var decision = body.merging(body["data"] as? [String: Any] ?? [:]) { _, data in data }
-            decision["data"] = nil
-            decision["verify_portrait_id"] = decision["verify_portrait_id"] ?? passportPortraitID
-            let general = ["device_id": passportDeviceID, "install_id": passportInstallID, "did": passportDeviceID, "iid": passportInstallID, "device_platform": "PC", "version_code": "3.5.2"]
-            if Self.string(decision["verify_from"]) == "verify_center" {
-                var payload = decision
-                payload["aid"] = "386088"
-                payload["is_login"] = nil
-                for (key, value) in general { payload[key] = value }
-                let expanded = try await send(host: .pc, path: "/passport/safe/pack_verify_ways_data/", query: ["aid": "386088"], form: try Self.verificationParameters(payload, protectingIdentity: false), cookie: Self.cookieHeader(flow.cookies))
-                decision.merge(expanded.0["data"] as? [String: Any] ?? expanded.0) { _, value in value }
-            }
-            try requireQR(token: token, generation: generation)
-            let business = try Self.verificationParameters(decision["biz_params"])
-            if let verificationHandler { try await verificationHandler(decision) }
-            else {
-                guard let transport = passportSession else { throw QishuiPassportError.verificationUnavailable }
-                verificationWebView = transport.verificationView
-                defer { verificationWebView = nil }
-                do {
-                    try await transport.verify(decision, generalParameters: general)
-                    recordVerificationDiagnostic(transport.verificationDiagnostic)
-                } catch {
-                    recordVerificationDiagnostic(transport.verificationDiagnostic)
-                    throw error
-                }
-            }
-            try requireQR(token: token, generation: generation)
+            let business = try await run2046Verification(
+                body: body,
+                cookieHeader: Self.cookieHeader(flow.cookies),
+                checkStillActive: { try requireQR(token: token, generation: generation) }
+            )
             var retryForm = form
             retryForm.merge(business) { old, _ in old }
             var retryQuery = query
@@ -307,6 +286,162 @@ final class QishuiMusicAPI: ObservableObject {
     private func requireQR(token: String, generation: UUID) throws {
         try Task.checkCancellation()
         guard generation == qrGeneration, qrCookies[token] != nil else { throw CancellationError() }
+    }
+
+    private func run2046Verification(
+        body: [String: Any],
+        cookieHeader: String,
+        checkStillActive: () throws -> Void
+    ) async throws -> [String: String] {
+        var decision = body.merging(body["data"] as? [String: Any] ?? [:]) { _, data in data }
+        decision["data"] = nil
+        decision["verify_portrait_id"] = decision["verify_portrait_id"] ?? passportPortraitID
+        let general = [
+            "device_id": passportDeviceID, "install_id": passportInstallID,
+            "did": passportDeviceID, "iid": passportInstallID,
+            "device_platform": "PC", "version_code": "3.5.2",
+        ]
+        if Self.string(decision["verify_from"]) == "verify_center" {
+            var payload = decision
+            payload["aid"] = "386088"
+            payload["is_login"] = nil
+            for (key, value) in general { payload[key] = value }
+            let expanded = try await send(
+                host: .pc,
+                path: "/passport/safe/pack_verify_ways_data/",
+                query: ["aid": "386088"],
+                form: try Self.verificationParameters(payload, protectingIdentity: false),
+                cookie: cookieHeader
+            )
+            decision.merge(expanded.0["data"] as? [String: Any] ?? expanded.0) { _, value in value }
+        }
+        try checkStillActive()
+        let business = try Self.verificationParameters(decision["biz_params"])
+        if let verificationHandler {
+            try await verificationHandler(decision)
+        } else {
+            guard let transport = passportSession else { throw QishuiPassportError.verificationUnavailable }
+            verificationWebView = transport.verificationView
+            defer { verificationWebView = nil }
+            do {
+                try await transport.verify(decision, generalParameters: general)
+                recordVerificationDiagnostic(transport.verificationDiagnostic)
+            } catch {
+                recordVerificationDiagnostic(transport.verificationDiagnostic)
+                throw error
+            }
+        }
+        try checkStillActive()
+        return business
+    }
+
+    // MARK: - SMS Login
+
+    private static func mixed(_ text: String) -> String {
+        Data(text.utf8).map { String(format: "%02x", $0 ^ 5) }.joined()
+    }
+
+    func sendSmsCode(phone: String) async throws {
+        let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPhone.isEmpty else {
+            throw QishuiError.loginRejected(code: -1, detail: "请输入手机号码")
+        }
+        if !qrCookies.isEmpty || !smsFlowActive {
+            cancelLogin()
+        }
+        smsFlowActive = true
+        diagnosticEvents = []
+        if usesSignedPassport { restorePassportIdentity() }
+        let generation = qrGeneration
+        let mobile = "+86 \(cleanPhone)"
+        let form = [
+            "is6Digits": "1",
+            "mix_mode": "1",
+            "mobile": Self.mixed(mobile),
+            "type": Self.mixed("24"),
+            "fixed_mix_mode": "1",
+        ]
+        _ = try await phoneStep(
+            path: "/passport/web/send_code/",
+            form: form,
+            secrets: [cleanPhone, mobile, Self.mixed(cleanPhone), Self.mixed(mobile)],
+            generation: generation
+        )
+    }
+
+    func loginBySms(phone: String, code: String) async throws -> [String: String] {
+        let cleanPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPhone.isEmpty, !cleanCode.isEmpty else {
+            throw QishuiError.loginRejected(code: -1, detail: "请输入手机号和验证码")
+        }
+        if !qrCookies.isEmpty || !smsFlowActive {
+            cancelLogin()
+        }
+        smsFlowActive = true
+        if usesSignedPassport { restorePassportIdentity() }
+        let generation = qrGeneration
+        let mobile = "+86 \(cleanPhone)"
+        let form = [
+            "service": "https://api.qishui.com",
+            "mix_mode": "1",
+            "mobile": Self.mixed(mobile),
+            "code": Self.mixed(cleanCode),
+            "fixed_mix_mode": "1",
+        ]
+        let (body, received) = try await phoneStep(
+            path: "/passport/web/sms_login/",
+            form: form,
+            secrets: [cleanPhone, mobile, cleanCode, Self.mixed(cleanPhone), Self.mixed(mobile), Self.mixed(cleanCode)],
+            generation: generation
+        )
+        let data = body["data"] as? [String: Any] ?? body
+        var cookies = Self.cookieDictionary(received)
+        cookies.merge(Self.cookieDictionary(Self.string(data["session_cookie"]))) { _, new in new }
+        guard let sessionID = cookies["sessionid"] ?? cookies["sessionid_ss"], Self.validSessionID(sessionID) else {
+            throw QishuiError.loginRejected(code: -1, detail: "汽水音乐未返回登录凭证，请稍后重试或改用扫码登录")
+        }
+        let accountCookie = Self.cookieHeader(Self.accountCookies(cookies))
+        let profile = try await profile(sessionID: sessionID, cookie: accountCookie)
+        try requireSms(generation: generation)
+        cancelLogin()
+        return Self.loginCredentials(sessionID: sessionID, profile: profile, cookie: accountCookie)
+    }
+
+    private func requireSms(generation: UUID) throws {
+        try Task.checkCancellation()
+        guard generation == qrGeneration, smsFlowActive else { throw CancellationError() }
+    }
+
+    private func phoneStep(path: String, form: [String: String], secrets: [String], generation: UUID) async throws -> ([String: Any], String) {
+        let query = [
+            "aid": "386088",
+            "passport_jssdk_version": "2.4.13",
+            "passport_jssdk_type": "normal",
+            "is_from_ttaccountsdk": "1",
+        ]
+        var (body, received) = try await send(host: .pc, path: path, query: query, form: form, cookie: "", validatesBusiness: false)
+        try requireSms(generation: generation)
+        let firstData = body["data"] as? [String: Any] ?? body
+        if Int(Self.number(firstData["error_code"] ?? body["error_code"] ?? body["status_code"])) == 2046 {
+            let business = try await run2046Verification(
+                body: body,
+                cookieHeader: received,
+                checkStillActive: { try requireSms(generation: generation) }
+            )
+            var retryForm = form
+            retryForm.merge(business) { old, _ in old }
+            var retryQuery = query
+            retryQuery["isResend"] = "true"
+            (body, received) = try await send(host: .pc, path: path, query: retryQuery, form: retryForm, cookie: received, validatesBusiness: false)
+            try requireSms(generation: generation)
+        }
+        let finalData = body["data"] as? [String: Any] ?? body
+        let errorCode = Int(Self.number(finalData["error_code"] ?? body["error_code"] ?? body["status_code"]))
+        if errorCode != 0 {
+            throw Self.loginError(code: errorCode, body: finalData, secrets: secrets)
+        }
+        return (body, received)
     }
     static func verificationParameters(_ input: Any?, protectingIdentity: Bool = true) throws -> [String: String] {
         guard let input else { return [:] }

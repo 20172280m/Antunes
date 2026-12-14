@@ -104,6 +104,7 @@ struct DownloadNetworkState: Equatable {
     var expensive: Bool
     var constrained: Bool
     var isKnown = true
+    var cellular = false
     func permits(_ job: DownloadJob) -> Bool { connected && (job.allowsMetered || (!expensive && !constrained)) }
     /// Whole albums and queues confirm on any metered path; one song only asks in Low Data Mode.
     func needsMeteredConfirmation(bulk: Bool) -> Bool { bulk ? expensive || constrained : constrained }

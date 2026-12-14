@@ -57,6 +57,7 @@ final class QishuiPassportWeb {
     private volatile WebView webView;
     private Dialog verifyDialog;
     private volatile boolean initialized = false;
+    private volatile boolean smsSessionActive = false;
     private final AtomicInteger seq = new AtomicInteger(0);
     private final Map<String, CompletableFuture<String>> pending = new ConcurrentHashMap<>();
     private final Object flowLock = new Object();
@@ -115,6 +116,7 @@ final class QishuiPassportWeb {
         synchronized (flowLock) {
             if (gen != flowGen) throw new IOException("汽水二维码请求已取消");
             flows.clear();
+            smsSessionActive = false;
             closeSync();
             clearQishuiPassportCookies();
             ensureReady();
@@ -210,52 +212,15 @@ final class QishuiPassportWeb {
                 + " desc=" + data.optString("description", resp.optString("description", "")));
             if (err == 2046) {
                 flow.expiresAtMs = System.currentTimeMillis() + 600_000L;
-                JSONObject decision = new JSONObject();
-                copyAll(resp, decision);
-                copyAll(data, decision);
-                decision.remove("data");
-                if (decision.optString("verify_portrait_id", "").isEmpty()) {
-                    decision.put("verify_portrait_id", portraitId);
-                }
-                JSONObject general = new JSONObject()
-                    .put("device_id", deviceId)
-                    .put("install_id", installId)
-                    .put("did", deviceId)
-                    .put("iid", installId)
-                    .put("device_platform", "PC")
-                    .put("version_code", "3.5.2");
-
-                if ("verify_center".equals(decision.optString("verify_from", ""))) {
-                    Map<String, String> packMap = new LinkedHashMap<>();
-                    flattenParams(decision, packMap);
-                    packMap.put("aid", "386088");
-                    packMap.remove("is_login");
-                    flattenParams(general, packMap);
-                    JSONObject expanded = sendInPage(
-                        "POST",
-                        "https://api.qishui.com/passport/safe/pack_verify_ways_data/?aid=386088",
-                        encodeForm(packMap)
-                    );
-                    JSONObject expData = expanded.optJSONObject("data");
-                    copyAll(expData != null ? expData : expanded, decision);
-                }
-
-                Map<String, String> bizParams = parseBizParams(decision.opt("biz_params"));
-                boolean verified = runInteractiveVerification(decision, general);
-                if (!verified) {
+                JSONObject resent = resendAfter2046(baseUrl, baseForm, resp, data, gen, new String[]{"token", "next"});
+                if (resent == null) {
                     flows.remove(token);
                     JSONObject out = new JSONObject();
                     out.put("state", "expired");
                     out.put("message", "安全验证未完成，请刷新二维码后重试");
                     return out;
                 }
-
-                StringBuilder retryForm = new StringBuilder(baseForm);
-                for (Map.Entry<String, String> e : bizParams.entrySet()) {
-                    if ("token".equals(e.getKey()) || "next".equals(e.getKey())) continue;
-                    retryForm.append('&').append(enc(e.getKey())).append('=').append(enc(e.getValue()));
-                }
-                resp = sendInPage("POST", baseUrl + "&isResend=true", retryForm.toString());
+                resp = resent;
                 data = resp.optJSONObject("data");
                 if (data == null) data = resp;
                 err = data.optInt("error_code", resp.optInt("error_code", data.optInt("status_code", resp.optInt("status_code", 0))));
@@ -319,6 +284,158 @@ final class QishuiPassportWeb {
             JSONObject out = state("error");
             out.put("message", "汽水返回了无法识别的扫码状态，请刷新二维码后重试");
             return out;
+        }
+    }
+
+    private JSONObject resendAfter2046(String baseUrl, String baseForm, JSONObject resp, JSONObject data,
+                                     long gen, String[] omitKeys) throws Exception {
+        JSONObject decision = new JSONObject();
+        copyAll(resp, decision);
+        copyAll(data, decision);
+        decision.remove("data");
+        if (decision.optString("verify_portrait_id", "").isEmpty()) {
+            decision.put("verify_portrait_id", portraitId);
+        }
+        JSONObject general = new JSONObject()
+            .put("device_id", deviceId)
+            .put("install_id", installId)
+            .put("did", deviceId)
+            .put("iid", installId)
+            .put("device_platform", "PC")
+            .put("version_code", "3.5.2");
+
+        if ("verify_center".equals(decision.optString("verify_from", ""))) {
+            Map<String, String> packMap = new LinkedHashMap<>();
+            flattenParams(decision, packMap);
+            packMap.put("aid", "386088");
+            packMap.remove("is_login");
+            flattenParams(general, packMap);
+            JSONObject expanded = sendInPage(
+                "POST",
+                "https://api.qishui.com/passport/safe/pack_verify_ways_data/?aid=386088",
+                encodeForm(packMap)
+            );
+            if (gen != flowGen) throw new IOException("汽水登录会话已更新");
+            JSONObject expData = expanded.optJSONObject("data");
+            copyAll(expData != null ? expData : expanded, decision);
+        }
+
+        Map<String, String> bizParams = parseBizParams(decision.opt("biz_params"));
+        boolean verified = runInteractiveVerification(decision, general);
+        if (gen != flowGen) throw new IOException("汽水登录会话已更新");
+        if (!verified) return null;
+
+        java.util.Set<String> omit = new java.util.HashSet<>(java.util.Arrays.asList(omitKeys));
+        StringBuilder retryForm = new StringBuilder(baseForm);
+        for (Map.Entry<String, String> e : bizParams.entrySet()) {
+            if (omit.contains(e.getKey())) continue;
+            retryForm.append('&').append(enc(e.getKey())).append('=').append(enc(e.getValue()));
+        }
+        JSONObject resent = sendInPage("POST", baseUrl + "&isResend=true", retryForm.toString());
+        if (gen != flowGen) throw new IOException("汽水登录会话已更新");
+        return resent;
+    }
+
+    private static String mixed(String text) {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format(Locale.ROOT, "%02x", (b ^ 5) & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private void ensureSmsReady() throws Exception {
+        if (!smsSessionActive || !initialized || webView == null) {
+            flows.clear();
+            closeSync();
+            clearQishuiPassportCookies();
+            ensureReady();
+            smsSessionActive = true;
+        }
+    }
+
+    private JSONObject phoneStep(String baseUrl, String baseForm, long gen, String[] secrets) throws Exception {
+        JSONObject resp = sendInPage("POST", baseUrl, baseForm);
+        if (gen != flowGen) throw new IOException("汽水登录已取消");
+        JSONObject data = resp.optJSONObject("data");
+        if (data == null) data = resp;
+        int err = data.optInt("error_code", resp.optInt("error_code", data.optInt("status_code", resp.optInt("status_code", 0))));
+        if (err == 2046) {
+            JSONObject resent = resendAfter2046(baseUrl, baseForm, resp, data, gen, new String[]{});
+            if (resent == null) {
+                throw new IOException("安全验证未完成，请重试");
+            }
+            resp = resent;
+            data = resp.optJSONObject("data");
+            if (data == null) data = resp;
+            err = data.optInt("error_code", resp.optInt("error_code", data.optInt("status_code", resp.optInt("status_code", 0))));
+        }
+        if (err != 0) {
+            String desc = data.optString("description", resp.optString("description", data.optString("status_msg", resp.optString("status_msg", "")))).trim();
+            if (secrets != null) {
+                for (String s : secrets) {
+                    if (s != null && s.length() >= 4) desc = desc.replace(s, "[已隐藏]");
+                }
+            }
+            desc = desc.replaceAll("https?://[^\\s]+", "[链接已隐藏]")
+                .replaceAll("(?i)(sessionid(?:_ss)?|token|cookie|authorization)\\s*[=:]\\s*[^\\s;,]+", "$1=[已隐藏]");
+            if (desc.isEmpty()) {
+                desc = err == 7 ? "平台限制登录请求，请稍后再试"
+                    : err == 1049 ? "平台未接受本次登录请求，请重试或改用扫码登录"
+                    : "平台没有接受这次请求，请稍后再试或改用扫码登录";
+            }
+            throw new IOException(desc + "（" + err + "）");
+        }
+        return resp;
+    }
+
+    JSONObject sendSmsCode(String phone) throws Exception {
+        String cleanPhone = phone == null ? "" : phone.trim();
+        if (cleanPhone.isEmpty()) throw new IOException("请输入手机号码");
+        synchronized (flowLock) {
+            ensureSmsReady();
+            long gen = flowGen;
+            String mobile = "+86 " + cleanPhone;
+            String baseUrl = "https://api.qishui.com/passport/web/send_code/?aid=386088&passport_jssdk_version=2.4.13&passport_jssdk_type=normal&is_from_ttaccountsdk=1";
+            String baseForm = "is6Digits=1&mix_mode=1&mobile=" + enc(mixed(mobile)) + "&type=" + enc(mixed("24")) + "&fixed_mix_mode=1";
+            phoneStep(baseUrl, baseForm, gen, new String[]{cleanPhone, mobile, mixed(cleanPhone), mixed(mobile)});
+            return new JSONObject().put("ok", true);
+        }
+    }
+
+    JSONObject smsLogin(String phone, String code, ExtraPlatformAuth extraAuth, int otherPlatformCount) throws Exception {
+        String cleanPhone = phone == null ? "" : phone.trim();
+        String cleanCode = code == null ? "" : code.trim();
+        if (cleanPhone.isEmpty() || cleanCode.isEmpty()) throw new IOException("请输入手机号和验证码");
+        synchronized (flowLock) {
+            ensureSmsReady();
+            long gen = flowGen;
+            String mobile = "+86 " + cleanPhone;
+            String baseUrl = "https://api.qishui.com/passport/web/sms_login/?aid=386088&passport_jssdk_version=2.4.13&passport_jssdk_type=normal&is_from_ttaccountsdk=1";
+            String baseForm = "service=" + enc("https://api.qishui.com") + "&mix_mode=1&mobile=" + enc(mixed(mobile)) + "&code=" + enc(mixed(cleanCode)) + "&fixed_mix_mode=1";
+            JSONObject resp = phoneStep(baseUrl, baseForm, gen, new String[]{cleanPhone, mobile, cleanCode, mixed(cleanPhone), mixed(mobile), mixed(cleanCode)});
+            JSONObject data = resp.optJSONObject("data");
+            if (data == null) data = resp;
+            String redirectUrl = data.optString("redirect_url", "");
+            String cookieHeader = collectQishuiCookies(data);
+            if (!hasQishuiSessionCookie(cookieHeader)) {
+                try { Thread.sleep(250); } catch (InterruptedException ignored) {}
+                cookieHeader = collectQishuiCookies(data);
+            }
+            if (!hasQishuiSessionCookie(cookieHeader) && !redirectUrl.isEmpty() && redirectUrl.startsWith("https://")) {
+                try {
+                    touchRedirectInPage(redirectUrl);
+                    Thread.sleep(250);
+                    cookieHeader = collectQishuiCookies(data);
+                } catch (Exception ignored) {}
+            }
+            if (!hasQishuiSessionCookie(cookieHeader)) {
+                throw new IOException("汽水音乐未返回登录凭证，请稍后重试或改用扫码登录");
+            }
+            JSONObject st = extraAuth.cookieLogin("qishui", cookieHeader, otherPlatformCount);
+            close();
+            return st;
         }
     }
 
@@ -644,6 +761,7 @@ final class QishuiPassportWeb {
 
     void close() {
         flowGen++;
+        smsSessionActive = false;
         cancelPending();
         dismissVerificationDialog();
         ui.post(this::teardownWebViewOnUi);

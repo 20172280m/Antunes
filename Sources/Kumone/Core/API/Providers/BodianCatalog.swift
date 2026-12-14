@@ -286,6 +286,14 @@ extension BodianMusicAPI {
     }
 
     /// Records one started song, as the mobile app does when playback begins.
+    func appendRecentPlay(musicID: String) async throws {
+        _ = try requireAccount()
+        guard let id = Int64(musicID) else { throw MusicProviderError.missingTrack }
+        try await call("/api/playlist/history/add", body: ["sourceType": 1, "items": [["sourceId": id]]],
+                       method: "POST", signed: true)
+    }
+
+    /// Records one started song, as the mobile app does when playback begins.
     func appendRecentPlay(musicID: String, account: [String: String]) async throws {
         guard Self.validSession(account), let id = Int64(musicID) else { throw BodianError.authRequired }
         try await call("/api/playlist/history/add", body: ["sourceType": 1, "items": [["sourceId": id]]],

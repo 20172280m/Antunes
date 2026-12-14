@@ -124,6 +124,10 @@ final class PlayerService: ObservableObject {
         let url: URL
         let quality: String?
         let platform: MusicPlatform?
+        var localFileURL: URL? = nil
+        var headers: [String: String] = [:]
+        var format: OfflineAudioFormat? = nil
+        var isCustomSource: Bool = false
     }
     private(set) var playbackStream: PlaybackStream?
 
@@ -1134,6 +1138,7 @@ final class PlayerService: ObservableObject {
         scrobbleIfNeeded(completed: false)
         currentTrack = track
         QQMusicAuth.shared.recordPlay(track: track)
+        LocalPlayStatsStore.shared.recordPlay(track: track, accountScope: AccountStore.shared.offlineScope)
         playbackAccountID = AccountStore.shared.profile?.userId
         progress = resumeAt
         duration = track.duration
@@ -1262,7 +1267,8 @@ final class PlayerService: ObservableObject {
                 ? await LocalCopyFinder.lease(for: track, quality: preferred, accountScope: accountScope)
                 : nil
             if lease == nil {
-                lease = await acquireOfflineLease(for: track, generation: generation, reusing: localLease)
+                lease = await acquireOfflineLease(for: track, generation: generation, reusing: localLease,
+                                                  preferredQuality: preferred, anyQuality: false)
             }
             if let lease {
                 await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
@@ -1308,10 +1314,10 @@ final class PlayerService: ObservableObject {
             servedQuality = stream.quality
             if stream.isFLAC, let local = await Self.downloadBorrowedFLAC(stream.url, platform: "custom", trackID: track.id, quality: stream.quality) {
                 guard generation == resolveGeneration else { return }
-                installLocalFLACFile(local, for: track, generation: generation, durationSeconds: track.duration > 0 ? track.duration : nil, resumeAt: resumeAt)
+                installLocalFLACFile(local, for: track, generation: generation, durationSeconds: track.duration > 0 ? track.duration : nil, resumeAt: resumeAt, isCustomSource: true)
             } else {
                 guard generation == resolveGeneration else { return }
-                await installResolvedAsset(AVURLAsset(url: stream.url), for: track, generation: generation, durationMS: nil, remoteURL: stream.url, resourceLoader: nil, resumeAt: resumeAt)
+                await installResolvedAsset(AVURLAsset(url: stream.url), for: track, generation: generation, durationMS: nil, remoteURL: stream.url, resourceLoader: nil, resumeAt: resumeAt, isCustomSource: true, formatHint: stream.format)
             }
             return
         }
@@ -1580,11 +1586,12 @@ final class PlayerService: ObservableObject {
         servedQuality = stream.quality
         if stream.isFLAC {
             installFLACSource(stream.url, for: track, platform: "custom_\(stream.sourcePlatform)", quality: stream.quality,
-                              generation: generation, durationMS: nil, resumeAt: resumeAt)
+                              generation: generation, durationMS: nil, resumeAt: resumeAt, isCustomSource: true)
             return
         }
         await installResolvedAsset(AVURLAsset(url: stream.url), for: track, generation: generation,
-                                   durationMS: nil, remoteURL: stream.url, resourceLoader: nil, resumeAt: resumeAt)
+                                   durationMS: nil, remoteURL: stream.url, resourceLoader: nil, resumeAt: resumeAt,
+                                   isCustomSource: true, formatHint: stream.format)
     }
 
     private func installCustomAudio(_ file: CustomSourceAudioFiles.Clip, track: Track, generation: Int, resumeAt: TimeInterval) async {
@@ -1596,10 +1603,10 @@ final class PlayerService: ObservableObject {
         customSourcePlatform = file.platform
         servedQuality = file.descriptor.identity.quality
         if file.descriptor.identity.format == .flac {
-            installLocalFLACFile(file.url, for: track, generation: generation, durationSeconds: track.duration, resumeAt: resumeAt)
+            installLocalFLACFile(file.url, for: track, generation: generation, durationSeconds: track.duration, resumeAt: resumeAt, isCustomSource: true)
         } else {
             await installResolvedAsset(AVURLAsset(url: file.url), for: track, generation: generation,
-                                       durationMS: nil, resumeAt: resumeAt)
+                                       durationMS: nil, resumeAt: resumeAt, isCustomSource: true, formatHint: file.descriptor.identity.format)
         }
     }
 
@@ -1932,12 +1939,26 @@ final class PlayerService: ObservableObject {
         durationSeconds: TimeInterval?,
         cacheLease: UUID? = nil,
         offlineLease: OfflinePlaybackLease? = nil,
-        resumeAt: TimeInterval
+        resumeAt: TimeInterval,
+        isCustomSource: Bool = false
     ) {
         guard generation == resolveGeneration else {
             if let cacheLease { releaseAudioCacheLease(cacheLease) }
             if let offlineLease { Task { try? await OfflineStore.shared.release(offlineLease) } }
             return
+        }
+        if offlineLease == nil, !isTrial {
+            playbackStream = PlaybackStream(
+                trackID: track.id,
+                url: localURL,
+                quality: servedQuality,
+                platform: track.platformSong?.source.platform,
+                localFileURL: localURL,
+                format: .flac,
+                isCustomSource: isCustomSource || customPlaybackFile != nil || customSourcePlatform != nil
+            )
+        } else {
+            playbackStream = nil
         }
         engine.pause()
         engine.replaceCurrentItem(with: nil)
@@ -1994,12 +2015,15 @@ final class PlayerService: ObservableObject {
     }
 
     private func installFLACSource(_ url: URL, for track: Track, platform: String, quality: String,
-                                   generation: Int, durationMS: Int?, resumeAt: TimeInterval, resolvedTrackID: Int? = nil) {
+                                   generation: Int, durationMS: Int?, resumeAt: TimeInterval, resolvedTrackID: Int? = nil,
+                                   isCustomSource: Bool = false) {
         guard generation == resolveGeneration else { return }
         let remote = CDNHost.preferred(for: url)
         if !isTrial {
             playbackStream = PlaybackStream(trackID: track.id, url: remote, quality: quality,
-                                            platform: track.platformSong?.source.platform)
+                                            platform: track.platformSong?.source.platform,
+                                            format: .flac,
+                                            isCustomSource: isCustomSource || customSourcePlatform != nil)
         }
         let cacheURL = FLACFileStore.cacheURL(platform: platform, trackID: resolvedTrackID ?? track.id, quality: quality)
         #if os(iOS)
@@ -2185,7 +2209,9 @@ final class PlayerService: ObservableObject {
         resourceLoader: CachingAudioResourceLoader? = nil,
         cacheLease: UUID? = nil,
         offlineLease: OfflinePlaybackLease? = nil,
-        resumeAt: TimeInterval = 0
+        resumeAt: TimeInterval = 0,
+        isCustomSource: Bool = false,
+        formatHint: OfflineAudioFormat? = nil
     ) async {
         // Resolve the audio track before the item goes live: an audio mix attached
         // after playback starts is silently ignored. The one tap now drives both
@@ -2194,20 +2220,30 @@ final class PlayerService: ObservableObject {
         let assetTrack = await loadAudioTrack(from: asset, timeout: 2)
         guard generation == resolveGeneration,
               resourceLoader.map({ pendingAudioResourceLoader === $0 }) ?? true else {
-
-        // 记住这条流：同档位下载直接复用它，避免下载接口把母带降成无损。
-        if let remoteURL, !isTrial {
-            let played = track.platformSong?.source.platform
-            playbackStream = PlaybackStream(trackID: track.id, url: remoteURL, quality: servedQuality, platform: played)
-        }
-
-
             resourceLoader?.cancel()
             if let cacheLease {
                 releaseAudioCacheLease(cacheLease)
             }
             if let offlineLease { Task { try? await OfflineStore.shared.release(offlineLease) } }
             return
+        }
+
+        // 记住这条流：同档位下载直接复用它，避免下载接口把母带降成无损或重新解析拿到不同音源。
+        if offlineLease == nil, !isTrial {
+            let streamURL = remoteURL ?? asset.url
+            let extFormat = formatHint ?? OfflineAudioFormat(rawValue: streamURL.pathExtension.lowercased())
+            let localFile: URL? = asset.url.isFileURL ? asset.url : nil
+            playbackStream = PlaybackStream(
+                trackID: track.id,
+                url: streamURL,
+                quality: servedQuality,
+                platform: track.platformSong?.source.platform,
+                localFileURL: localFile,
+                format: extFormat,
+                isCustomSource: isCustomSource || customPlaybackFile != nil || customSourcePlatform != nil
+            )
+        } else {
+            playbackStream = nil
         }
 
         stopFLAC()
@@ -2687,15 +2723,16 @@ final class PlayerService: ObservableObject {
     /// A downloaded copy of the track. Online it must match the chosen quality
     /// or better; offline, any quality will do.
     private func acquireOfflineLease(for track: Track, generation: Int, reusing lease: OfflinePlaybackLease? = nil,
-                                     anyQuality: Bool = false) async -> OfflinePlaybackLease? {
+                                     preferredQuality: AudioQuality? = nil, anyQuality: Bool = false) async -> OfflinePlaybackLease? {
         let scope = offlineAccountScope
+        let targetQuality = preferredQuality ?? SettingsManager.shared.audioQuality
         var lease = lease
         if lease == nil, let scope {
-            // 本地优先：只要机器上有这首的下载，就用它，哪怕档位和设置里的不一致
-            // （下载音质与播放音质已经分开设置，用户下过的内容不该被白放着）。
+            // 同音质下绝对优先使用本地；用户切换其他音质时跟随切换，不再强行覆盖。
             lease = try? await OfflineStore.shared.acquire(accountScope: scope, trackID: track.id,
-                preferredQuality: SettingsManager.shared.audioQuality.rawValue,
-                allowLowerQuality: true)
+                preferredQuality: targetQuality.rawValue,
+                allowLowerQuality: anyQuality,
+                sameLevelOnly: !anyQuality)
         }
         guard let lease else { return nil }
         guard generation == resolveGeneration, scope == offlineAccountScope,
@@ -2711,9 +2748,8 @@ final class PlayerService: ObservableObject {
         playingOffline = true
         borrowedPlatform = nil
         customSourcePlatform = nil
-        // 标签要写得出「本地 无损」：测得的档位落空时用下载时记录的档位。
-        servedQuality = AudioQuality.confirmedTier(measured: lease.measuredQuality,
-                                                   declared: lease.descriptor.identity.quality)
+        // 标签要写得出「本地 无损」：始终沿用下载声明的官方/音源档位，不做实测覆写。
+        servedQuality = lease.descriptor.identity.quality
         if isLocalFLACFile(lease.url, formatHint: lease.descriptor.identity.format) {
             installLocalFLACFile(
                 lease.url,
@@ -2740,7 +2776,7 @@ final class PlayerService: ObservableObject {
         engine.replaceCurrentItem(with: nil)
         releaseCurrentPlaybackResources()
         Task {
-            if let lease = await acquireOfflineLease(for: track, generation: recovery) {
+            if let lease = await acquireOfflineLease(for: track, generation: recovery, anyQuality: true) {
                 await playOfflineFile(lease, for: track, generation: recovery, resumeAt: position)
                 return
             }
@@ -2876,8 +2912,26 @@ final class PlayerService: ObservableObject {
         startScrobbled = true
         let trackID = track.id
         let sourceID = source.sourceID
+        let providerSong = track.platformSong
         Task.detached {
-            await MusicAPI.scrobbleStart(trackID: trackID, sourceID: sourceID)
+            switch providerSong?.source {
+            case .kugou:
+                if let songID = providerSong?.kugouMixSongID ?? providerSong?.kugouAlbumAudioId, !songID.isEmpty {
+                    try? await KugouMusicAPI.shared.uploadPlayHistory(songID: songID, playedAt: Date())
+                }
+            case .qishui:
+                if let tid = providerSong?.qishui?.trackID, !tid.isEmpty {
+                    try? await QishuiMusicAPI.shared.appendRecentPlay(trackID: tid)
+                }
+            case .bodian:
+                if let mid = providerSong?.bodian?.musicID, !mid.isEmpty {
+                    try? await BodianMusicAPI.shared.appendRecentPlay(musicID: mid)
+                }
+            case .qq:
+                break
+            case .netease, nil:
+                await MusicAPI.scrobbleStart(trackID: trackID, sourceID: sourceID)
+            }
         }
     }
 
@@ -3300,7 +3354,8 @@ private extension PlayerService {
 
     func mixURL(_ deck: MixDeck) async -> URL? {
         let track = deck.candidate.track
-        if let lease = await acquireOfflineLease(for: track, generation: deck.generation) {
+        if let lease = await acquireOfflineLease(for: track, generation: deck.generation,
+                                                 preferredQuality: deck.preferred, anyQuality: false) {
             guard validMix(deck) else { try? await OfflineStore.shared.release(lease); return nil }
             deck.lease = lease
             deck.quality = lease.descriptor.identity.quality
@@ -3567,6 +3622,21 @@ private extension PlayerService {
         borrowedPlatform = deck.borrowed
         customSourcePlatform = deck.clip?.platform
         mixAnalysisURL = deck.url
+        if deck.lease == nil, let promotedURL = deck.url {
+            let inferredFormat: OfflineAudioFormat? = deck.isFLAC ? .flac
+                : OfflineAudioFormat(rawValue: promotedURL.pathExtension.lowercased())
+            playbackStream = PlaybackStream(
+                trackID: track.id,
+                url: promotedURL,
+                quality: deck.quality,
+                platform: track.platformSong?.source.platform,
+                localFileURL: promotedURL.isFileURL ? promotedURL : nil,
+                format: inferredFormat,
+                isCustomSource: deck.clip != nil
+            )
+        } else {
+            playbackStream = nil
+        }
 
         let outgoingTimeObserver = timeObserver
         timeObserver = nil

@@ -1,3 +1,4 @@
+import CommonCrypto
 import Foundation
 import Security
 import WebKit
@@ -1669,6 +1670,47 @@ final class QQMusicAuth: ObservableObject {
             .map { PlayRecord(song: $0.track, playCount: $0.count) }
     }
 
+    func fetchRecentPlays(limit: Int = 200) async -> [RecentPlay] {
+        guard isLoggedIn else { return [] }
+        let payload: [String: Any] = [
+            "comm": androidComm(),
+            "req_0": [
+                "module": "music.musicasset.PlayRecentlyRead",
+                "method": "GetPlayRecentlyInfo",
+                "param": [
+                    "requestCnt": min(max(limit, 50), 500),
+                    "type": 2,
+                    "updateTime": 0,
+                    "lastTime": 0,
+                ],
+            ],
+        ]
+        var rows: [(song: Track, playedAt: Date)] = []
+        var seen = Set<Int>()
+        if let res = await postMusicu(payload),
+           let req0 = res["req_0"] as? [String: Any],
+           let data = req0["data"] as? [String: Any] {
+            let list = (data["songList"] as? [[String: Any]])
+                ?? (data["songlist"] as? [[String: Any]])
+                ?? (data["list"] as? [[String: Any]])
+                ?? []
+            for (idx, item) in list.enumerated() {
+                let rawTrack = (item["track"] as? [String: Any])
+                    ?? (item["songInfo"] as? [String: Any])
+                    ?? (item["song"] as? [String: Any])
+                    ?? item
+                guard let track = decodeQQTrack(rawTrack, fallbackIndex: idx),
+                      seen.insert(track.id).inserted else { continue }
+                let rawLast = (item["lastTime"] as? Double)
+                    ?? Double(item["lastTime"] as? Int ?? item["playTime"] as? Int ?? 0)
+                let lastSec = rawLast > 10_000_000_000 ? rawLast / 1000.0 : rawLast
+                let playedAt = lastSec > 0 ? Date(timeIntervalSince1970: lastSec) : Date().addingTimeInterval(-Double(idx))
+                rows.append((track, playedAt))
+            }
+        }
+        return Array(rows.sorted { $0.playedAt > $1.playedAt }.prefix(max(1, limit)).map { RecentPlay(song: $0.song, playedAt: $0.playedAt) })
+    }
+
     func fetchFMTracks() async -> [Track] {
         let topId = ["26", "27", "4", "62"].randomElement() ?? "26"
         let detail = (try? await fetchToplistDetail(topId: topId)) ?? PlaylistDetail(tracks: [], playCount: 0, description: "")
@@ -1696,6 +1738,44 @@ final class QQMusicAuth: ObservableObject {
     func searchSongs(query: String, limit: Int = 30) async -> [Track] {
         let rows = await searchSongRows(query: query, limit: limit)
         return rows.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
+    }
+
+    func hotSearchWords(limit: Int = 20) async -> [String] {
+        var seen = Set<String>()
+        func dedupe(_ raw: [String]) -> [String] {
+            Array(raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seen.insert($0).inserted }
+                .prefix(max(limit, 1)))
+        }
+        let payload: [String: Any] = [
+            "comm": ["ct": 19, "cv": 1859, "uin": 0],
+            "req": [
+                "module": "tencent_musicsoso_hotkey.HotkeyService",
+                "method": "GetHotkeyForQQMusicMobile",
+                "param": ["search_id": "", "remoteplace": "txt.newclient.top"],
+            ],
+        ]
+        if let res = await postMusicu(payload),
+           let req = res["req"] as? [String: Any],
+           let data = req["data"] as? [String: Any],
+           let vec = data["vec_hotkey"] as? [[String: Any]] {
+            let words = dedupe(vec.compactMap { ($0["query"] as? String) ?? ($0["title"] as? String) })
+            if !words.isEmpty { return words }
+        }
+        if let url = URL(string: "https://c.y.qq.com/splcloud/fcgi-bin/gethotkey.fcg?format=json&inCharset=utf8&outCharset=utf-8") {
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            req.setValue(Self.apiUserAgent, forHTTPHeaderField: "User-Agent")
+            if let (respData, response) = try? await URLSession.shared.data(for: req),
+               (response as? HTTPURLResponse)?.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+               let data = json["data"] as? [String: Any],
+               let list = data["hotkey"] as? [[String: Any]] {
+                let words = dedupe(list.compactMap { $0["k"] as? String })
+                if !words.isEmpty { return words }
+            }
+        }
+        return []
     }
 
     func savedPlaybackAccounts() -> [SavedPlaybackAccount] {
@@ -3289,6 +3369,448 @@ final class QQMusicAuth: ObservableObject {
             Self.mergeLoginData(payload, into: &merged, defaultLoginType: 1)
         }
         return merged
+    }
+
+    // MARK: - SMS Login (QIMEI + Android musicu LoginServer)
+
+    private static let qimeiRsaDerB64 = "MIGJAoGBAMQjGDCi61/CgnFwZB552A/sUb2poi5LSrN9HyBaSuRNkozaJYefZqNCkFFmMxKhJ/r4oka9qvY5GEF+kNfJW1kIqmotD4UuSmdwKUpUisHC/o8fJS+4JvSshquaAOfOR9ACpW58S1HriJrMYMpq28n3LoH00xsd10ZIBSZFMKsdAgMBAAE="
+    private static let androidAppUA = "QQMusic 14090008(android 10)"
+    private static let collectionDeviceKey = "antunes.qqmusic.collectionDevice.v1"
+    private static let expiredRpcCodes: Set<Int> = [1000, 4000, 104400, 104401]
+    private static let phoneProblems: [Int: String] = [
+        20271: "验证码错误",
+        20261: "登录参数错误",
+        20277: "账号受限，请到 QQ 音乐 App 处理",
+        20278: "账号受限，请到 QQ 音乐 App 处理",
+        20450: "账号受限，请到 QQ 音乐 App 处理",
+        20279: "这个账号登录的设备数已到上限，请到 QQ 音乐 App 移除设备",
+        100001: "验证码发送太频繁，请稍后再试",
+        104604: "操作太频繁，请稍后再试",
+    ]
+
+    private struct CollectionDevice: Codable {
+        var openID: String
+        var androidID: String
+        var fingerprint: String
+        var imei: String
+        var kernel: String
+        var qimei: String?
+        var qimei36: String?
+        var qimeiExpiry: Int64?
+        var uid: String?
+        var sid: String?
+    }
+
+    private struct CollectionRPCError: Error {
+        let isAuthExpired: Bool
+        let code: Int
+        let data: [String: Any]?
+        let message: String
+    }
+
+    func sendSmsCode(phone: String) async throws -> URL? {
+        let trimmed = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "请输入手机号码"])
+        }
+        do {
+            _ = try await loginCall(
+                method: "SendPhoneAuthCode",
+                param: ["tmeAppid": "qqmusic", "areaCode": "86", "phoneNo": trimmed],
+                commOverrides: ["tmeLoginMethod": 3]
+            )
+            return nil
+        } catch let err as CollectionRPCError {
+            if err.code == 20276, let data = err.data {
+                let raw = (data["securityURL"] as? String) ?? (data["securityUrl"] as? String) ?? ""
+                if let url = Self.validatedSecurityURL(raw) {
+                    return url
+                }
+            }
+            throw Self.mappedPhoneError(err)
+        }
+    }
+
+    func loginBySms(phone: String, code: String) async throws {
+        let trimmedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPhone.isEmpty, !trimmedCode.isEmpty else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "请输入手机号和验证码"])
+        }
+        let data: [String: Any]
+        do {
+            data = try await loginCall(
+                method: "Login",
+                param: ["phoneNo": trimmedPhone, "code": trimmedCode, "loginMode": 1],
+                commOverrides: ["tmeLoginMethod": 3, "tmeLoginType": 0]
+            )
+        } catch let err as CollectionRPCError {
+            throw Self.mappedPhoneError(err)
+        }
+        var merged: [String: String] = [:]
+        Self.mergeLoginData(data, into: &merged, defaultLoginType: 2)
+        try await completeLogin(rawCookies: merged, fromWeb: false)
+    }
+
+    private static func mappedPhoneError(_ err: CollectionRPCError) -> NSError {
+        if err.isAuthExpired {
+            return NSError(domain: "QQMusicAuth", code: err.code, userInfo: [
+                NSLocalizedDescriptionKey: "QQ 音乐拒绝了这次请求，请核对手机号和验证码（\(err.code)）"
+            ])
+        }
+        if err.code == 20276 {
+            return NSError(domain: "QQMusicAuth", code: err.code, userInfo: [
+                NSLocalizedDescriptionKey: "QQ 音乐的安全验证没有通过，请重试或改用其他登录方式（20276）"
+            ])
+        }
+        if err.code != 0 {
+            let prefix = phoneProblems[err.code] ?? "QQ 音乐手机号登录失败"
+            return NSError(domain: "QQMusicAuth", code: err.code, userInfo: [
+                NSLocalizedDescriptionKey: "\(prefix)（\(err.code)）"
+            ])
+        }
+        return NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: err.message])
+    }
+
+    private static func validatedSecurityURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              host == "qq.com" || host.hasSuffix(".qq.com")
+                || host == "tencentmusic.com" || host.hasSuffix(".tencentmusic.com") else {
+            return nil
+        }
+        return url
+    }
+
+    private func loadCollectionDevice() -> CollectionDevice {
+        if let raw = defaults.data(forKey: Self.collectionDeviceKey),
+           let decoded = try? JSONDecoder().decode(CollectionDevice.self, from: raw),
+           !decoded.openID.isEmpty {
+            return decoded
+        }
+        var digits = (0..<14).map { _ in Int.random(in: 0...9) }
+        var sum = 0
+        for i in 0..<14 {
+            let v = (i % 2 == 0) ? digits[i] : (digits[i] * 2)
+            sum += v > 9 ? (v - 9) : v
+        }
+        digits.append((10 - (sum % 10)) % 10)
+        let dev = CollectionDevice(
+            openID: Self.randomHex(32),
+            androidID: Self.randomHex(16),
+            fingerprint: "xiaomi/iarim/sagit:10/eomam.200122.001/\(Int.random(in: 1_000_000...9_999_999)):user/release-keys",
+            imei: digits.map(String.init).joined(),
+            kernel: "Linux 5.4.0-54-generic-\(Self.randomHex(8)) (android-build@google.com)"
+        )
+        saveCollectionDevice(dev)
+        return dev
+    }
+
+    private func saveCollectionDevice(_ dev: CollectionDevice) {
+        if let encoded = try? JSONEncoder().encode(dev) {
+            defaults.set(encoded, forKey: Self.collectionDeviceKey)
+        }
+    }
+
+    private func readyCollectionDevice() async throws -> CollectionDevice {
+        var dev = loadCollectionDevice()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if dev.qimei == nil || dev.qimei?.isEmpty == true || (dev.qimeiExpiry ?? 0) <= nowMs {
+            try await fetchQIMEI(&dev, dateMs: nowMs, retryOnSkew: true)
+        }
+        if dev.sid == nil || dev.sid?.isEmpty == true {
+            let data = try await collectionRPC(
+                dev: dev,
+                module: "music.getSession.session",
+                method: "GetSession",
+                param: ["uid": dev.uid ?? "", "vkey": 0, "caller": 0]
+            )
+            let session = data["session"] as? [String: Any]
+            let uid = (session?["uid"] as? String) ?? (session?["uid"] as? NSNumber)?.stringValue ?? ""
+            let sid = (session?["sid"] as? String) ?? (session?["sid"] as? NSNumber)?.stringValue ?? ""
+            guard !uid.isEmpty, !sid.isEmpty else {
+                throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "QQ 音乐设备会话初始化失败"])
+            }
+            dev.uid = uid
+            dev.sid = sid
+            saveCollectionDevice(dev)
+        }
+        return dev
+    }
+
+    private func fetchQIMEI(_ dev: inout CollectionDevice, dateMs: Int64, retryOnSkew: Bool) async throws {
+        let ts = dateMs / 1000
+        let appKey = "0AND0HD6FE4HY80F"
+        let key = Self.randomHex(16)
+        let nonce = Self.randomHex(16)
+        let extra = "{\"appKey\":\"\(appKey)\"}"
+        let date = Date(timeIntervalSince1970: TimeInterval(dateMs) / 1000.0)
+        let monthFmt = DateFormatter()
+        monthFmt.locale = Locale(identifier: "en_US_POSIX")
+        monthFmt.timeZone = TimeZone(secondsFromGMT: 0)
+        monthFmt.dateFormat = "yyyy-MM"
+        let month = monthFmt.string(from: date)
+        let beaconDate = "\(month)-01\(Int.random(in: 100000...999999)).\(Int.random(in: 100000000...999999999))"
+        let datedIndices: Set<Int> = [1, 2, 13, 14, 17, 18, 21, 22, 25, 26, 29, 30, 33, 34, 37, 38]
+        var beacon = ""
+        for i in 1...40 {
+            let val: String
+            if i == 3 {
+                val = "0000000000000000"
+            } else if i == 4 {
+                val = Self.randomHex(16).replacingOccurrences(of: "0", with: "1")
+            } else if datedIndices.contains(i) {
+                val = beaconDate
+            } else {
+                val = "\(Int.random(in: 0...9999))"
+            }
+            beacon += "k\(i):\(val);"
+        }
+        let uptimeFmt = DateFormatter()
+        uptimeFmt.locale = Locale(identifier: "en_US_POSIX")
+        uptimeFmt.timeZone = TimeZone(secondsFromGMT: 0)
+        uptimeFmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let uptimeDate = Date(timeIntervalSince1970: TimeInterval(dateMs) / 1000.0 - TimeInterval(Int.random(in: 0...14400)))
+        let uptime = uptimeFmt.string(from: uptimeDate)
+        let reservedObj: [String: Any] = [
+            "harmony": "0",
+            "clone": "0",
+            "containe": "",
+            "oz": "UhYmelwouA+V2nPWbOvLTgN2/m8jwGB+yUB5v9tysQg=",
+            "oo": "Xecjt+9S1+f8Pz2VLSxgpw==",
+            "kelong": "0",
+            "uptimes": uptime,
+            "multiUser": "0",
+            "bod": "Xiaomi",
+            "dv": "sagit",
+            "firstLevel": "",
+            "manufact": "Xiaomi",
+            "name": "MI 6",
+            "host": "se.infra",
+            "kernel": dev.kernel,
+        ]
+        let reservedData = try JSONSerialization.data(withJSONObject: reservedObj)
+        let reservedStr = String(decoding: reservedData, as: UTF8.self)
+        let payloadObj: [String: Any] = [
+            "androidId": dev.androidID,
+            "platformId": 1,
+            "appKey": appKey,
+            "appVersion": "14.9.0.8",
+            "beaconIdSrc": beacon,
+            "brand": "Xiaomi",
+            "channelId": "10003505",
+            "cid": "",
+            "imei": dev.imei,
+            "imsi": "",
+            "mac": "",
+            "model": "MI 6",
+            "networkType": "unknown",
+            "oaid": "",
+            "osVersion": "Android 10,level 29",
+            "qimei": "",
+            "qimei36": "",
+            "sdkVersion": "1.2.13.6",
+            "targetSdkVersion": "33",
+            "audit": "",
+            "userId": "{}",
+            "packageId": "com.tencent.qqmusic",
+            "deviceType": "Phone",
+            "sdkName": "",
+            "reserved": reservedStr,
+        ]
+        let payloadData = try JSONSerialization.data(withJSONObject: payloadObj)
+        guard let wrappedKey = Self.rsaEncryptPKCS1Base64(Data(key.utf8), derBase64: Self.qimeiRsaDerB64),
+              let params = Self.aes128CBCEncryptBase64(payloadData, key: key, iv: key) else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "QQ 音乐设备验证加密失败"])
+        }
+        let bodyObj: [String: Any] = [
+            "app": 0,
+            "os": 1,
+            "qimeiParams": [
+                "key": wrappedKey,
+                "params": params,
+                "time": "\(ts)",
+                "nonce": nonce,
+                "sign": Data((wrappedKey + params + "\(ts * 1000)" + nonce + "ZdJqM15EeO2zWc08" + extra).utf8).md5Hex(),
+                "extra": extra,
+            ],
+        ]
+        var req = URLRequest(url: URL(string: "https://api.tencentmusic.com/tme/trpc/proxy")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("GetQimei", forHTTPHeaderField: "method")
+        req.setValue("trpc.tme_datasvr.qimeiproxy.QimeiProxy", forHTTPHeaderField: "service")
+        req.setValue("qimei_qq_android", forHTTPHeaderField: "appid")
+        req.setValue(Data(("qimei_qq_androidpzAuCmaFAaFaHrdakPjLIEqKrGnSOOvH\(ts)").utf8).md5Hex(), forHTTPHeaderField: "sign")
+        req.setValue("QQMusic", forHTTPHeaderField: "User-Agent")
+        req.setValue("\(ts)", forHTTPHeaderField: "timestamp")
+        req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
+
+        let (respData, response) = try await qrURLSession.data(for: req)
+        let http = response as? HTTPURLResponse
+        let outer = (try? JSONSerialization.jsonObject(with: respData)) as? [String: Any]
+        var inner: [String: Any]?
+        if let strData = outer?["data"] as? String, let raw = strData.data(using: .utf8) {
+            inner = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any]
+        } else {
+            inner = outer?["data"] as? [String: Any]
+        }
+        let data = inner?["data"] as? [String: Any]
+        let q16 = (data?["q16"] as? String) ?? ""
+        let q36 = (data?["q36"] as? String) ?? ""
+        if http?.statusCode != 200 || q16.isEmpty || q36.isEmpty {
+            if retryOnSkew, let dateHeader = http?.value(forHTTPHeaderField: "Date"),
+               let serverDate = Self.parseHTTPDate(dateHeader) {
+                let serverMs = Int64(serverDate.timeIntervalSince1970 * 1000)
+                if abs(serverMs - dateMs) > 300_000 {
+                    try await fetchQIMEI(&dev, dateMs: serverMs, retryOnSkew: false)
+                    return
+                }
+            }
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "QQ 音乐设备验证失败"])
+        }
+        dev.qimei = q16
+        dev.qimei36 = q36
+        dev.qimeiExpiry = Int64(Date().timeIntervalSince1970 * 1000) + 86_400_000
+        saveCollectionDevice(dev)
+    }
+
+    private func loginCall(method: String, param: [String: Any], commOverrides: [String: Any]) async throws -> [String: Any] {
+        let dev = try await readyCollectionDevice()
+        return try await collectionRPC(
+            dev: dev,
+            module: "music.login.LoginServer",
+            method: method,
+            param: param,
+            commOverrides: commOverrides
+        )
+    }
+
+    private func collectionRPC(dev: CollectionDevice, module: String, method: String, param: [String: Any], commOverrides: [String: Any] = [:]) async throws -> [String: Any] {
+        var comm: [String: Any] = [
+            "ct": 11,
+            "cv": 14090008,
+            "v": 14090008,
+            "chid": "10003505",
+            "tmeAppID": "qqmusic",
+            "QIMEI": dev.qimei ?? "",
+            "QIMEI36": dev.qimei36 ?? "",
+            "OpenUDID": dev.openID,
+            "udid": dev.openID,
+            "OpenUDID2": dev.openID,
+            "aid": dev.androidID,
+            "os_ver": "10",
+            "phonetype": "MI 6",
+            "devicelevel": "29",
+            "newdevicelevel": "29",
+            "rom": dev.fingerprint,
+        ]
+        if let uid = dev.uid, !uid.isEmpty { comm["uid"] = uid }
+        if let sid = dev.sid, !sid.isEmpty { comm["sid"] = sid }
+        for (k, v) in commOverrides { comm[k] = v }
+
+        let bodyObj: [String: Any] = [
+            "comm": comm,
+            "req_0": [
+                "module": module,
+                "method": method,
+                "param": param,
+            ],
+        ]
+        var req = URLRequest(url: URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.androidAppUA, forHTTPHeaderField: "User-Agent")
+        req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
+
+        let (data, response) = try await qrURLSession.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw CollectionRPCError(isAuthExpired: false, code: code, data: nil, message: "网络异常 HTTP \(code)")
+        }
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let block = json["req_0"] as? [String: Any],
+              let topCode = json["code"] as? Int,
+              let blockCode = block["code"] as? Int else {
+            throw CollectionRPCError(isAuthExpired: false, code: -1, data: nil, message: "QQ 音乐返回了无法识别的数据")
+        }
+        let blockData = block["data"] as? [String: Any]
+        for val in [topCode, blockCode, block["subcode"] as? Int].compactMap({ $0 }) {
+            if Self.expiredRpcCodes.contains(val) {
+                throw CollectionRPCError(isAuthExpired: true, code: val, data: blockData, message: "QQ 音乐登录已过期，请重新登录")
+            }
+            if val != 0 {
+                throw CollectionRPCError(isAuthExpired: false, code: val, data: blockData, message: "QQ 音乐 \(method) 失败（\(val)）")
+            }
+        }
+        guard let blockData else {
+            throw CollectionRPCError(isAuthExpired: false, code: -1, data: nil, message: "QQ 音乐返回了空数据")
+        }
+        return blockData
+    }
+
+    private static func randomHex(_ count: Int) -> String {
+        let chars = Array("0123456789abcdef")
+        return String((0..<count).map { _ in chars[Int.random(in: 0..<chars.count)] })
+    }
+
+    private static func parseHTTPDate(_ text: String) -> Date? {
+        for format in ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"] {
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            fmt.timeZone = TimeZone(secondsFromGMT: 0)
+            fmt.dateFormat = format
+            if let date = fmt.date(from: text) { return date }
+        }
+        return nil
+    }
+
+    private static func rsaEncryptPKCS1Base64(_ data: Data, derBase64: String) -> String? {
+        guard let keyData = Data(base64Encoded: derBase64) else { return nil }
+        let attrs: [CFString: Any] = [
+            kSecAttrKeyType: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass: kSecAttrKeyClassPublic,
+        ]
+        guard let key = SecKeyCreateWithData(keyData as CFData, attrs as CFDictionary, nil),
+              let encrypted = SecKeyCreateEncryptedData(key, .rsaEncryptionPKCS1, data as CFData, nil) as Data? else {
+            return nil
+        }
+        return encrypted.base64EncodedString()
+    }
+
+    private static func aes128CBCEncryptBase64(_ data: Data, key: String, iv: String) -> String? {
+        let keyData = Data(key.utf8)
+        let ivData = Data(iv.utf8)
+        guard keyData.count == kCCKeySizeAES128, ivData.count == kCCBlockSizeAES128 else { return nil }
+        var out = Data(count: data.count + kCCBlockSizeAES128)
+        let capacity = out.count
+        var outLen = 0
+        let status = out.withUnsafeMutableBytes { outPtr in
+            data.withUnsafeBytes { dataPtr in
+                keyData.withUnsafeBytes { keyPtr in
+                    ivData.withUnsafeBytes { ivPtr in
+                        CCCrypt(
+                            CCOperation(kCCEncrypt),
+                            CCAlgorithm(kCCAlgorithmAES),
+                            CCOptions(kCCOptionPKCS7Padding),
+                            keyPtr.baseAddress,
+                            kCCKeySizeAES128,
+                            ivPtr.baseAddress,
+                            dataPtr.baseAddress,
+                            data.count,
+                            outPtr.baseAddress,
+                            capacity,
+                            &outLen
+                        )
+                    }
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        out.removeSubrange(outLen..<capacity)
+        return out.base64EncodedString()
     }
 
     private static func mergeLoginData(_ data: [String: Any], into cookies: inout [String: String], defaultLoginType: Int) {

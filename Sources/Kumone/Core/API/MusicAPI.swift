@@ -531,6 +531,11 @@ enum MusicAPI {
         if await ExtraPlatformRouter.shared.hasSong(songID) {
             return try await ExtraPlatformRouter.shared.songComments(songID: songID, limit: limit, offset: offset)
         }
+        return try await neteaseSongComments(songID: songID, limit: limit, offset: offset, using: client)
+    }
+
+    static func neteaseSongComments(songID: Int, limit: Int = 20, offset: Int = 0,
+                                    using client: MusicClient = .shared) async throws -> SongCommentsPage {
         guard songID > 0 else {
             throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这首歌曲"))
         }
@@ -930,10 +935,7 @@ enum MusicAPI {
         #if os(iOS)
         let selectedMode = await MainActor.run { mode ?? PlaybackSources.shared.mode }
         // 播放档位与下载档位同一档：直接用正在播的那条流，和播放拿到同一份字节。
-        // 播放接口能给的档位（网易云母带）下载接口未必给，复用播放这条流才对得上。
-        // 自定义音源有自己的共享文件通道（见下面 .custom 分支），不在这里重复。
-        if selectedMode != .custom,
-           let shared = await playbackSharedDownloadResource(track: track, level: level, accountScope: accountScope) {
+        if let shared = await playbackSharedDownloadResource(track: track, level: level, accountScope: accountScope) {
             return shared
         }
         switch selectedMode {
@@ -1027,7 +1029,8 @@ enum MusicAPI {
             quality: result.quality.rawValue, format: result.format,
             contentMD5: Data("custom:\(result.sourceID):\(result.platform):\(track.id):\(result.token):\(result.quality.rawValue):\(result.byteCount)".utf8).md5Hex()
         )
-        let descriptor = OfflineAudioDescriptor(identity: identity, byteCount: result.byteCount, duration: track.duration)
+        let descriptor = OfflineAudioDescriptor(identity: identity, byteCount: result.byteCount, duration: track.duration,
+                                                preservesDeclaredQuality: true)
         do { try descriptor.validate() } catch { return nil }
         return OfflineAudioResource(descriptor: descriptor, url: result.stream.url)
     }
@@ -1065,28 +1068,45 @@ enum MusicAPI {
     static func playbackSharedDownloadResource(track: Track, level: String, accountScope: String) async -> OfflineAudioResource? {
         guard !track.isCloud, track.platformSong?.kugouCloud == nil, track.duration > 0 else { return nil }
         guard let stream = await MainActor.run(body: { PlayerService.shared.playbackStream(for: track.id) }),
-              !stream.url.isFileURL,
               let playedRaw = stream.quality, let played = AudioQuality(rawValue: playedRaw),
               let requested = AudioQuality(rawValue: level),
-              played.qualityRank == requested.qualityRank,
-              let format = OfflineAudioFormat(rawValue: stream.url.pathExtension.lowercased()),
-              let byteCount = await remoteByteCount(of: stream.url),
+              played.qualityRank == requested.qualityRank else { return nil }
+        if let localURL = stream.localFileURL ?? (stream.url.isFileURL ? stream.url : nil),
+           let size = (try? localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init),
+           size > 4_096, size <= 2_000_000_000,
+           let format = stream.format ?? OfflineAudioFormat(rawValue: localURL.pathExtension.lowercased()) {
+            let identity = OfflineAudioIdentity(
+                accountScope: accountScope, trackID: track.id, source: playbackSourceTag,
+                quality: playedRaw, format: format,
+                contentMD5: Data("playback-local:\(track.id):\(playedRaw):\(size):\(localURL.lastPathComponent)".utf8).md5Hex()
+            )
+            let descriptor = OfflineAudioDescriptor(identity: identity, byteCount: size, duration: track.duration,
+                                                    preservesDeclaredQuality: stream.isCustomSource ? true : nil)
+            if (try? descriptor.validate()) != nil {
+                return OfflineAudioResource(descriptor: descriptor, url: localURL)
+            }
+        }
+        guard !stream.url.isFileURL,
+              let format = stream.format ?? OfflineAudioFormat(rawValue: stream.url.pathExtension.lowercased()),
+              let byteCount = await remoteByteCount(of: stream.url, headers: stream.headers),
               byteCount > 4_096, byteCount <= 2_000_000_000 else { return nil }
         let identity = OfflineAudioIdentity(
             accountScope: accountScope, trackID: track.id, source: playbackSourceTag,
             quality: playedRaw, format: format,
             contentMD5: Data("playback:\(track.id):\(playedRaw):\(byteCount):\(stream.url.path)".utf8).md5Hex()
         )
-        let descriptor = OfflineAudioDescriptor(identity: identity, byteCount: byteCount, duration: track.duration)
+        let descriptor = OfflineAudioDescriptor(identity: identity, byteCount: byteCount, duration: track.duration,
+                                                preservesDeclaredQuality: stream.isCustomSource ? true : nil)
         do { try descriptor.validate() } catch { return nil }
-        return OfflineAudioResource(descriptor: descriptor, url: stream.url)
+        return OfflineAudioResource(descriptor: descriptor, url: stream.url, headers: stream.headers)
     }
 
     /// 只取响应头里的总字节数，不读正文（大文件不能整包拉）。
-    private static func remoteByteCount(of url: URL) async -> Int64? {
+    private static func remoteByteCount(of url: URL, headers: [String: String] = [:]) async -> Int64? {
         var head = URLRequest(url: url)
         head.httpMethod = "HEAD"
         head.timeoutInterval = 15
+        for (k, v) in headers { head.setValue(v, forHTTPHeaderField: k) }
         if let (_, response) = try? await URLSession.shared.data(for: head),
            let http = response as? HTTPURLResponse,
            http.statusCode == 200, http.expectedContentLength > 0 {
@@ -1095,6 +1115,7 @@ enum MusicAPI {
         var ranged = URLRequest(url: url)
         ranged.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         ranged.timeoutInterval = 15
+        for (k, v) in headers { ranged.setValue(v, forHTTPHeaderField: k) }
         guard let (bytes, response) = try? await URLSession.shared.bytes(for: ranged),
               let http = response as? HTTPURLResponse else { return nil }
         bytes.task.cancel()
@@ -1396,6 +1417,54 @@ enum MusicAPI {
             return nil
         }
         return try await eapi(SearchDefaultResponse.self, "/search/defaultkeyword/get").data?.showKeyword
+    }
+
+    struct HotSearchDetailResponse: Decodable {
+        struct Item: Decodable {
+            let searchWord: String?
+        }
+
+        let data: [Item]?
+    }
+
+    struct HotSearchSimpleResponse: Decodable {
+        struct Result: Decodable {
+            struct Item: Decodable {
+                let first: String?
+            }
+
+            let hots: [Item]?
+        }
+
+        let result: Result?
+    }
+
+    static func hotSearchWords(limit: Int = 30) async throws -> [String] {
+        let cap = max(limit, 1)
+        var seen = Set<String>()
+        var result: [String] = []
+        func append(_ raw: [String]) {
+            for item in raw {
+                guard result.count < cap else { break }
+                let text = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, seen.insert(text).inserted { result.append(text) }
+            }
+        }
+        if let data = try? await client.eapi("/search/hot/detail"),
+           let detail = try? client.decoded(HotSearchDetailResponse.self, from: data),
+           let items = detail.data, !items.isEmpty {
+            append(items.compactMap(\.searchWord))
+        }
+        if result.count < cap,
+           let data = try? await client.api("/search/hot", ["type": "1111"]),
+           let resp = try? client.decoded(HotSearchSimpleResponse.self, from: data) {
+            append(resp.result?.hots?.compactMap(\.first) ?? [])
+        }
+        if result.count < cap,
+           let chart = try? await hotChartSongs(limit: max(cap + 10, 40), provider: .netease) {
+            append(chart.map(\.name))
+        }
+        return result
     }
 
     // MARK: - Personalized extras

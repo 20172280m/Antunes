@@ -34,7 +34,7 @@ struct SongCommentsView: View {
 
     init(track: Track) {
         self.track = track
-        _content = StateObject(wrappedValue: SongCommentsContent(songID: track.id))
+        _content = StateObject(wrappedValue: SongCommentsContent(track: track))
     }
 
     var body: some View {
@@ -161,24 +161,58 @@ struct SongCommentsList: View {
     @State private var sharedComment: SongComment?
     @State private var selectedTab: CommentTab = .hot
 
-    private var canLike: Bool { account.authenticatedAccountID != nil }
+    private var canLike: Bool { content.selectedPlatform == .netease && account.authenticatedAccountID != nil }
     private var showsTabs: Bool { !content.latest.isEmpty }
 
     var body: some View {
-        phaseContent
-            .sheet(item: $sharedComment) { comment in
-                CommentShareSheet(track: track, comment: comment)
+        VStack(spacing: 0) {
+            platformBar
+            phaseContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .sheet(item: $sharedComment) { comment in
+            CommentShareSheet(track: track, comment: comment)
+        }
+        .onChange(of: content.selectedPlatform) { _ in
+            selectedTab = .hot
+        }
+        .onChange(of: content.phase) { phase in
+            if phase == .loaded, content.hot.isEmpty, !content.latest.isEmpty {
+                selectedTab = .latest
             }
-            .onChange(of: content.phase) { phase in
-                if phase == .loaded, content.hot.isEmpty, !content.latest.isEmpty {
-                    selectedTab = .latest
+        }
+        .onAppear {
+            if content.phase == .loaded, content.hot.isEmpty, !content.latest.isEmpty {
+                selectedTab = .latest
+            }
+        }
+    }
+
+    private var platformBar: some View {
+        HStack(spacing: 6) {
+            ForEach(MusicPlatform.allCases) { item in
+                let selected = content.selectedPlatform == item
+                Button {
+                    Task { await content.selectPlatform(item) }
+                } label: {
+                    Text(item.shortBadge)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .foregroundStyle(selected ? .white : .secondary)
+                        .background(
+                            Capsule()
+                                .fill(selected ? Theme.brandCardColors(item)[1] : Color.primary.opacity(0.08))
+                        )
                 }
+                .buttonStyle(.plain)
             }
-            .onAppear {
-                if content.phase == .loaded, content.hot.isEmpty, !content.latest.isEmpty {
-                    selectedTab = .latest
-                }
-            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -188,13 +222,14 @@ struct SongCommentsList: View {
             ProgressView()
                 .controlSize(.small)
                 .tint(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
             ErrorStateView(message: message) {
                 Task { await content.retry() }
             }
         case .loaded:
             if content.isEmpty {
-                EmptyStateView(icon: "text.bubble", title: "还没有评论")
+                EmptyStateView(icon: "text.bubble", title: LocalizedStringKey(content.unmatchedPlatformMessage ?? "还没有评论"))
             } else {
                 commentList
             }
@@ -306,7 +341,11 @@ struct SongCommentsList: View {
     }
 
     private func toggleLike(_ comment: SongComment) {
-        guard canLike else {
+        guard content.selectedPlatform == .netease else {
+            ToastCenter.shared.show(String(localized: "当前仅支持在网易云评论区点赞"))
+            return
+        }
+        guard account.authenticatedAccountID != nil else {
             ToastCenter.shared.show(String(localized: "登录后可点赞评论"))
             return
         }

@@ -1,5 +1,6 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
+import WebKit
 
 struct LoginSheet: View {
     private enum Platform: String, CaseIterable, Identifiable {
@@ -25,6 +26,7 @@ struct LoginSheet: View {
     private enum Mode: String, CaseIterable, Identifiable {
         case qr = "扫码登录"
         case sms = "手机验证码"
+        case web = "网页登录"
         case cookie = "Cookie 登录"
 
         var id: String { rawValue }
@@ -59,8 +61,21 @@ struct LoginSheet: View {
     @State private var cookieMessage: String?
     @State private var cookieTask: Task<Void, Never>?
     @State private var cookieAttempt: UUID?
+    @State private var webDataStore = WKWebsiteDataStore.nonPersistent()
+    @State private var webSessionID = UUID()
+    @State private var isWebLoading = true
+    @State private var webSyncing = false
+    @State private var webMessage: String?
+    @State private var webSyncTask: Task<Void, Never>?
     @State private var syncedLoggingIn = false
     @State private var isPresented = false
+
+    private static let webLoginURL = URL(string: "https://music.163.com/m/login")!
+    private static let webLoginUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+    private var isExpandedWeb: Bool {
+        platform == .qq || (platform == .netease && mode == .web)
+    }
 
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var toasts: ToastCenter
@@ -68,7 +83,7 @@ struct LoginSheet: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        VStack(spacing: platform == .qq ? 0 : 20) {
+        VStack(spacing: isExpandedWeb ? 0 : 20) {
             VStack(spacing: 8) {
                 Text("登录账号")
                     .font(.title3.weight(.semibold))
@@ -85,7 +100,7 @@ struct LoginSheet: View {
                 #else
                 .frame(maxWidth: 360)
                 #endif
-                .disabled(smsLoggingIn || syncedLoggingIn)
+                .disabled(smsLoggingIn || syncedLoggingIn || webSyncing)
 
                 if platform == .netease {
                     Picker("", selection: $mode) {
@@ -95,12 +110,16 @@ struct LoginSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 280)
-                    .disabled(smsLoggingIn || syncedLoggingIn)
+                    #if os(macOS)
+                    .frame(maxWidth: 380)
+                    #else
+                    .padding(.horizontal, 12)
+                    #endif
+                    .disabled(smsLoggingIn || syncedLoggingIn || webSyncing)
                 }
             }
             .padding(.top, 20)
-            .padding(.bottom, platform == .qq ? 6 : 0)
+            .padding(.bottom, isExpandedWeb ? 6 : 0)
 
             if platform == .qq {
                 QQLoginEmbeddedView(onSuccess: { dismiss() })
@@ -109,23 +128,28 @@ struct LoginSheet: View {
                 ExtraPlatformLoginView(platform: platform.musicPlatform, onSuccess: { dismiss() })
                     .frame(maxWidth: .infinity)
             } else {
-                SyncedLoginButtons(onStart: {
-                    syncedLoggingIn = true
-                    cancelCookieLogin()
-                    pollTask?.cancel()
-                }, onFinished: { signedIn in
-                    syncedLoggingIn = false
-                    if signedIn { dismiss() }
-                    else if mode == .qr { startLogin(reusingKey: true) }
-                })
-                .disabled(smsLoggingIn || cookieAttempt != nil)
-                .padding(.horizontal, 24)
+                if mode != .web {
+                    SyncedLoginButtons(onStart: {
+                        syncedLoggingIn = true
+                        cancelCookieLogin()
+                        cancelWebLogin()
+                        pollTask?.cancel()
+                    }, onFinished: { signedIn in
+                        syncedLoggingIn = false
+                        if signedIn { dismiss() }
+                        else if mode == .qr { startLogin(reusingKey: true) }
+                    })
+                    .disabled(smsLoggingIn || cookieAttempt != nil || webSyncing)
+                    .padding(.horizontal, 24)
+                }
 
                 switch mode {
                 case .qr:
                     qrSection
                 case .sms:
                     smsSection
+                case .web:
+                    webSection
                 case .cookie:
                     cookieSection
                 }
@@ -134,30 +158,32 @@ struct LoginSheet: View {
             Button("取消") {
                 isPresented = false
                 cancelCookieLogin()
+                cancelWebLogin()
                 pollTask?.cancel()
                 dismiss()
             }
             .buttonStyle(.plain)
             .font(.system(size: 12.5))
             .foregroundStyle(.secondary)
-            .padding(.vertical, platform == .qq ? 10 : 0)
-            .padding(.bottom, platform == .qq ? 8 : 20)
+            .padding(.vertical, isExpandedWeb ? 10 : 0)
+            .padding(.bottom, isExpandedWeb ? 8 : 20)
         }
         #if os(macOS)
-        .frame(minWidth: 440, maxWidth: platform == .qq ? .infinity : 440)
+        .frame(minWidth: 440, maxWidth: isExpandedWeb ? .infinity : 440)
         #else
-        .frame(minWidth: 320, maxWidth: platform == .qq ? .infinity : 320)
+        .frame(minWidth: 320, maxWidth: isExpandedWeb ? .infinity : 320)
         #endif
         .overlay(alignment: .top) {
             if let toast = toasts.current { ToastView(toast: toast).padding(.top, 8) }
         }
         .onAppear {
             isPresented = true
-            if platform == .netease { startLogin() }
+            if platform == .netease && mode == .qr { startLogin() }
         }
         .onDisappear {
             isPresented = false
             cancelCookieLogin()
+            cancelWebLogin()
             pollTask?.cancel()
             cooldownTask?.cancel()
         }
@@ -170,14 +196,22 @@ struct LoginSheet: View {
         }
         .onChange(of: platform) { _ in
             cancelCookieLogin()
+            cancelWebLogin()
             pollTask?.cancel()
             if platform == .netease && mode == .qr { startLogin() }
         }
         .onChange(of: mode) { _ in
             cancelCookieLogin()
+            cancelWebLogin()
             pollTask?.cancel()
             candidate = MusicClient(configuration: .ephemeral, persistsCookies: false)
             unikey = nil
+            if mode == .web {
+                webDataStore = .nonPersistent()
+                webSessionID = UUID()
+                isWebLoading = true
+                webMessage = nil
+            }
             if platform == .netease && mode == .qr { startLogin() }
         }
     }
@@ -482,6 +516,138 @@ struct LoginSheet: View {
         }
     }
 
+    // MARK: - Web
+
+    private var webSection: some View {
+        VStack(spacing: 0) {
+            Text("在下方网页完成网易云登录后，将自动读取或点击「同步登录状态」")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+
+            ZStack {
+                NeteaseWebView(
+                    dataStore: webDataStore,
+                    url: Self.webLoginURL,
+                    userAgent: Self.webLoginUserAgent,
+                    isLoading: $isWebLoading,
+                    onCookiesChanged: { cookies in
+                        handleNeteaseWebCookies(cookies, explicitTrigger: false)
+                    }
+                )
+                .id(webSessionID)
+
+                if isWebLoading {
+                    VStack(spacing: 8) {
+                        ProgressView()
+                        Text("正在加载网易云音乐…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack(spacing: 8) {
+                if let webMessage {
+                    Text(webMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                }
+
+                Button {
+                    syncNeteaseWebCookies()
+                } label: {
+                    HStack(spacing: 6) {
+                        if webSyncing {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在读取登录状态…")
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text("同步登录状态")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent)
+                .controlSize(.large)
+                .disabled(webSyncing)
+            }
+            .padding(16)
+            .background(.bar)
+        }
+    }
+
+    private func cancelWebLogin() {
+        webSyncTask?.cancel()
+        webSyncTask = nil
+        webSyncing = false
+        webMessage = nil
+    }
+
+    private func syncNeteaseWebCookies() {
+        guard !webSyncing else { return }
+        webMessage = nil
+        webDataStore.httpCookieStore.getAllCookies { cookies in
+            Task { @MainActor in
+                handleNeteaseWebCookies(cookies, explicitTrigger: true)
+            }
+        }
+    }
+
+    private func handleNeteaseWebCookies(_ cookies: [HTTPCookie], explicitTrigger: Bool) {
+        guard isPresented, platform == .netease, mode == .web, !webSyncing else { return }
+        var values: [String: String] = [:]
+        for cookie in cookies {
+            let domain = cookie.domain.lowercased()
+            let matches = domain == "163.com" || domain.hasSuffix(".163.com")
+            guard matches else { continue }
+            if cookie.name == "MUSIC_U" || cookie.name == "__csrf" {
+                let value = cookie.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty { values[cookie.name] = value }
+            }
+        }
+        guard let musicU = values["MUSIC_U"], !musicU.isEmpty else {
+            if explicitTrigger {
+                webMessage = "未检测到网易云登录状态，请先在网页中完成登录"
+            }
+            return
+        }
+        var header = "MUSIC_U=\(musicU)"
+        if let csrf = values["__csrf"], !csrf.isEmpty {
+            header += "; __csrf=\(csrf)"
+        }
+        webSyncing = true
+        webMessage = nil
+        webSyncTask = Task {
+            defer {
+                webSyncing = false
+                webSyncTask = nil
+            }
+            do {
+                try await account.importCookieLogin(header) {
+                    isPresented && platform == .netease && mode == .web
+                }
+                await Task { @MainActor in await account.refreshLibrary() }.value
+                try Task.checkCancellation()
+                guard isPresented, platform == .netease, mode == .web else { return }
+                ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")"))
+                dismiss()
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                webMessage = error.localizedDescription
+            }
+        }
+    }
+
     // MARK: - Cookie
 
     private var cookieSection: some View {
@@ -588,3 +754,105 @@ private extension View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.06), lineWidth: 1))
     }
 }
+
+#if os(iOS)
+private struct NeteaseWebView: UIViewRepresentable {
+    let dataStore: WKWebsiteDataStore
+    let url: URL
+    let userAgent: String
+    @Binding var isLoading: Bool
+    var onCookiesChanged: ([HTTPCookie]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = dataStore
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.customUserAgent = userAgent
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var parent: NeteaseWebView
+        init(parent: NeteaseWebView) { self.parent = parent }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            parent.isLoading = true
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            parent.isLoading = false
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                DispatchQueue.main.async {
+                    self.parent.onCookiesChanged(cookies)
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            parent.isLoading = false
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            parent.isLoading = false
+        }
+    }
+}
+#elseif os(macOS)
+private struct NeteaseWebView: NSViewRepresentable {
+    let dataStore: WKWebsiteDataStore
+    let url: URL
+    let userAgent: String
+    @Binding var isLoading: Bool
+    var onCookiesChanged: ([HTTPCookie]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = dataStore
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.customUserAgent = userAgent
+        webView.load(URLRequest(url: url))
+        return webView
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var parent: NeteaseWebView
+        init(parent: NeteaseWebView) { self.parent = parent }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            parent.isLoading = true
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            parent.isLoading = false
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
+                DispatchQueue.main.async {
+                    self.parent.onCookiesChanged(cookies)
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            parent.isLoading = false
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            parent.isLoading = false
+        }
+    }
+}
+#endif

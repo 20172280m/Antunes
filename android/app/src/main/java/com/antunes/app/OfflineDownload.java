@@ -180,7 +180,8 @@ final class OfflineDownload {
     }
 
     static String quality(Entry entry) {
-        if (entry.metadata().optBoolean("verifiedAudio")) return entry.metadata().optString("quality");
+        String recorded = entry.metadata().optString("quality", "");
+        if (!recorded.isEmpty()) return recorded;
         try { return inspect(entry.audio(), entry.metadata().optLong("duration", entry.metadata().optLong("dt", 0)), false); }
         catch (IOException ignored) { return ""; }
     }

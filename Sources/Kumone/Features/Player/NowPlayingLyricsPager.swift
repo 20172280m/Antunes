@@ -190,7 +190,7 @@ private struct NowPlayingCommentsPage: View {
         self.track = track
         self.isActive = isActive
         self.onShare = onShare
-        _content = StateObject(wrappedValue: SongCommentsContent(songID: track.id))
+        _content = StateObject(wrappedValue: SongCommentsContent(track: track))
     }
 
     var body: some View {

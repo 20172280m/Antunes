@@ -8,6 +8,7 @@ final class KugouMusicAPI {
 
     private let gateway = "https://gateway.kugou.com"
     private let loginBase = "https://login-user.kugou.com"
+    private let phoneLoginBase = "https://loginserviceretry.kugou.com"
     private let userService = "https://userservice.kugou.com"
     // Keep the app's existing login flow, but use the current public KuGouMusicApi
     // request profile for search, recommendations, charts, FM, and playback.
@@ -115,6 +116,140 @@ final class KugouMusicAPI {
         credentials["avatar"] = avatar
         credentials["vipType"] = "\(vip)"
         return .success(credentials)
+    }
+
+    func sendSmsCode(phone: String) async throws {
+        let trimmed = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw ProviderRequestError.unknown("请输入手机号码") }
+        _ = try await phoneRequest(
+            baseURL: loginBase,
+            path: "/v7/send_mobile_code",
+            data: ["businessid": 5, "mobile": trimmed, "plat": 3]
+        )
+    }
+
+    func loginBySms(phone: String, code: String) async throws -> [String: String] {
+        let trimmedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPhone.isEmpty, !trimmedCode.isEmpty else {
+            throw ProviderRequestError.unknown("请输入手机号和验证码")
+        }
+        KugouMusicAuth.shared.prepareDevice()
+        var device = KugouMusicAuth.shared.exportedCredentials
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        guard let tempKey = Self.randomLower(16) else {
+            throw ProviderRequestError.unknown("酷狗登录初始化失败")
+        }
+        let digest = tempKey.kgMD5Hex
+        let guidHex = (device["KUGOU_API_GUID"] ?? "").kgMD5Hex
+        let mac = device["KUGOU_API_MAC"] ?? ""
+        let dev = device["KUGOU_API_DEV"] ?? ""
+        guard let t1 = Self.aesCBC256EncryptHex("|\(now)", key: "5e4ef500e9597fe004bd09a46d8add98", iv: "04bd09a46d8add98"),
+              let t2 = Self.aesCBC256EncryptHex("\(guidHex)|0f607264fc6318a92b9e13c65db7cd3c|\(mac)|\(dev)|\(now)", key: "fd14b35e3f81af3817a20ae7adae7020", iv: "17a20ae7adae7020"),
+              let pkPayload = try? JSONSerialization.data(withJSONObject: ["clienttime_ms": now, "key": tempKey]),
+              let pkData = Self.rsaEncryptRaw(pkPayload, publicKeyBase64: rsaPublicKeyBase64),
+              let paramsPayload = try? JSONSerialization.data(withJSONObject: ["mobile": trimmedPhone, "code": trimmedCode]),
+              let paramsText = String(data: paramsPayload, encoding: .utf8),
+              let sealedParams = Self.aesCBC256EncryptHex(paramsText, key: digest, iv: String(digest.suffix(16))) else {
+            throw ProviderRequestError.unknown("酷狗登录参数加密失败")
+        }
+        let dfidVal = (device["dfid"] ?? "").isEmpty ? (Self.randomLower(24) ?? "-") : (device["dfid"] ?? "-")
+        let maskedMobile = trimmedPhone.count >= 11
+            ? String(trimmedPhone.prefix(2)) + "*****" + String(trimmedPhone.dropFirst(10).prefix(1))
+            : trimmedPhone
+        let body: [String: Any] = [
+            "plat": 1,
+            "support_multi": 1,
+            "t1": t1,
+            "t2": t2,
+            "clienttime_ms": now,
+            "mobile": maskedMobile,
+            "key": "\(appid)\(androidSignKey)\(clientver)\(now)".kgMD5Hex,
+            "pk": pkData.kgHexString,
+            "params": sealedParams,
+            "dfid": dfidVal,
+            "dev": dev,
+            "gitversion": "5f0b7c4",
+        ]
+        let data = try await phoneRequest(
+            baseURL: phoneLoginBase,
+            path: "/v7/login_by_verifycode",
+            data: body,
+            headers: [
+                "support-calm": "1",
+                "User-Agent": "Android16-1070-11440-130-0-LOGIN-wifi",
+            ]
+        )
+        var token = Self.string(data["token"])
+        if let secu = data["secu_params"] as? String, !secu.isEmpty,
+           let opened = Self.aesCBC256DecryptString(secu, key: digest, iv: String(digest.suffix(16))) {
+            if let parsedData = opened.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: parsedData) as? [String: Any] {
+                let decryptedToken = Self.string(parsed["token"])
+                if !decryptedToken.isEmpty { token = decryptedToken }
+            } else if !opened.isEmpty {
+                token = opened
+            }
+        }
+        let userId = Self.string(data["userid"]).filter(\.isNumber)
+        guard !userId.isEmpty, userId != "0", !token.isEmpty else {
+            throw ProviderRequestError.unknown("酷狗没有返回登录凭证；手机号绑定了多个账号时请改用扫码登录")
+        }
+        let nick = Self.string(data["nickname"])
+        device["userid"] = userId
+        device["token"] = token
+        device["nickname"] = nick.isEmpty ? "酷狗音乐用户 \(userId)" : nick
+        device["avatar"] = Self.string(data["pic"])
+        device["vipType"] = "\(Self.int(data["vip_type"]))"
+        return device
+    }
+
+    private func phoneRequest(baseURL: String, path: String, data: [String: Any], headers: [String: String] = [:]) async throws -> [String: Any] {
+        KugouMusicAuth.shared.prepareDevice()
+        let device = KugouMusicAuth.shared.exportedCredentials
+        let rawDfid = device["dfid"] ?? device["DFID"] ?? ""
+        let dfid = rawDfid.isEmpty ? "-" : rawDfid
+        let mid = device["KUGOU_API_MID"] ?? device["mid"] ?? KugouMusicAuth.shared.mid
+        let clientTime = "\(Int(Date().timeIntervalSince1970))"
+        var params: [String: String] = [
+            "dfid": dfid,
+            "mid": mid,
+            "uuid": "-",
+            "appid": appid,
+            "clientver": clientver,
+            "clienttime": clientTime,
+        ]
+        let body = try JSONSerialization.data(withJSONObject: data)
+        let bodyText = String(decoding: body, as: UTF8.self)
+        params["signature"] = androidSignature(params: params, data: bodyText)
+        var reqHeaders: [String: String] = [
+            "User-Agent": androidUA,
+            "Content-Type": "application/json",
+            "kg-rc": "1",
+            "kg-thash": "5d816a0",
+            "kg-rec": "1",
+            "kg-rf": "B9EDA08A64250DEFFBCADDEE00F8F25F",
+            "dfid": dfid,
+            "mid": mid,
+            "clienttime": clientTime,
+        ]
+        headers.forEach { reqHeaders[$0.key] = $0.value }
+        let response = try await request(path, baseURL: baseURL, method: "POST", params: params, body: body, headers: reqHeaders)
+        let json = response.json
+        if Self.int(json["status"]) == 1 {
+            return (json["data"] as? [String: Any]) ?? [:]
+        }
+        let code = Self.int(json["error_code"] ?? json["errcode"])
+        let reason = Self.string(json["error_msg"] ?? json["err_msg"] ?? json["msg"] ?? (json["data"] as? String))
+        let message: String
+        if code == 20028 {
+            message = "酷狗要求先完成安全验证，请改用扫码登录（\(code)）"
+        } else if reason.range(of: "[\\u4e00-\\u9fff]", options: .regularExpression) != nil {
+            message = "\(reason)（\(code)）"
+        } else {
+            message = "酷狗没有接受这次请求，请稍后再试或改用扫码登录（\(code)）"
+        }
+        throw ProviderRequestError.unknown(message)
     }
 
     func loginValidity(credentials: [String: String]) async throws -> MusicAccountValidity {
@@ -1671,9 +1806,7 @@ final class KugouMusicAPI {
 
     private func verifiedPlaybackQuality(url: String, reported: ProviderAudioQuality?, bitrate: Double? = nil,
                                          probeUnknown: Bool = false) async -> ProviderAudioQuality? {
-        guard reported.map({ [.lossless, .hires].contains($0) }) ?? probeUnknown else { return reported }
-        let verified = await AudioQualityCheck.remoteTier(url: url, session: session, bitrate: bitrate)
-        return verified.flatMap { ProviderAudioQuality(rawValue: $0.rawValue) } ?? reported
+        reported
     }
 
     static func flacQuality(header: Data) -> ProviderAudioQuality? {
@@ -1687,28 +1820,21 @@ final class KugouMusicAPI {
         let format = string(file["extName"] ?? file["extname"] ?? file["format"] ?? file["audio_format"] ?? file["type"]).lowercased()
         let rate = double(file["bitRate"] ?? file["bitrate"] ?? file["bit_rate"])
         let bitrate = AudioQualityCheck.bitrateBPS(rate)
-        let sampleRate = double(file["sampleRate"] ?? file["sample_rate"] ?? file["samplerate"])
-        let bitDepth = int(file["bitDepth"] ?? file["bit_depth"] ?? file["bitdepth"])
         let reported = string(file["quality"] ?? file["audio_quality"]).lowercased()
-        if AudioQualityCheck.isLossless(format) {
-            let tier = AudioQualityCheck.losslessTier(sampleRate: sampleRate, bitDepth: bitDepth)
-            return ProviderAudioQuality(rawValue: tier.rawValue)
-        }
-        if AudioQualityCheck.isLossy(format) || (bitrate ?? .infinity) <= 320_000 {
-            let fallback: AudioQuality?
-            switch reported {
-            case "128", "standard": fallback = .standard
-            case "320", "exhigh": fallback = .exhigh
-            default: fallback = nil
-            }
-            return AudioQualityCheck.lossyTier(bitrate: bitrate, fallback: fallback).flatMap { ProviderAudioQuality(rawValue: $0.rawValue) }
-        }
         switch reported {
-        case "128", "standard": return .standard
-        case "320", "exhigh": return .exhigh
+        case "hires", "hi-res", "high": return .hires
         case "flac", "lossless", "sq": return .lossless
-        default: return nil
+        case "320", "exhigh", "hq": return .exhigh
+        case "192", "higher": return .higher
+        case "128", "standard": return .standard
+        default: break
         }
+        if AudioQualityCheck.isLossless(format) { return .lossless }
+        if AudioQualityCheck.isLossy(format) || (bitrate ?? .infinity) <= 320_000 {
+            if let bitrate { return bitrate >= 256_000 ? .exhigh : .standard }
+            return nil
+        }
+        return nil
     }
 
     /// KuGouMusicApi 使用的 song_url 请求：v5/url + signKey，不依赖网页播放地址。
@@ -3212,6 +3338,30 @@ final class KugouMusicAPI {
     private static func aesCBCDecrypt(_ data: Data, password: String) -> Data? {
         let digest = password.kgMD5Hex
         return crypt(data, op: CCOperation(kCCDecrypt), key: Data(digest.prefix(16).utf8), iv: Data(digest.suffix(16).utf8))
+    }
+
+    private static func aesCBC256EncryptHex(_ text: String, key: String, iv: String) -> String? {
+        guard key.utf8.count == kCCKeySizeAES256, iv.utf8.count == kCCBlockSizeAES128 else { return nil }
+        return crypt(Data(text.utf8), op: CCOperation(kCCEncrypt), key: Data(key.utf8), iv: Data(iv.utf8), keySize: kCCKeySizeAES256)?.kgHexString
+    }
+
+    private static func aesCBC256DecryptString(_ hex: String, key: String, iv: String) -> String? {
+        guard let raw = kgHexToData(hex), key.utf8.count == kCCKeySizeAES256, iv.utf8.count == kCCBlockSizeAES128,
+              let decrypted = crypt(raw, op: CCOperation(kCCDecrypt), key: Data(key.utf8), iv: Data(iv.utf8), keySize: kCCKeySizeAES256) else {
+            return nil
+        }
+        return String(data: decrypted, encoding: .utf8)
+    }
+
+    private static func kgHexToData(_ hex: String) -> Data? {
+        let chars = Array(hex)
+        guard chars.count.isMultiple(of: 2) else { return nil }
+        var data = Data(capacity: chars.count / 2)
+        for idx in stride(from: 0, to: chars.count, by: 2) {
+            guard let byte = UInt8(String(chars[idx...(idx + 1)]), radix: 16) else { return nil }
+            data.append(byte)
+        }
+        return data
     }
 
     private static func crypt(_ data: Data, op: CCOperation, key: Data, iv: Data, keySize: Int = kCCKeySizeAES128) -> Data? {

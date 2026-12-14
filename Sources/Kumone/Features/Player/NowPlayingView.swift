@@ -25,12 +25,14 @@ struct NowPlayingView: View {
     #if os(iOS)
     @Environment(\.dismissNowPlayingAction) private var dismissNowPlayingAction
     @Environment(\.dismissNowPlayingDragAction) private var dismissNowPlayingDragAction
+    @Environment(\.accessibilityReduceMotion) private var reducePlayerMotion
     #endif
 
     #if os(iOS)
     var backgroundColorScheme: ColorScheme = .dark
     @AppStorage("player.artworkFlow") private var artworkFlow = true
     @State private var loadedArtwork = CachedImageState()
+    @StateObject private var motionCover = MotionCoverModel()
     @State private var lyricBackdropLightness = 0.0
     // Sample the cover once, not every animation frame. The static gradient is dark.
     private var backdropInk: Color {
@@ -57,7 +59,7 @@ struct NowPlayingView: View {
     }
     @State private var loadedArtworkColors: ArtworkColors = .fallback
     #endif
-    @State private var showLyricsOnMobile = false
+    @State private var showLyricsOnMobile = UserDefaults.standard.bool(forKey: "player.nowPlayingShowsLyrics")
     @State private var showQueueOnMobile = false
     /// Lyrics or comments in the regular page's right column (macOS, iPad).
     @State private var regularColumnPage = RegularColumnPage.lyrics
@@ -82,7 +84,7 @@ struct NowPlayingView: View {
             let isCompact = geo.size.width < 720
             #endif
             ZStack {
-                backdrop
+                backdrop(isCompact: isCompact)
 
                 #if os(macOS)
                 landscapeImmersiveLayout(size: geo.size)
@@ -103,7 +105,7 @@ struct NowPlayingView: View {
             // stretch the ZStack and push the corner overlays off-screen.
             .frame(width: geo.size.width)
             #if os(iOS)
-            .environment(\.playerBackdropInk, backdropInk)
+            .environment(\.playerBackdropInk, showsMotionCover(isCompact: isCompact) ? .white : backdropInk)
             .overlayPreferenceValue(CompactVolumeButtonAnchorKey.self) { anchor in
                 volumeLayer(buttonAnchor: anchor)
             }
@@ -186,20 +188,21 @@ struct NowPlayingView: View {
         .task(id: currentArtworkURL) {
             await loadArtwork()
         }
+        .task(id: MotionCoverRequest(trackID: player.currentTrack?.id, enabled: motionCoverEnabled,
+                                     presented: player.showNowPlaying)) {
+            guard player.showNowPlaying else { return }
+            await motionCover.load(motionCoverEnabled ? player.currentTrack : nil)
+        }
         #endif
         #if os(iOS)
         .onAppear {
-            showLyricsOnMobile = settings.nowPlayingMode == .immersive
             showQueueOnMobile = false
         }
         .onChange(of: settings.nowPlayingMode) { _ in
-            showLyricsOnMobile = settings.nowPlayingMode == .immersive
             showQueueOnMobile = false
         }
-        .onChange(of: player.currentTrack?.id) { _ in
-            if settings.nowPlayingMode == .minimal || settings.nowPlayingMode == .vinyl {
-                showLyricsOnMobile = false
-            }
+        .onChange(of: showLyricsOnMobile) { shown in
+            UserDefaults.standard.set(shown, forKey: "player.nowPlayingShowsLyrics")
         }
         #endif
         #if os(macOS)
@@ -269,20 +272,53 @@ struct NowPlayingView: View {
         #endif
     }
 
-    @ViewBuilder private var backdrop: some View {
+    @ViewBuilder private func backdrop(isCompact: Bool) -> some View {
         #if os(iOS)
+        let immersive = showsMotionCover(isCompact: isCompact)
         if artworkFlow {
             PlayerFlowArtwork(key: player.currentTrack?.album.picUrl, preview: artworkImage,
-                              colors: colors, playing: player.isPlaying)
+                              colors: colors, playing: player.isPlaying && !immersive)
                 .environment(\.colorScheme, backgroundColorScheme)
                 .background(ArtworkRotationObserver().allowsHitTesting(false))
+                .overlay { motionCoverLayer(isCompact: isCompact, immersive: immersive) }
+                .animation(.easeInOut(duration: 0.45), value: motionCover.cover)
         } else {
             staticBackdrop
+                .overlay { motionCoverLayer(isCompact: isCompact, immersive: immersive) }
+                .animation(.easeInOut(duration: 0.45), value: motionCover.cover)
         }
         #else
         staticBackdrop
         #endif
     }
+
+    #if os(iOS)
+    private struct MotionCoverRequest: Equatable {
+        let trackID: Int?
+        let enabled: Bool
+        let presented: Bool
+    }
+
+    private var motionCoverEnabled: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && settings.motionCoverEnabled && !reducePlayerMotion
+    }
+
+    private func showsMotionCover(isCompact: Bool) -> Bool {
+        motionCover.isReady(for: player.currentTrack) && !showLyricsOnMobile && isCompact && settings.nowPlayingMode != .vinyl
+    }
+
+    @ViewBuilder
+    private func motionCoverLayer(isCompact: Bool, immersive: Bool) -> some View {
+        if let cover = motionCover.cover, isCompact && settings.nowPlayingMode != .vinyl {
+            NowPlayingMotionCover(cover: cover, playing: immersive && player.isPlaying && player.showNowPlaying,
+                                  onReady: { motionCover.markReady(cover) })
+                .opacity(immersive ? 1 : 0)
+                .animation(.easeInOut(duration: 0.45), value: immersive)
+                .id(cover.url)
+                .transition(.opacity)
+        }
+    }
+    #endif
 
     private var staticBackdrop: some View {
         ZStack {
@@ -590,7 +626,14 @@ struct NowPlayingView: View {
                 #endif
             } else {
                 VStack(spacing: 20) {
+                    #if os(iOS)
+                    let hidesStillForMotion = motionCover.isReady(for: player.currentTrack)
                     artworkView(size: artworkDim)
+                        .opacity(hidesStillForMotion ? 0 : 1)
+                        .animation(.easeInOut(duration: 0.45), value: hidesStillForMotion)
+                    #else
+                    artworkView(size: artworkDim)
+                    #endif
                     trackMetaView
                     MiniLyricsView {
                         withAnimation(AppAnimation.standard) {
@@ -613,8 +656,11 @@ struct NowPlayingView: View {
 
     #if os(iOS)
     private func immersiveCompactLayout(size: CGSize) -> some View {
-        let artworkDimension = min(size.width - 112, size.height * 0.3, 250)
+        let artworkDimension = min(size.width - 72, size.height * 0.36, 296)
         let showsExpandedArtwork = !showLyricsOnMobile
+        let motionReady = motionCover.isReady(for: player.currentTrack)
+        let showsMotionArtwork = showsExpandedArtwork && motionReady
+        let transitionCurve = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.42)
 
         return VStack(spacing: 0) {
             Color.clear.frame(
@@ -628,10 +674,18 @@ struct NowPlayingView: View {
                 onOpenSoundEffects: { showSoundEffects = true },
                 onToggleVolume: { showsVolumeControl.toggle() }
             )
-            .padding(.bottom, 14)
+            .opacity(showsMotionArtwork ? 0 : 1)
+            .frame(height: showsMotionArtwork ? 0 : nil)
+            .clipped()
+            .allowsHitTesting(!showsMotionArtwork)
+            .accessibilityHidden(showsMotionArtwork)
+            .padding(.bottom, showsMotionArtwork ? 0 : 14)
 
             ZStack {
-                immersiveArtworkContent(artworkDimension: artworkDimension)
+                immersiveArtworkContent(
+                    artworkDimension: artworkDimension,
+                    showsMotionArtwork: showsMotionArtwork
+                )
                     .opacity(showsExpandedArtwork ? 1 : 0)
                     .allowsHitTesting(showsExpandedArtwork)
                     .accessibilityHidden(!showsExpandedArtwork)
@@ -659,14 +713,29 @@ struct NowPlayingView: View {
                             }
                         )
                 }
+                .offset(y: showLyricsOnMobile || !motionReady ? 0 : 14)
                 .opacity(showLyricsOnMobile ? 1 : 0)
                 .allowsHitTesting(showLyricsOnMobile)
                 .accessibilityHidden(!showLyricsOnMobile)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            if showsMotionArtwork {
+                CompactTrackHeader(
+                    showsExpandedArtwork: true,
+                    onOpenDestination: onOpenDestination,
+                    onOpenSoundEffects: { showSoundEffects = true },
+                    onToggleVolume: { showsVolumeControl.toggle() },
+                    hidesArtworkSlot: true
+                )
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+                .transition(.opacity.combined(with: .offset(y: 10)))
+            }
+
             immersiveControls
         }
+        .animation(transitionCurve, value: showsMotionArtwork)
         .frame(width: max(size.width - 64, 0))
         .padding(.horizontal, 32)
         .overlayPreferenceValue(ImmersiveArtworkFramePreferenceKey.self) { frames in
@@ -675,14 +744,17 @@ struct NowPlayingView: View {
                    let expandedAnchor = frames[.expanded] {
                     let compactFrame = proxy[compactAnchor]
                     let expandedFrame = proxy[expandedAnchor]
-                    let targetFrame = showsExpandedArtwork ? expandedFrame : compactFrame
-                    let targetCenterX = showsExpandedArtwork
+                    let usesExpandedFrame = showsExpandedArtwork && !motionReady
+                    let targetFrame = usesExpandedFrame ? expandedFrame : compactFrame
+                    let targetCenterX = usesExpandedFrame
                         ? size.width / 2
                         : compactFrame.midX
 
-                    immersiveArtworkSurface(isExpanded: showsExpandedArtwork)
+                    immersiveArtworkSurface(isExpanded: usesExpandedFrame)
                         .frame(width: targetFrame.width, height: targetFrame.height)
                         .position(x: targetCenterX, y: targetFrame.midY)
+                        .opacity(showsExpandedArtwork && motionReady ? 0 : 1)
+                        .animation(transitionCurve, value: showsExpandedArtwork && motionReady)
                         .accessibilityIdentifier("immersiveArtwork")
                 }
             }
@@ -824,7 +896,7 @@ struct NowPlayingView: View {
             registerControlsActivity()
             return
         }
-        withAnimation(AppAnimation.standard) {
+        withAnimation(ImmersiveArtworkTransition.animation) {
             showLyricsOnMobile = false
         }
     }
@@ -847,8 +919,8 @@ struct NowPlayingView: View {
         controlsActivityGeneration &+= 1
     }
 
-    private func immersiveArtworkContent(artworkDimension: CGFloat) -> some View {
-        VStack(spacing: 18) {
+    private func immersiveArtworkContent(artworkDimension: CGFloat, showsMotionArtwork: Bool = false) -> some View {
+        VStack(spacing: 0) {
             Spacer(minLength: 8)
             Color.clear
                 .frame(width: artworkDimension, height: artworkDimension)
@@ -856,12 +928,24 @@ struct NowPlayingView: View {
                     key: ImmersiveArtworkFramePreferenceKey.self,
                     value: .bounds
                 ) { [.expanded: $0] }
-            MiniLyricsView(
-                isVisible: !showLyricsOnMobile,
-                onOpen: showImmersiveLyrics
-            )
-            .frame(maxWidth: .infinity, maxHeight: 96)
-            Spacer(minLength: 0)
+            if showsMotionArtwork {
+                Spacer(minLength: 0)
+                MiniLyricsView(
+                    isVisible: !showLyricsOnMobile,
+                    onOpen: showImmersiveLyrics
+                )
+                .frame(maxWidth: .infinity, maxHeight: 96)
+            } else {
+                Color.clear.frame(height: 14)
+                Spacer(minLength: 8)
+                MiniLyricsView(
+                    isVisible: !showLyricsOnMobile,
+                    onOpen: showImmersiveLyrics
+                )
+                .frame(height: 96)
+                .frame(maxWidth: .infinity)
+                Spacer(minLength: 8)
+            }
         }
     }
 
@@ -941,7 +1025,7 @@ struct NowPlayingView: View {
                     .accessibilityLabel("显示歌词")
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { toggleMinimalLyrics() }
-                    .opacity(showLyricsOnMobile ? 0 : 1)
+                    .opacity(showLyricsOnMobile || motionCover.isReady(for: player.currentTrack) ? 0 : 1)
                     .allowsHitTesting(!showLyricsOnMobile)
 
                 NowPlayingLyricsPager(isShown: showLyricsOnMobile, horizontalInset: 32) {
@@ -1423,15 +1507,19 @@ struct LyricMainText: View {
     var highlightColor: Color = .white
     /// 流光字体给这一行算出的色带片段；有值时压过单色歌词。
     var flow: LyricFlowSlice? = nil
+    var followsLyricsScale = true
+    var followsCustomColor = true
 
     var isPlayerPage = true
     @Environment(\.playerBackdropInk) private var backdropInk
     private var whiteInk: Bool { isPlayerPage && settings.usesWhitePlayerLyrics }
     private var solidPlayerInk: Color? {
-        guard isPlayerPage, let backdropInk, !settings.playerFlowInk else { return nil }
+        guard isPlayerPage, let backdropInk else { return nil }
+        if !followsCustomColor { return backdropInk }
+        guard !settings.playerFlowInk else { return nil }
         return whiteInk ? backdropInk : (settings.lyricInk ?? backdropInk)
     }
-    private var flowColor: Color? { whiteInk ? nil : flow?.head }
+    private var flowColor: Color? { (!followsCustomColor || whiteInk) ? nil : flow?.head }
 
     @EnvironmentObject private var player: PlayerService
     @Environment(\.colorScheme) private var scheme
@@ -1440,40 +1528,51 @@ struct LyricMainText: View {
 
     /// 「歌词显示」的字号倍率作用在排版尺寸上（不是 scaleEffect），行高和换行一起变化，
     /// 长句自然折行、不溢出屏幕。
-    private var scaledSize: CGFloat { max(9, size * CGFloat(settings.lyricsScale)) }
+    private var scaledSize: CGFloat { followsLyricsScale ? max(9, size * CGFloat(settings.lyricsScale)) : size }
 
     var body: some View {
-        if isActive, verbatim, let words = line.words, !words.isEmpty {
+        let _ = settings.lyricsFontName
+        if verbatim, let words = line.words, !words.isEmpty {
             #if os(macOS)
-            // The wipe runs on a display link inside the host: a per-frame
-            // SwiftUI value here re-measured the page's whole layout while a
-            // verbatim line was up (see KaraokeLyricLine).
-            KaraokeLyricLine(
-                line: line,
-                words: words,
-                size: scaledSize,
-                weight: weight,
-                color: flowColor ?? highlightColor,
-                alignment: alignment,
-                playing: player.isPlaying && windowVisibility.isVisible
-            )
+            if isActive {
+                KaraokeLyricLine(
+                    line: line,
+                    words: words,
+                    size: scaledSize,
+                    weight: weight,
+                    color: flowColor ?? highlightColor,
+                    alignment: alignment,
+                    playing: player.isPlaying && windowVisibility.isVisible
+                )
+            } else {
+                LyricText(
+                    line: line, size: scaledSize, weight: weight,
+                    color: solidPlayerInk?.opacity(0.28)
+                        ?? (flowColor ?? highlightColor.opacity(inactiveOpacity)),
+                    usesSettingsInk: followsCustomColor && solidPlayerInk == nil && !whiteInk && flowColor == nil, alignment: alignment
+                )
+            }
             #else
             TimelineView(.animation(
                 minimumInterval: 1 / 30,
-                paused: !player.isPlaying || !windowVisibility.isVisible
+                paused: !isActive || !player.isPlaying || !windowVisibility.isVisible
             )) { _ in
-                let alphas = Self.alphas(for: line, words: words, at: player.livePlaybackTime)
+                let alphas: [Double]? = isActive ? Self.alphas(for: line, words: words, at: player.livePlaybackTime) : nil
                 if singleLine {
-                    Text(Self.compactWipe(line.text, alphas: alphas,
-                                          color: solidPlayerInk ?? (flowColor ?? settings.lyricInk ?? highlightColor)))
-                        .font(.system(size: scaledSize, weight: weight))
-                        .lineLimit(1)
-                        .multilineTextAlignment(.center)
+                    Text(Self.compactWipe(
+                        line.text,
+                        alphas: alphas ?? Array(repeating: isActive ? 1.0 : inactiveOpacity, count: line.text.count),
+                        color: solidPlayerInk ?? (followsCustomColor ? (flowColor ?? settings.lyricInk ?? highlightColor) : highlightColor)
+                    ))
+                    .font(LyricFont.swiftUIFont(size: scaledSize, weight: weight, rounded: false))
+                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
                 } else {
                     LyricText(
                         line: line, size: scaledSize, weight: weight,
-                        color: solidPlayerInk ?? flowColor ?? highlightColor,
-                        usesSettingsInk: solidPlayerInk == nil && !whiteInk && flowColor == nil, alignment: alignment, alphas: alphas
+                        color: solidPlayerInk?.opacity(isActive ? 1 : 0.28)
+                            ?? (flowColor ?? highlightColor.opacity(isActive ? 1 : inactiveOpacity)),
+                        usesSettingsInk: followsCustomColor && solidPlayerInk == nil && !whiteInk && flowColor == nil, alignment: alignment, alphas: alphas
                     )
                 }
             }
@@ -1483,7 +1582,7 @@ struct LyricMainText: View {
                 line: line, size: scaledSize, weight: weight,
                 color: solidPlayerInk?.opacity(isActive ? 1 : 0.28)
                     ?? (flowColor ?? highlightColor.opacity(isActive ? 1 : inactiveOpacity)),
-                usesSettingsInk: solidPlayerInk == nil && !whiteInk && flowColor == nil, alignment: alignment
+                usesSettingsInk: followsCustomColor && solidPlayerInk == nil && !whiteInk && flowColor == nil, alignment: alignment
             )
         }
     }
@@ -1652,6 +1751,7 @@ private struct IOSImmersiveLyricsColumn: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .environment(\.dynamicTypeSize, .large)
     }
 
 
@@ -1709,7 +1809,7 @@ private struct IOSImmersiveLyricsColumn: View {
                 LyricMainText(
                     line: line,
                     isActive: isActive,
-                    size: isActive ? 26 : 21,
+                    size: 22,
                     weight: isActive ? .bold : .semibold,
                     verbatim: isVisible && settings.verbatimLyrics,
                     alignment: settings.lyricsAlignment.nsTextAlignment,
@@ -1726,10 +1826,10 @@ private struct IOSImmersiveLyricsColumn: View {
             .frame(maxWidth: .infinity, alignment: settings.lyricsAlignment.frameAlignment)
             .contentShape(Rectangle())
             .opacity(settings.playerFlowInk && !isActive && !isUserScrolling ? 0.78 : 1)
-            .scaleEffect(isActive ? 1.02 : 1.0, anchor: settings.lyricsAlignment.scaleAnchor)
+            .scaleEffect(isActive ? 1.12 : 1.0, anchor: settings.lyricsAlignment.scaleAnchor)
         }
         .buttonStyle(.plain)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: isActive)
+        .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.36), value: isActive)
         .animation(.easeOut(duration: 0.25), value: isUserScrolling)
     }
 }
@@ -1786,6 +1886,7 @@ private struct CompactTrackHeader: View {
     /// 音效与音量的入口从底部按钮搬到了右上角菜单，由页面注入。
     var onOpenSoundEffects: (() -> Void)? = nil
     var onToggleVolume: (() -> Void)? = nil
+    var hidesArtworkSlot: Bool = false
 
     private var currentPlayModeTitle: String {
         if player.repeatMode == .one { return "单曲循环" }
@@ -1798,18 +1899,20 @@ private struct CompactTrackHeader: View {
     }
 
     var body: some View {
-        HStack(spacing: ImmersiveArtworkTransition.compactHeaderSpacing) {
-            Color.clear
-                .frame(
-                    width: ImmersiveArtworkTransition.compactArtworkDimension,
-                    height: ImmersiveArtworkTransition.compactArtworkDimension
-                )
-                .anchorPreference(
-                    key: ImmersiveArtworkFramePreferenceKey.self,
-                    value: .bounds
-                ) { [.compact: $0] }
-                .contentShape(Rectangle())
-                .onTapGesture { onTapArtwork?() }
+        HStack(spacing: hidesArtworkSlot ? 0 : ImmersiveArtworkTransition.compactHeaderSpacing) {
+            if !hidesArtworkSlot {
+                Color.clear
+                    .frame(
+                        width: ImmersiveArtworkTransition.compactArtworkDimension,
+                        height: ImmersiveArtworkTransition.compactArtworkDimension
+                    )
+                    .anchorPreference(
+                        key: ImmersiveArtworkFramePreferenceKey.self,
+                        value: .bounds
+                    ) { [.compact: $0] }
+                    .contentShape(Rectangle())
+                    .onTapGesture { onTapArtwork?() }
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -1832,7 +1935,7 @@ private struct CompactTrackHeader: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .offset(
-                x: showsExpandedArtwork
+                x: showsExpandedArtwork && !hidesArtworkSlot
                     ? ImmersiveArtworkTransition.expandedMetadataOffset
                     : 0
             )
@@ -2986,14 +3089,18 @@ struct NowPlayingScrubber: View {
 
     private var currentQualityName: String {
         let served = player.servedQuality.flatMap(AudioQuality.init(rawValue:))
-        // 标签跟随声音实际来源的平台：QQ 来的母带叫「臻品母带 2.0」，网易云来的叫「超清母带」。
+        // 自定义音源使用音源自己的统一音质标识，官方音源使用各平台官方叫法。
         let platform: MusicPlatform?
         #if os(iOS)
         platform = player.qualityPlatform
+        let isCustomStream = !player.playingOffline && player.customSourcePlatform != nil
         #else
         platform = Theme.activePlatform
+        let isCustomStream = false
         #endif
-        let title = served.map { $0.title(for: platform) }
+        let title = served.map {
+            isCustomStream ? AudioQualityOption.unifiedTitle(quality: $0) : $0.title(for: platform)
+        }
         #if os(iOS)
         if player.playingOffline { return title.map { "本地 " + $0 } ?? "本地" }
         #endif
@@ -3183,11 +3290,15 @@ struct NowPlayingScrubber: View {
 
     private func customQualityRow(_ item: CustomSourceResolver.MenuOption) -> some View {
         let label = AudioQualityOption.unifiedTitle(quality: item.requestedTier)
-        let actual = AudioQualityOption.unifiedTitle(quality: item.quality)
         let name = ["wy": "网易云音乐", "tx": "QQ 音乐", "kg": "酷狗音乐", "kw": "酷我音乐", "mg": "咪咕音乐"][item.platform] ?? item.platform
+        let kbpsText: String? = item.bitrateKbps.flatMap { kbps -> String? in
+            guard kbps > 0 else { return nil }
+            let rounded = kbps.rounded()
+            return abs(rounded - kbps) < 0.05 || kbps >= 100 ? String(format: "%.0f kbps", rounded) : String(format: "%.1f kbps", kbps)
+        }
         let detail = [item.format,
+                      kbpsText,
                       item.byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) },
-                      actual == label ? nil : "实测：\(actual)",
                       item.previous == true ? "上次验证" : nil].compactMap { $0 }.joined(separator: " · ")
         return Button {
             #if os(iOS)
@@ -3294,12 +3405,7 @@ private struct NowPlayingElapsedTime: View {
 struct MiniLyricsView: View {
     @Environment(\.playerBackdropInk) private var backdropInk
     private var annotationInk: Color {
-        #if os(iOS)
-        if let backdropInk, !settings.playerFlowInk {
-            return settings.usesWhitePlayerLyrics ? backdropInk : (settings.lyricInk ?? backdropInk)
-        }
-        #endif
-        return .white
+        backdropInk ?? .white
     }
     var isVisible = true
     let onOpen: () -> Void
@@ -3311,36 +3417,45 @@ struct MiniLyricsView: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
 
-    private var lines: (previous: LyricLine?, current: LyricLine?, next: LyricLine?) {
-        guard let lyrics = player.lyrics, !lyrics.isEmpty else { return (nil, nil, nil) }
-        guard let index = lyricsCursor.activeIndex else {
-            return (nil, nil, lyrics.lines.first)
-        }
-        let all = lyrics.lines
-        return (
-            index > 0 ? all[index - 1] : nil,
-            all[index],
-            index + 1 < all.count ? all[index + 1] : nil
-        )
+    private static let slotHeight: CGFloat = 32
+
+    private var anchorIndex: Int {
+        lyricsCursor.activeIndex ?? -1
     }
 
     var body: some View {
-        let (previous, current, next) = lines
+        #if os(iOS)
+        let _ = settings.lyricsFontName
+        #endif
+        let all = player.lyrics?.lines ?? []
+        let anchor = anchorIndex
+        let from = max(0, anchor - 2)
+        let to = min(all.count - 1, anchor + 2)
+        let windowIndices = (from <= to && !all.isEmpty) ? Array(from...to) : []
         Group {
-            if current != nil || next != nil {
-                VStack(spacing: 12) {
-                    line(previous, emphasized: false)
-                    line(current, emphasized: true)
-                    line(next, emphasized: false)
+            if !windowIndices.isEmpty {
+                ZStack {
+                    ForEach(windowIndices, id: \.self) { idx in
+                        let offsetSteps = idx - anchor
+                        let emphasized = idx == anchor
+                        line(all[idx], emphasized: emphasized)
+                            .frame(height: Self.slotHeight)
+                            .scaleEffect(emphasized ? 1.0 : 0.86)
+                            .opacity(abs(offsetSteps) <= 1 ? 1 : 0)
+                            .offset(y: CGFloat(offsetSteps) * Self.slotHeight)
+                    }
                 }
+                .frame(height: Self.slotHeight * 3)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onOpen)
-                .animation(.spring(response: 0.4, dampingFraction: 0.85), value: current?.id)
+                .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.38), value: anchor)
             } else {
                 Color.clear
             }
         }
+        .environment(\.dynamicTypeSize, .large)
     }
 
     /// 横屏精简歌词只有三行，流光就按整条色带铺：上一行的头一个字取起始色、
@@ -3349,15 +3464,16 @@ struct MiniLyricsView: View {
         settings.playerFlowInk ? LyricFlowSlice(ramp: settings.flowRamp, start: 0, end: 1) : nil
     }
 
-    private func line(_ line: LyricLine?, emphasized: Bool) -> some View {
+    private func line(_ line: LyricLine, emphasized: Bool) -> some View {
         Group {
             #if os(iOS)
-            if isVisible, emphasized, let line, !line.text.isEmpty,
+            if isVisible, !line.text.isEmpty,
                settings.verbatimLyrics, line.words?.isEmpty == false {
                 LyricMainText(
-                    line: line, isActive: true, size: 17, weight: .bold,
-                    verbatim: settings.verbatimLyrics, alignment: .center, singleLine: true,
-                    flow: miniFlow
+                    line: line, isActive: emphasized, size: 17, weight: emphasized ? .bold : .medium,
+                    verbatim: settings.verbatimLyrics, inactiveOpacity: backdropInk == nil ? 0.45 : 0.28,
+                    alignment: .center, singleLine: true, highlightColor: backdropInk ?? .white,
+                    flow: nil, followsLyricsScale: false, followsCustomColor: false
                 )
             } else {
                 plainLine(line, emphasized: emphasized)
@@ -3367,13 +3483,11 @@ struct MiniLyricsView: View {
             #endif
         }
         .padding(.horizontal, 28)
-        .id(line?.id)
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
     private func plainLine(_ line: LyricLine?, emphasized: Bool) -> some View {
         Text(line?.text.isEmpty == false ? line!.text : " ")
-            .font(.system(size: emphasized ? 17 : 14, weight: emphasized ? .bold : .medium))
+            .font(LyricFont.swiftUIFont(size: 17, weight: emphasized ? .bold : .medium, rounded: false))
             .foregroundStyle(annotationInk.opacity(emphasized ? 1 : (backdropInk == nil ? 0.45 : 0.28)))
             .lineLimit(1)
             .multilineTextAlignment(.center)

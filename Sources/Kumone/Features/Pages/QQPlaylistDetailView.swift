@@ -37,7 +37,11 @@ struct QQPlaylistDetailView: View {
     @State private var filterText = ""
     @State private var showSearch = false
     @State private var searchFocused = false
+    #if os(iOS)
+    @State private var containerSize: CGSize = UIScreen.main.bounds.size
+    #else
     @State private var containerSize: CGSize = .zero
+    #endif
     @State private var isSelecting = false
     @State private var selectedIDs: Set<Int> = []
     @State private var manualOrder: [Int] = []
@@ -163,47 +167,46 @@ struct QQPlaylistDetailView: View {
     }
 
     var body: some View {
+        let wide = HomeView.splitsLandscape(containerSize)
+        #if os(iOS)
+        let showsGradient = CollectionGradientStyle(rawValue: coverPreference.style(landscape: wide)) != nil
+        #else
+        let showsGradient = false
+        #endif
         ScrollViewReader { proxy in
-            GeometryReader { geo in
-                let wide = HomeView.splitsLandscape(geo.size)
-                #if os(iOS)
-                let showsGradient = CollectionGradientStyle(rawValue: coverPreference.style(landscape: wide)) != nil
-                #else
-                let showsGradient = false
-                #endif
-                content(size: geo.size, wide: wide)
-                    .onAppear { containerSize = geo.size }
-                    .onChange(of: geo.size) { containerSize = $0 }
-                    .toolbar {
-                        #if os(iOS)
-                        if !wide || !showsGradient {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button {
-                                    withAnimation(AppAnimation.standard) {
-                                        showSearch.toggle()
-                                        if !showSearch { filterText = "" }
-                                    }
-                                    searchFocused = showSearch
-                                } label: {
-                                    Image(systemName: "magnifyingglass")
-                                }
-                                .accessibilityLabel("在歌单内查找")
-                            }
-                        }
-                        #endif
+            content(size: containerSize, wide: wide)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                    if newSize != .zero && newSize != containerSize { containerSize = newSize }
+                }
+                .onChange(of: locateRequest) { _ in
+                    guard let id = locateTrackID else { return }
+                    DispatchQueue.main.async {
+                        withAnimation(AppAnimation.standard) { proxy.scrollTo(id, anchor: .center) }
                     }
-            }
-            .onChange(of: locateRequest) { _ in
-                guard let id = locateTrackID else { return }
-                DispatchQueue.main.async {
-                    withAnimation(AppAnimation.standard) { proxy.scrollTo(id, anchor: .center) }
+                }
+        }
+        .toolbar {
+            #if os(iOS)
+            if !wide || !showsGradient {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        withAnimation(AppAnimation.standard) {
+                            showSearch.toggle()
+                            if !showSearch { filterText = "" }
+                        }
+                        searchFocused = showSearch
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("在歌单内查找")
                 }
             }
+            #endif
         }
         .navigationTitle("")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarBackground(showsGradient ? .hidden : .automatic, for: .navigationBar)
         .progressiveTopBarInLandscape()
         #endif
         .sheet(isPresented: $showEditSheet) {

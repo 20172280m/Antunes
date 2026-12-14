@@ -1196,7 +1196,8 @@ final class DownloadManager: ObservableObject {
     private func monitorNetwork() {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            let value = DownloadNetworkState(connected: path.status == .satisfied, expensive: path.isExpensive, constrained: path.isConstrained)
+            let cellular = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
+            let value = DownloadNetworkState(connected: path.status == .satisfied, expensive: path.isExpensive, constrained: path.isConstrained, cellular: cellular)
             Task { @MainActor in self?.setNetwork(value) }
         }
         monitor.start(queue: DispatchQueue(label: "sb.moe.kumone.download-network"))

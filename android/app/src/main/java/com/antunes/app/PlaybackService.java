@@ -5,6 +5,9 @@ import android.content.*;
 import android.media.*;
 import android.media.audiofx.Equalizer;
 import android.media.session.*;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.*;
 import androidx.media3.common.C;
@@ -409,10 +412,37 @@ public class PlaybackService extends Service {
         load(initialSeekMs, skipLocal, fallbackOnly, qualityOverride, null);
     }
 
-    /** 解析出的一次可播放结果：本地文件、官方直链、借源直链都先落到这里，再统一交给 startExoPlayer。 */
+    static final class ActivePlaybackStream {
+        final long trackId;
+        final String url;
+        final boolean local;
+        final String mime;
+        final String referer;
+        final String cookie;
+        final String quality;
+        final String platform;
+        final boolean preview;
+        final boolean isCustomSource;
+        ActivePlaybackStream(long trackId, String url, boolean local, String mime, String referer,
+                             String cookie, String quality, String platform, boolean preview, boolean isCustomSource) {
+            this.trackId = trackId;
+            this.url = url;
+            this.local = local;
+            this.mime = mime;
+            this.referer = referer;
+            this.cookie = cookie;
+            this.quality = quality;
+            this.platform = platform;
+            this.preview = preview;
+            this.isCustomSource = isCustomSource;
+        }
+    }
+    volatile ActivePlaybackStream activeStream;
+    private boolean pendingPreparedPreview = false;
+
     private record PreparedAudio(String url, boolean local, String mime, String referer, String cookie,
                                  String cacheKey, String quality, String platform, String sourcePlatform,
-                                 boolean borrowed, boolean preview) {}
+                                 boolean borrowed, boolean preview, boolean offlineDownload) {}
 
     private static String cacheQuality(String quality) {
         return quality == null || quality.isEmpty() ? "lossless" : quality;
@@ -443,6 +473,7 @@ public class PlaybackService extends Service {
                       CustomSourceManager.ResolvedStream selectedCustom) {
         final long token=++generation, submittedSession=api.sessionEpoch();
         prepared=false; loading=true; error="";
+        activeStream=null; pendingPreparedPreview=false;
         servedQuality=""; servedPlatform=""; servedSourcePlatform=""; borrowedPlatform=false; playedLocal=false;
         lastPositionMs=0; lastDurationMs=0; lastPlaying=false; lastSnapshotAtMs=SystemClock.elapsedRealtime();
         acquireTransitionWakeLock();
@@ -461,7 +492,7 @@ public class PlaybackService extends Service {
                 boolean crossOfficial = followsActive && !activePlat.equals(origin);
                 OfflineDownload.Entry offline = skipLocal ? null : downloaded(track, owner);
                 String requestedQuality = qualityOverride == null
-                        ? getSharedPreferences("player", MODE_PRIVATE).getString("quality", "exhigh")
+                        ? effectivePlaybackQuality(this)
                         : MusicApi.normalizeQuality(qualityOverride);
                 // 本地文件大于一切：当前所选音质本机已有就直接播——先本账号本曲，再跨账号/跨平台（按元数据认歌）。
                 if (!skipLocal) {
@@ -473,12 +504,6 @@ public class PlaybackService extends Service {
                                 localAudio(track, exact, origin, originalID), false);
                         return;
                     }
-                }
-                // 本地离线文件与解析策略无关：所有模式都先播它（档位不符也优先于网络，原有行为）。
-                if (offline != null) {
-                    playPrepared(token, submittedSession, mode, owner, track, initialSeekMs,
-                            localAudio(track, offline, origin, originalID), false);
-                    return;
                 }
                 if (mode == PlaybackSources.Mode.CUSTOM) {
                     if (playCustomFile(track, owner, sources, token, submittedSession, initialSeekMs, requestedQuality, selectedCustom)) return;
@@ -536,7 +561,7 @@ public class PlaybackService extends Service {
         boolean flac = isFlacFile(offline.audio());
         return new PreparedAudio(Uri.fromFile(offline.audio()).toString(), true,
                 flac ? MimeTypes.AUDIO_FLAC : null, null, null, null,
-                OfflineDownload.quality(offline), track.optString("platform", ""), "", false, false);
+                OfflineDownload.quality(offline), track.optString("platform", ""), "", false, false, true);
     }
 
     /**
@@ -559,7 +584,7 @@ public class PlaybackService extends Service {
             boolean isLocal = ra.url.startsWith("file://");
             return new PreparedAudio(ra.url, isLocal, "flac".equalsIgnoreCase(ra.format) ? MimeTypes.AUDIO_FLAC : null,
                     null, null, isLocal ? null : platform + "_" + id + "_" + cacheQuality(ra.quality),
-                    ra.quality, platform, "", !platform.equals(activePlat), false);
+                    ra.quality, platform, "", !platform.equals(activePlat), false, false);
         }
         if ("qq".equals(platform)) {
             QQMusicAuth.ResolvedAudio ra = qqAuth.resolveAudio(officialTrack.optString("mid"), officialTrack.optString("mediaMid"), quality);
@@ -571,7 +596,7 @@ public class PlaybackService extends Service {
             if (BuildConfig.DEBUG) android.util.Log.d("AntunesPlay", "QQ resolved type="+ra.type+" level="+ra.level);
             return new PreparedAudio(url, false, "flac".equalsIgnoreCase(ra.type) ? MimeTypes.AUDIO_FLAC : null,
                     "https://y.qq.com/", null, "qq_" + id + "_" + cacheQuality(ra.level),
-                    ra.level, "qq", "", !"qq".equals(activePlat), false);
+                    ra.level, "qq", "", !"qq".equals(activePlat), false, false);
         }
         String url = exactLevel != null
                 ? api.audioURLAtLevel(officialTrack.getLong("id"), exactLevel, submittedSession)
@@ -581,7 +606,7 @@ public class PlaybackService extends Service {
         if (BuildConfig.DEBUG) android.util.Log.d("AntunesPlay", "resolved type="+api.lastResolvedType()+" level="+level);
         return new PreparedAudio(url, false, "flac".equalsIgnoreCase(api.lastResolvedType()) ? MimeTypes.AUDIO_FLAC : null,
                 null, null, "ne_" + id + "_" + cacheQuality(level),
-                level, "netease", "", !"netease".equals(activePlat), api.lastResolvedWasPreview());
+                level, "netease", "", !"netease".equals(activePlat), api.lastResolvedWasPreview(), false);
     }
 
     /**
@@ -628,7 +653,8 @@ public class PlaybackService extends Service {
             servedPlatform = prepared.platform();
             servedSourcePlatform = prepared.sourcePlatform();
             borrowedPlatform = prepared.borrowed();
-            playedLocal = prepared.local();
+            playedLocal = prepared.offlineDownload();
+            pendingPreparedPreview = prepared.preview();
             changed();
             startExoPlayer(token, prepared.url(), prepared.local(), prepared.mime(), prepared.referer(),
                     prepared.cookie(), prepared.cacheKey(), seek, alternate);
@@ -741,7 +767,7 @@ public class PlaybackService extends Service {
                     servedPlatform = audio.script();
                     servedSourcePlatform = audio.platform();
                     borrowedPlatform = true;
-                    playedLocal = true;
+                    playedLocal = false;
                     changed();
                     startExoPlayer(token, Uri.fromFile(audio.file()).toString(), true,
                             audio.flac() ? MimeTypes.AUDIO_FLAC : null, null, null, null, seek, false);
@@ -774,7 +800,7 @@ public class PlaybackService extends Service {
                     servedPlatform = localScript;
                     servedSourcePlatform = localPlatform;
                     borrowedPlatform = true;
-                    playedLocal = true;
+                    playedLocal = false;
                     changed();
                     startExoPlayer(token, Uri.fromFile(local).toString(), true,
                             localFlac ? MimeTypes.AUDIO_FLAC : null, null, null, null, seek, false);
@@ -926,6 +952,12 @@ public class PlaybackService extends Service {
             lastPlayedCacheKey = cacheKey;
             JSONObject playingTrack = queue.optJSONObject(index);
             lastPlayedTrackId = playingTrack == null ? 0 : playingTrack.optLong("id");
+            boolean isCustom = servedSourcePlatform != null && !servedSourcePlatform.isEmpty();
+            activeStream = lastPlayedTrackId > 0
+                    ? new ActivePlaybackStream(lastPlayedTrackId, url, isLocal, mimeType, referer, cookie,
+                            servedQuality, servedPlatform, pendingPreparedPreview, isCustom)
+                    : null;
+            pendingPreparedPreview = false;
             releasePlayer();
             ExoPlayer exo=makeDeck(url,isLocal,mimeType,referer,cookie,cacheKey,alternate);
             player=exo;
@@ -1396,6 +1428,28 @@ public class PlaybackService extends Service {
         lastPlaying=false;
     }
 
+    static boolean isCellularNetwork(Context ctx) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return false;
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            if (caps == null) return false;
+            return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static String effectivePlaybackQuality(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences("player", MODE_PRIVATE);
+        String fallback = p.getString("quality", "exhigh");
+        return p.getString(isCellularNetwork(ctx) ? "qualityCellular" : "qualityWifi", fallback);
+    }
+
     @Override public void onDestroy(){
         radio = null;
         radioWorker.shutdownNow();
@@ -1491,7 +1545,7 @@ public class PlaybackService extends Service {
                 @Override public void onPlayerError(PlaybackException err) {
                     if (exo != player || token != generation) return;
                     PlaybackSources sources = new PlaybackSources(PlaybackService.this);
-                    if (playedLocal) {
+                    if (playedLocal || customPlaybackFile != null) {
                         load(Math.max(initialSeekMs,currentPositionMs()),true,false,null);
                         return;
                     }
@@ -1556,7 +1610,7 @@ public class PlaybackService extends Service {
         final String mixFallback=mixPrefs.getString("mixFallback","crossfade");
         final String order=mode,owner=OfflineDownload.owner(api,qqAuth,extraAuth);
         final PlaybackSources.Mode source=new PlaybackSources(PlaybackService.this).mode();
-        final String quality=mixPrefs.getString("quality","exhigh");
+        final String quality=effectivePlaybackQuality(PlaybackService.this);
         final RadioStation station=radio;
         final JSONObject song;
         ExoPlayer next;
@@ -1614,7 +1668,7 @@ public class PlaybackService extends Service {
             var prefs=getSharedPreferences("player",MODE_PRIVATE);
             return mix==this && token==generation && epoch==api.sessionEpoch() && station==radio
                 && mixConfigKey.equals(mixFingerprint(prefs)) && from==index && order.equals(mode)
-                && quality.equals(prefs.getString("quality","exhigh")) && source==new PlaybackSources(PlaybackService.this).mode()
+                && quality.equals(effectivePlaybackQuality(PlaybackService.this)) && source==new PlaybackSources(PlaybackService.this).mode()
                 && owner.equals(OfflineDownload.owner(api,qqAuth,extraAuth))
                 && (station!=null ? !radioWaiting && (skipped==null || station.buffer.peek()==skipped)
                     && station.buffer.peek(skipped==null?0:1)==song
@@ -1623,12 +1677,14 @@ public class PlaybackService extends Service {
         }
         PreparedAudio resolve() throws Exception {
             var local=downloaded(song,owner);
-            if(local==null || !OfflineDownload.sameLevel(OfflineDownload.quality(local),quality)){
-                var exact=OfflineDownload.anyAccountAnyPlatform(PlaybackService.this,song,quality,owner);
-                if(exact!=null)local=exact;
+            if(local!=null && !OfflineDownload.sameLevel(OfflineDownload.quality(local),quality)){
+                local=null;
+            }
+            if(local==null){
+                local=OfflineDownload.anyAccountAnyPlatform(PlaybackService.this,song,quality,owner);
             }
             if(local!=null)return new PreparedAudio(Uri.fromFile(local.audio()).toString(),true,
-                isFlacFile(local.audio())?MimeTypes.AUDIO_FLAC:null,null,null,null,OfflineDownload.quality(local),song.optString("platform"),"",false,false);
+                isFlacFile(local.audio())?MimeTypes.AUDIO_FLAC:null,null,null,null,OfflineDownload.quality(local),song.optString("platform"),"",false,false,true);
             String origin=PlaybackSources.originalPlatform(song),active=activePlatform();
             boolean follows=PlaybackSources.followsActiveOfficial(song,source,!owner.equals("guest")),cross=follows&&!active.equals(origin);
             JSONObject official=song;
@@ -1649,7 +1705,7 @@ public class PlaybackService extends Service {
                     var v=PlaybackSources.resolveAccountAudio(song,source,active,follows?active:origin,q,epoch,api,qqAuth,extraAuth,strict);
                     if(v!=null&&(!strict||meetsTier(v.quality(),tier)))return new PreparedAudio(v.url(),false,
                         "flac".equalsIgnoreCase(v.format())?MimeTypes.AUDIO_FLAC:null,v.headers()==null?null:v.headers().get("Referer"),
-                        v.playbackCookie(),null,v.quality(),v.platform(),"",true,false);
+                        v.playbackCookie(),null,v.quality(),v.platform(),"",true,false,false);
                 }catch(Exception ignored){}
                 if(source.allowsCustom()&&customSources!=null&&mix==this)try{
                     var l=customSources.acquireAudio(song,q,owner,null,api,qqAuth,extraAuth);
@@ -1658,7 +1714,7 @@ public class PlaybackService extends Service {
                         if(!strict||meetsTier(v.quality(),tier)){
                             lease=l;
                             return new PreparedAudio(Uri.fromFile(v.file()).toString(),true,v.flac()?MimeTypes.AUDIO_FLAC:null,
-                                null,null,null,v.quality(),v.script(),v.platform(),true,false);
+                                null,null,null,v.quality(),v.script(),v.platform(),true,false,false);
                         }
                         l.close();
                     }
@@ -1812,9 +1868,14 @@ public class PlaybackService extends Service {
         if(m.startRate!=1&&Math.abs(player.getPlaybackParameters().speed-1f)>0.001f)player.setPlaybackSpeed(1f);
         PreparedAudio a=m.audio;
         servedQuality=a.quality();servedPlatform=a.platform();servedSourcePlatform=a.sourcePlatform();
-        borrowedPlatform=a.borrowed();playedLocal=a.local();
+        borrowedPlatform=a.borrowed();playedLocal=a.offlineDownload();
         lastPlayedUrl=a.url();lastPlayedMime=a.mime();lastPlayedQuality=servedQuality;
         lastPlayedCacheKey=a.cacheKey();lastPlayedTrackId=m.song.optLong("id");
+        boolean promotedCustom=(a.sourcePlatform()!=null && !a.sourcePlatform().isEmpty()) || m.lease!=null;
+        activeStream=lastPlayedTrackId>0
+                ? new ActivePlaybackStream(lastPlayedTrackId,a.url(),a.local(),a.mime(),a.referer(),a.cookie(),
+                        servedQuality,servedPlatform,a.preview(),promotedCustom)
+                : null;
         listenDeck(player,generation,0,a.borrowed());
         prepared=true;loading=false;error="";lastPlaying=false;
         applyVolume();

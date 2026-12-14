@@ -62,6 +62,7 @@ public struct IOSMainWindow: View {
         gatedBody
             .tint(Theme.accent)
             .preferredColorScheme(settings.appearance.colorScheme)
+            .environment(\.dynamicTypeSize, settings.uiDynamicTypeSize)
     }
 
     private var gatedBody: some View {
@@ -75,6 +76,7 @@ public struct IOSMainWindow: View {
             .environmentObject(artworkStore)
             .tint(Theme.accent)
             .preferredColorScheme(settings.appearance.colorScheme)
+            .environment(\.dynamicTypeSize, settings.uiDynamicTypeSize)
             .environment(\.openLogin, { showLogin = true })
             .environment(\.presentSettingsSheet, { showSettings = true })
             .environment(\.openSearch, openSearch)
@@ -1534,6 +1536,24 @@ struct IOSLibraryView: View {
     }
 
 
+    private func isLibraryRowVisible(_ key: String) -> Bool {
+        switch key {
+        case "liked": return account.likedSongsPlaylist != nil
+        case "daily": return account.activePlatform != .qishui
+        case "recents", "rank", "collections", "downloads": return true
+        case "cloud": return account.activePlatform == .netease || account.activePlatform == .kugou
+        default: return false
+        }
+    }
+
+    private func isQQLibraryRowVisible(_ key: String) -> Bool {
+        switch key {
+        case "liked": return qqAuth.likedPlaylist != nil
+        case "daily", "recents", "rank", "collections", "downloads": return true
+        default: return false
+        }
+    }
+
     @ViewBuilder
     private func libraryRow(_ key: String) -> some View {
         switch key {
@@ -1560,10 +1580,8 @@ struct IOSLibraryView: View {
                 Label("最近播放", systemImage: "clock.fill")
             }
         case "rank":
-            if account.activePlatform != .qishui && account.activePlatform != .bodian {
-                NavigationLink(value: Destination.listeningRank) {
-                    Label("听歌排行", systemImage: "chart.bar.xaxis")
-                }
+            NavigationLink(value: Destination.listeningRank) {
+                Label("听歌排行", systemImage: "chart.bar.xaxis")
             }
         case "collections":
             NavigationLink(value: Destination.collections) {
@@ -2056,15 +2074,14 @@ struct IOSLibraryView: View {
             }
 
             if !account.hasAuthCookie && qqAuth.isLoggedIn {
-                if columns != .right {
+                let visibleQQRows = libraryRowOrder.filter(isQQLibraryRowVisible)
+                if columns != .right, !visibleQQRows.isEmpty {
                     Section("我的音乐") {
-                        ForEach(libraryRowOrder, id: \.self) { key in
+                        ForEach(visibleQQRows, id: \.self) { key in
                             switch key {
                             case "liked":
                                 if libraryShowsLiked, let liked = qqAuth.likedPlaylist {
-                                    NavigationLink {
-                                        QQPlaylistDetailView(playlist: liked)
-                                    } label: {
+                                    NavigationLink(value: Destination.createdQQPlaylist(liked)) {
                                         HStack {
                                             Label {
                                                 Text("我喜欢的音乐")
@@ -2152,9 +2169,7 @@ struct IOSLibraryView: View {
                 if columns != .left, libraryShowsCollectedPlaylists, !qqAuth.collectedPlaylists.isEmpty {
                     Section("收藏的歌单") {
                         ForEach(qqAuth.collectedPlaylists) { playlist in
-                            NavigationLink {
-                                QQPlaylistDetailView(playlist: playlist)
-                            } label: {
+                            NavigationLink(value: Destination.createdQQPlaylist(playlist)) {
                                 HStack(spacing: 12) {
                                     CachedAsyncImage(url: URL(string: playlist.coverURL), animated: false)
                                         .frame(width: 40, height: 40)
@@ -2176,9 +2191,10 @@ struct IOSLibraryView: View {
             }
 
             if account.hasAuthCookie || extraAuth.isLoggedIn {
-                if columns != .right {
+                let visibleMusicRows = libraryRowOrder.filter(isLibraryRowVisible)
+                if columns != .right, !visibleMusicRows.isEmpty {
                     Section("我的音乐") {
-                        ForEach(libraryRowOrder, id: \.self) { key in
+                        ForEach(visibleMusicRows, id: \.self) { key in
                             libraryRow(key)
                         }
                         .font(.system(size: libraryMusicSize))
@@ -2388,6 +2404,7 @@ private struct LyricStripPill: View {
     var morphing: Bool = false
     var body: some View {
         content
+            .environment(\.dynamicTypeSize, .large)
             .frame(height: 64)
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .combine)
@@ -2415,7 +2432,11 @@ private struct LyricStripPill: View {
                     // 播放页盖在上面 / 没在播：换排检测没必要跑。
                     guard !player.showNowPlaying, player.isPlaying else { return }
                     let k = cursor
-                    if k != cursorIndex { cursorIndex = k }
+                    if k != cursorIndex {
+                        withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.36)) {
+                            cursorIndex = k
+                        }
+                    }
                 }
                 .onChange(of: player.currentTrack?.id) { _ in cursorIndex = 0 }
         }
@@ -2425,11 +2446,11 @@ private struct LyricStripPill: View {
         "\(player.currentTrack?.id ?? -1)|\(player.lyrics?.lines.count ?? 0)|\(Int(width.rounded()))|\(lyricsFontName)"
     }
 
-    /// 视口两排：当前排 + 下一排；当前排换到下一排时整体上移一行。
+    /// 视口两排：当前排 + 下一排；当前排换到下一排时整体上移一行（纯位移平移，不闪烁）。
     private var track: some View {
         let k = cursorIndex
-        let from = max(0, min(k - 1, max(0, rows.count - 3)))
-        let to = min(rows.count - 1, from + 2)
+        let from = max(0, k - 2)
+        let to = min(rows.count - 1, k + 2)
         let visible = (from <= to && !rows.isEmpty) ? Array(rows[from...to]) : []
         return ZStack(alignment: .top) {
             if rows.isEmpty {
@@ -2439,22 +2460,21 @@ private struct LyricStripPill: View {
                     .frame(maxWidth: .infinity, alignment: rowAlignment)
                     .frame(height: Self.rowHeight * 2, alignment: .center)
             } else {
-                VStack(spacing: 0) {
+                ZStack(alignment: .top) {
                     ForEach(visible) { row in
                         rowView(row, isCurrent: row.index == k)
                             .frame(maxWidth: .infinity, alignment: rowAlignment)
                             .frame(height: Self.rowHeight, alignment: rowAlignment)
+                            .offset(y: CGFloat(row.index) * Self.rowHeight)
+                            .transaction { $0.animation = nil }
                     }
                 }
-                .modifier(SlideOffset(k: CGFloat(k - from), height: Self.rowHeight))
-                .frame(maxHeight: .infinity, alignment: .top)
+                .modifier(SlideOffset(k: CGFloat(k), height: Self.rowHeight))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
         .frame(height: Self.rowHeight * 2, alignment: .top)
         .clipped()
-        // 只画三排（当前 ±1），换排时内容整体换掉；不再做整列位移动画
-        // （窗口化之后位移动画等于不动，留着只会多一条 0.34s 的无效事务）。
-
     }
 
     /// 最后一个 `start <= 播放时间` 的排；和安卓的 `k` 一致。

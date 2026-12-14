@@ -63,7 +63,6 @@ struct DailySongsView: View {
             PlayerClearanceSpacer()
         }
         .navigationTitle(title)
-        .compatInlineNavigationTitle()
         .task { await load() }
     }
 

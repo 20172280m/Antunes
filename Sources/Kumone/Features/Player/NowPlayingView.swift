@@ -74,6 +74,7 @@ struct NowPlayingView: View {
     @State private var showsVolumeControl = false
     /// 底部「评论区」按钮弹出的评论面板。
     @State private var bottomCommentsTrack: Track?
+    @State private var suppressLyricsTapUntil = Date.distantPast
     #endif
 
     var body: some View {
@@ -341,7 +342,7 @@ struct NowPlayingView: View {
 
     #if os(iOS)
     private var currentArtworkURL: URL? {
-        player.currentTrack?.album.picUrl?.resizedImageURL(768)
+        player.currentTrack?.album.picUrl?.resizedImageURL(1200)
     }
 
     private func loadArtwork() async {
@@ -438,7 +439,7 @@ struct NowPlayingView: View {
                 if let track = player.currentTrack {
                     let liked = account.isLiked(track.id)
                     circleButton(icon: liked ? "heart.fill" : "heart", size: 15, tint: liked ? Theme.heartColor : nil) {
-                        Task { await account.toggleLike(trackID: track.id) }
+                        Task { await account.toggleLike(track: track) }
                     }
                     .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
                 } else {
@@ -558,7 +559,7 @@ struct NowPlayingView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.95)))
                 } else {
                     #if os(iOS)
-                    NowPlayingLyricsPager(isShown: true, horizontalInset: 32) {
+                    NowPlayingLyricsPager(isShown: true, horizontalInset: 32, suppressLyricsTapUntil: $suppressLyricsTapUntil) {
                         IOSImmersiveLyricsColumn()
                             .contentShape(Rectangle())
                             .onTapGesture { handleImmersiveLyricsTap() }
@@ -614,7 +615,7 @@ struct NowPlayingView: View {
             Spacer().frame(height: 44)
             if showLyricsOnMobile {
                 #if os(iOS)
-                NowPlayingLyricsPager(isShown: true, horizontalInset: 16) {
+                NowPlayingLyricsPager(isShown: true, horizontalInset: 16, suppressLyricsTapUntil: $suppressLyricsTapUntil) {
                     lyricsColumn
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -690,7 +691,7 @@ struct NowPlayingView: View {
                     .allowsHitTesting(showsExpandedArtwork)
                     .accessibilityHidden(!showsExpandedArtwork)
 
-                NowPlayingLyricsPager(isShown: showLyricsOnMobile, horizontalInset: 32) {
+                NowPlayingLyricsPager(isShown: showLyricsOnMobile, horizontalInset: 32, suppressLyricsTapUntil: $suppressLyricsTapUntil) {
                     IOSImmersiveLyricsColumn(isVisible: showLyricsOnMobile)
                         .contentShape(Rectangle())
                         .onTapGesture { handleImmersiveLyricsTap() }
@@ -892,6 +893,7 @@ struct NowPlayingView: View {
 
     /// 点歌词：收起状态下先把操控区拿回来，展开状态下才回封面。
     private func handleImmersiveLyricsTap() {
+        guard Date() >= suppressLyricsTapUntil else { return }
         if transportCollapsed && settings.hideTransportWhilePlaying {
             registerControlsActivity()
             return
@@ -936,7 +938,13 @@ struct NowPlayingView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: 96)
             } else {
-                Color.clear.frame(height: 14)
+                if !showsMotionArtwork, motionCoverEnabled, case .downloading(let fraction) = motionCover.loadProgress {
+                    motionCoverProgressView(fraction, maxWidth: min(artworkDimension, 220))
+                        .padding(.top, 10)
+                        .transition(.opacity)
+                } else {
+                    Color.clear.frame(height: 14)
+                }
                 Spacer(minLength: 8)
                 MiniLyricsView(
                     isVisible: !showLyricsOnMobile,
@@ -947,6 +955,24 @@ struct NowPlayingView: View {
                 Spacer(minLength: 8)
             }
         }
+    }
+
+    @ViewBuilder
+    private func motionCoverProgressView(_ fraction: Double, maxWidth: CGFloat) -> some View {
+        let clamped = min(max(fraction, 0), 1)
+        HStack(spacing: 8) {
+            ProgressView(value: clamped, total: 1)
+                .progressViewStyle(.linear)
+                .tint(.white.opacity(0.9))
+                .frame(width: min(max(maxWidth - 88, 72), 132))
+            Text("动态封面 \(Int((clamped * 100).rounded()))%")
+                .font(.system(size: 11, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.78))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.white.opacity(0.1), in: Capsule())
     }
 
     private func immersiveArtworkSurface(isExpanded: Bool) -> some View {
@@ -971,6 +997,8 @@ struct NowPlayingView: View {
                 style: .continuous
             )
         )
+        .scaleEffect(isExpanded && !player.isPlaying ? 0.85 : 1.0)
+        .animation(.spring(response: 0.42, dampingFraction: 0.78), value: player.isPlaying)
         .shadow(
             color: .black.opacity(isExpanded ? 0.45 : 0.22),
             radius: isExpanded ? 36 : 10,
@@ -1028,7 +1056,7 @@ struct NowPlayingView: View {
                     .opacity(showLyricsOnMobile || motionCover.isReady(for: player.currentTrack) ? 0 : 1)
                     .allowsHitTesting(!showLyricsOnMobile)
 
-                NowPlayingLyricsPager(isShown: showLyricsOnMobile, horizontalInset: 32) {
+                NowPlayingLyricsPager(isShown: showLyricsOnMobile, horizontalInset: 32, suppressLyricsTapUntil: $suppressLyricsTapUntil) {
                     IOSMinimalLyricsColumn {
                         showLyricsOnMobile = false
                     }
@@ -1156,8 +1184,8 @@ struct NowPlayingView: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .shadow(color: .black.opacity(0.45), radius: shadowRadius, y: shadowRadius * 0.5)
         .animation(.easeIn(duration: 0.25), value: artworkImage != nil)
-        .scaleEffect(player.isPlaying ? 1 : 0.95)
-        .animation(AppAnimation.bouncy, value: player.isPlaying)
+        .scaleEffect(player.isPlaying ? 1 : 0.87)
+        .animation(.spring(response: 0.42, dampingFraction: 0.78), value: player.isPlaying)
     }
 
     private var trackMetaView: some View {
@@ -1271,7 +1299,7 @@ struct NowPlayingView: View {
                         icon: liked ? "heart.fill" : "heart",
                         size: 15, tint: liked ? Theme.heartColor : nil
                     ) {
-                        Task { await account.toggleLike(trackID: track.id) }
+                        Task { await account.toggleLike(track: track) }
                     }
                     .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
                 } else {
@@ -1638,6 +1666,7 @@ struct LyricMainText: View {
 #if os(iOS)
 private struct IOSImmersiveLyricsColumn: View {
     @Environment(\.playerBackdropInk) private var backdropInk
+    @Environment(\.isLyricsTapSuppressed) private var isLyricsTapSuppressed
     private var annotationInk: Color {
         #if os(iOS)
         if let backdropInk, !settings.playerFlowInk {
@@ -1797,6 +1826,7 @@ private struct IOSImmersiveLyricsColumn: View {
 
     private func lyricLine(_ line: LyricLine, isActive: Bool, flow: LyricFlowSlice? = nil) -> some View {
         Button {
+            guard !isLyricsTapSuppressed() else { return }
             player.seek(to: line.time)
         } label: {
             VStack(alignment: settings.lyricsAlignment.frameAlignment.horizontal, spacing: 5) {
@@ -1946,7 +1976,7 @@ private struct CompactTrackHeader: View {
                 let liked = account.isLiked(track.id)
                 HStack(spacing: 0) {
                     Button {
-                        Task { await account.toggleLike(trackID: track.id) }
+                        Task { await account.toggleLike(track: track) }
                     } label: {
                         Image(systemName: liked ? "heart.fill" : "heart")
                             .font(.system(size: 21, weight: .medium))
@@ -2209,7 +2239,13 @@ private struct CompactVolumeButtonAnchorKey: PreferenceKey {
 }
 
 private struct CompactSecondaryControls: View {
+    @Environment(\.playerBackdropInk) private var backdropInk
     @EnvironmentObject private var player: PlayerService
+
+    // 与歌词共用封面明暗判定，选中时保留平台强调色。
+    private var lightBackdrop: Bool { backdropInk == Color.black }
+    private var buttonInk: Color { (backdropInk ?? .white).opacity(0.72) }
+    private var selectedInk: Color { lightBackdrop ? Theme.accentDeep : Theme.accent }
     @Binding var showsVolumeControl: Bool
     let showsLyrics: Bool
     let showsQueue: Bool
@@ -2256,10 +2292,11 @@ private struct CompactSecondaryControls: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(isActive ? Theme.accent : .white.opacity(0.72))
-                .frame(width: 44, height: 44)
-                .background(.white.opacity(0.08), in: Circle())
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(isActive ? selectedInk : buttonInk)
+                .frame(width: 50, height: 50)
+                .compatGlass(interactive: true, in: Circle())
+                .environment(\.colorScheme, lightBackdrop ? .light : .dark)
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.pressable)
@@ -2282,6 +2319,7 @@ private struct Triangle: Shape {
 
 private struct IOSMinimalLyricsColumn: View {
     @Environment(\.playerBackdropInk) private var backdropInk
+    @Environment(\.isLyricsTapSuppressed) private var isLyricsTapSuppressed
     private var annotationInk: Color {
         #if os(iOS)
         if let backdropInk, !settings.playerFlowInk {
@@ -2326,6 +2364,7 @@ private struct IOSMinimalLyricsColumn: View {
                                             ? flowSlice(for: line.id, height: geometry.size.height)
                                             : nil
                                     ) {
+                                        guard !isLyricsTapSuppressed() else { return }
                                         guard let selectedIndex else {
                                             closeLyrics()
                                             return
@@ -2755,7 +2794,7 @@ private struct MinimalTrackInfoRow: View {
     private func favoriteButton(for track: Track) -> some View {
         let liked = account.isLiked(track.id)
         return Button {
-            Task { await account.toggleLike(trackID: track.id) }
+            Task { await account.toggleLike(track: track) }
         } label: {
             Image(systemName: liked ? "heart.fill" : "heart")
                 .font(.system(size: 22, weight: .medium))
@@ -2957,6 +2996,8 @@ private struct MinimalTransportControls: View {
 // MARK: - Scrubber (white-on-dark variant)
 
 struct NowPlayingScrubber: View {
+    var trackHeight: CGFloat = 4
+
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var account = AccountStore.shared
     @EnvironmentObject private var settings: SettingsManager
@@ -2973,7 +3014,7 @@ struct NowPlayingScrubber: View {
 
     var body: some View {
         VStack(spacing: 5) {
-            NowPlayingSeekControl(isDragging: $isDragging, dragProgress: $dragProgress)
+            NowPlayingSeekControl(isDragging: $isDragging, dragProgress: $dragProgress, trackHeight: trackHeight)
 
             HStack {
                 NowPlayingElapsedTime(isDragging: isDragging, dragProgress: dragProgress)
@@ -3334,6 +3375,7 @@ private struct NowPlayingSeekControl: View {
     @ObservedObject private var clock = PlayerService.shared.clock
     @Binding var isDragging: Bool
     @Binding var dragProgress: Double
+    var trackHeight: CGFloat = 4
     @State private var isHovering = false
 
     private var fraction: Double {
@@ -3348,10 +3390,10 @@ private struct NowPlayingSeekControl: View {
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(.white.opacity(0.25))
-                    .frame(height: 4)
+                    .frame(height: trackHeight)
                 Capsule()
                     .fill(.white)
-                    .frame(width: max(4, width * fraction), height: 4)
+                    .frame(width: max(trackHeight, width * fraction), height: trackHeight)
                 Circle()
                     .fill(.white)
                     .frame(width: thumbDiameter, height: thumbDiameter)
@@ -3376,7 +3418,7 @@ private struct NowPlayingSeekControl: View {
                     }
             )
         }
-        .frame(height: 14)
+        .frame(height: max(14, trackHeight + 10))
         .onHover { hovering in
             withAnimation(AppAnimation.quick) { isHovering = hovering }
         }
@@ -3494,7 +3536,7 @@ struct MiniLyricsView: View {
     }
 }
 
-private struct PlaybackSourceMenu: View {
+struct PlaybackSourceMenu: View {
     @ObservedObject private var playbackSources = PlaybackSources.shared
     @EnvironmentObject private var player: PlayerService
 

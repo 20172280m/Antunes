@@ -67,7 +67,7 @@ final class CustomSourceManager {
         "jyeffect", "viper_atmos", "atmos_2", "atmos_plus",
         "sky", "viper_tape", "master", "jymaster"
     );
-    private static final List<String> SEARCHABLE_PLATFORMS = Arrays.asList("wy", "tx", "kg");
+    private static final List<String> SEARCHABLE_PLATFORMS = Arrays.asList("wy", "tx", "kg", "kw");
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
     private static CustomSourceManager instance;
@@ -804,16 +804,22 @@ final class CustomSourceManager {
         }
         if (tokens.isEmpty()) tokens.addAll(List.of("128k", "320k", "flac", "flac24bit"));
         Collections.reverse(tokens);
-        List<ProbeRow> rows = new ArrayList<>();
+        List<String> candidateTokens = new ArrayList<>();
         for (String token : tokens) {
+            if (customTierRank(tokenToAntunesQuality(token)) <= maxRank) candidateTokens.add(token);
+        }
+        if (candidateTokens.isEmpty() && !tokens.isEmpty()) {
+            candidateTokens.add(tokens.get(tokens.size() - 1));
+        }
+        List<ProbeRow> rows = new ArrayList<>();
+        for (String token : candidateTokens) {
             if (Thread.currentThread().isInterrupted()) break;
-            if (customTierRank(tokenToAntunesQuality(token)) > maxRank) continue;
             try {
                 String url = runtime.musicUrl(platform, token, info);
                 VerifiedCandidate candidate = verifiedStream(url, duration, token, name, platform);
-                if (candidate == null || customTierRank(candidate.stream().quality) > maxRank) continue;
+                if (candidate == null) continue;
                 ProbeRow row = new ProbeRow(sourceId, token, candidate);
-                if (row.rank() > maxRank) continue;
+                if (!candidateTokens.equals(Collections.singletonList(tokens.get(tokens.size() - 1))) && row.rank() > maxRank) continue;
                 rows.add(row);
                 if (onVerified != null) onVerified.accept(row);
                 if (firstFoundOnly) break;
@@ -849,13 +855,20 @@ final class CustomSourceManager {
     }
 
     private static VerifiedCandidate verifiedStream(String url, long duration, String token, String source, String platform) {
+        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) return null;
         ProbeResult probe = probeAudio(url, duration);
-        // 只要求确认是音频；长度未知（chunked / 代理不回报长度）的合法流不能被判死。
-        if (!probe.ok || !probe.codaRecognized) return null;
+        if (probe.refused) return null;
         String declared = tokenToAntunesQuality(token);
         String served = (declared != null && !declared.isEmpty())
                 ? declared
                 : (probe.quality != null ? probe.quality : ("320k".equalsIgnoreCase(token) ? "exhigh" : "standard"));
+        if (!probe.ok || !probe.codaRecognized) {
+            boolean highTier = Arrays.asList("lossless", "hires", "jyeffect", "sky", "jymaster").contains(served);
+            boolean isFlac = url.toLowerCase(Locale.ROOT).contains(".flac") || highTier;
+            ResolvedStream fallback = new ResolvedStream(url, served, source, platform, isFlac, 0.0);
+            String fmt = isFlac ? "FLAC" : (url.toLowerCase(Locale.ROOT).contains(".m4a") ? "M4A" : "MP3");
+            return new VerifiedCandidate(fallback, served, -1L, fmt, 0.0);
+        }
         double kbps = probe.bps > 0 ? probe.bps / 1000.0
                 : (probe.byteCount > 0 && duration > 10_000 ? (probe.byteCount * 8.0) / duration : 0.0);
         ResolvedStream stream = new ResolvedStream(url, served, source, platform, probe.isFlac, kbps);
@@ -883,7 +896,10 @@ final class CustomSourceManager {
             String name = track.optString("name", "");
             String artist = PlaybackSources.artist(track);
             List<String> artists = PlaybackSources.artistNames(track);
-            String query = name + (artists.isEmpty() ? "" : " " + artists.get(0));
+            String rawQuery = name + (artists.isEmpty() ? "" : " " + artists.get(0));
+            String stripped = name.replaceAll("[（(\\[【][^）)\\]】]*[）)\\]】]", " ").replaceAll("\\s*[-–—]\\s*(?:live|remaster.*)$", "").trim();
+            String altQuery = stripped.isEmpty() ? rawQuery : (stripped + (artists.isEmpty() ? "" : " " + artists.get(0))).trim();
+            List<String> queries = altQuery.equals(rawQuery) ? Collections.singletonList(rawQuery) : Arrays.asList(rawQuery, altQuery);
             String album = "";
             JSONObject alObj = track.optJSONObject("album");
             if (alObj != null) album = alObj.optString("name", "");
@@ -897,13 +913,15 @@ final class CustomSourceManager {
                     return info;
                 }
                 if (api != null) {
-                    JSONObject res = api.request("/cloudsearch/pc", new JSONObject().put("s", query).put("type", 1).put("limit", 10).put("offset", 0).put("total", true), api.sessionEpoch()).optJSONObject("result");
-                    JSONArray songs = res != null ? res.optJSONArray("songs") : null;
-                    for (int i = 0; songs != null && i < songs.length(); i++) {
-                        JSONObject c = songs.optJSONObject(i);
-                        if (c != null && PlaybackSources.matches(track, c)) {
-                            info.put("songmid", String.valueOf(c.optLong("id")));
-                            return info;
+                    for (String query : queries) {
+                        JSONObject res = api.request("/cloudsearch/pc", new JSONObject().put("s", query).put("type", 1).put("limit", 10).put("offset", 0).put("total", true), api.sessionEpoch()).optJSONObject("result");
+                        JSONArray songs = res != null ? res.optJSONArray("songs") : null;
+                        for (int i = 0; songs != null && i < songs.length(); i++) {
+                            JSONObject c = songs.optJSONObject(i);
+                            if (c != null && PlaybackSources.matches(track, c)) {
+                                info.put("songmid", String.valueOf(c.optLong("id")));
+                                return info;
+                            }
                         }
                     }
                 }
@@ -914,16 +932,19 @@ final class CustomSourceManager {
                 String mediaMid = "qq".equals(origin) ? track.optString("mediaMid", "") : "";
                 long songId = "qq".equals(origin) ? track.optLong("id", 0L) : 0L;
                 if (mid.isEmpty() && qqAuth != null) {
-                    JSONObject res = qqAuth.search(query, 1, 10).optJSONObject("result");
-                    JSONArray songs = res != null ? res.optJSONArray("songs") : null;
-                    for (int i = 0; songs != null && i < songs.length(); i++) {
-                        JSONObject c = songs.optJSONObject(i);
-                        if (c != null && PlaybackSources.matches(track, c)) {
-                            mid = c.optString("mid", "");
-                            mediaMid = c.optString("mediaMid", mid);
-                            songId = c.optLong("id", 0L);
-                            break;
+                    for (String query : queries) {
+                        JSONObject res = qqAuth.search(query, 1, 10).optJSONObject("result");
+                        JSONArray songs = res != null ? res.optJSONArray("songs") : null;
+                        for (int i = 0; songs != null && i < songs.length(); i++) {
+                            JSONObject c = songs.optJSONObject(i);
+                            if (c != null && PlaybackSources.matches(track, c)) {
+                                mid = c.optString("mid", "");
+                                mediaMid = c.optString("mediaMid", mid);
+                                songId = c.optLong("id", 0L);
+                                break;
+                            }
                         }
+                        if (!mid.isEmpty()) break;
                     }
                 }
                 if (mid.isEmpty()) return null;
@@ -936,15 +957,18 @@ final class CustomSourceManager {
                 String hash = "kugou".equals(origin) ? track.optString("kugouHash", "") : "";
                 String aa = "kugou".equals(origin) ? track.optString("kugouAlbumAudioId", "") : "";
                 if (hash.isEmpty() && extraAuth != null) {
-                    JSONObject res = extraAuth.search(query, 1, 10, "kugou");
-                    JSONArray songs = res != null ? res.optJSONArray("songs") : null;
-                    for (int i = 0; songs != null && i < songs.length(); i++) {
-                        JSONObject c = songs.optJSONObject(i);
-                        if (c != null && PlaybackSources.matches(track, c)) {
-                            hash = c.optString("kugouHash", "");
-                            aa = c.optString("kugouAlbumAudioId", "");
-                            break;
+                    for (String query : queries) {
+                        JSONObject res = extraAuth.search(query, 1, 10, "kugou");
+                        JSONArray songs = res != null ? res.optJSONArray("songs") : null;
+                        for (int i = 0; songs != null && i < songs.length(); i++) {
+                            JSONObject c = songs.optJSONObject(i);
+                            if (c != null && PlaybackSources.matches(track, c)) {
+                                hash = c.optString("kugouHash", "");
+                                aa = c.optString("kugouAlbumAudioId", "");
+                                break;
+                            }
                         }
+                        if (!hash.isEmpty()) break;
                     }
                 }
                 if (hash.isEmpty()) return null;
@@ -954,8 +978,21 @@ final class CustomSourceManager {
                 return info;
             }
             if ("kw".equals(platform)) {
-                if (!"bodian".equals(origin)) return null;
-                String rid = track.optString("musicId", String.valueOf(track.optLong("id", 0L)));
+                String rid = "bodian".equals(origin) ? track.optString("musicId", String.valueOf(track.optLong("id", 0L))) : "";
+                if ((rid.isEmpty() || "0".equals(rid)) && extraAuth != null) {
+                    for (String query : queries) {
+                        JSONObject res = extraAuth.search(query, 1, 10, "bodian");
+                        JSONArray songs = res != null ? res.optJSONArray("songs") : null;
+                        for (int i = 0; songs != null && i < songs.length(); i++) {
+                            JSONObject c = songs.optJSONObject(i);
+                            if (c != null && PlaybackSources.matches(track, c)) {
+                                rid = c.optString("musicId", String.valueOf(c.optLong("id", 0L)));
+                                if (!rid.isEmpty() && !"0".equals(rid)) break;
+                            }
+                        }
+                        if (!rid.isEmpty() && !"0".equals(rid)) break;
+                    }
+                }
                 if (rid.isEmpty() || "0".equals(rid)) return null;
                 info.put("songmid", rid);
                 return info;
@@ -1097,7 +1134,7 @@ final class CustomSourceManager {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(8000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
             if (ranged) conn.setRequestProperty("Range", "bytes=0-41");
             int code = conn.getResponseCode();
             if (ranged && (code == 400 || code == 403 || code == 405 || code == 416)) {
@@ -1140,8 +1177,18 @@ final class CustomSourceManager {
             } else {
                 total = conn.getContentLengthLong();
             }
-            boolean isFlac = read >= 4 && header[0] == 'f' && header[1] == 'L' && header[2] == 'a' && header[3] == 'C';
-            boolean isMp4 = read >= 8 && header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p';
+            boolean hasFlacTag = false;
+            for (int i = 0; i <= read - 4; i++) {
+                if (header[i] == 'f' && header[i + 1] == 'L' && header[i + 2] == 'a' && header[i + 3] == 'C') {
+                    hasFlacTag = true;
+                    break;
+                }
+            }
+            boolean isFlac = hasFlacTag || (ct != null && ct.toLowerCase(Locale.ROOT).contains("flac"));
+            boolean isMp4 = (read >= 8 && header[4] == 'f' && header[5] == 't' && header[6] == 'y' && header[7] == 'p')
+                    || (read >= 2 && (header[0] & 0xff) == 0xff && (header[1] & 0xf6) == 0xf0);
+            boolean isOgg = read >= 4 && header[0] == 'O' && header[1] == 'g' && header[2] == 'g' && header[3] == 'S';
+            boolean isWav = read >= 4 && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F';
             double seconds = durationMs / 1000.0;
             if (total > 0 && seconds > 10) {
                 double bps = (total * 8.0) / seconds;
@@ -1159,7 +1206,8 @@ final class CustomSourceManager {
             out.isFlac = isFlac;
             out.isMp4 = isMp4;
             out.byteCount = total;
-            out.codaRecognized = isFlac || isMp4 || (read >= 3 && header[0] == 'I' && header[1] == 'D' && header[2] == '3')
+            out.codaRecognized = isFlac || isMp4 || isOgg || isWav
+                    || (read >= 3 && header[0] == 'I' && header[1] == 'D' && header[2] == '3')
                     || (read >= 2 && (header[0] & 0xff) == 0xff && (header[1] & 0xe0) == 0xe0 && (header[1] & 0x06) != 0);
             if (isFlac) {
                 if (read == 42 && (header[4] & 0x7f) == 0 && header[5] == 0 && header[6] == 0 && header[7] == 34) {
@@ -1439,7 +1487,7 @@ final class CustomSourceManager {
                     byte[] input = Base64.decode(dataB64, Base64.DEFAULT);
                     byte[] keyBytes = Base64.decode(keyB64, Base64.DEFAULT);
                     boolean isCbc = mode != null && mode.toLowerCase(Locale.ROOT).contains("cbc");
-                    Cipher cipher = Cipher.getInstance(isCbc ? "AES/CBC/PKCS5Padding" : "AES/ECB/NoPadding");
+                    Cipher cipher = Cipher.getInstance(isCbc ? "AES/CBC/PKCS5Padding" : "AES/ECB/PKCS5Padding");
                     SecretKeySpec ks = new SecretKeySpec(keyBytes, "AES");
                     if (isCbc) {
                         byte[] iv = (ivB64 != null && !ivB64.isEmpty()) ? Base64.decode(ivB64, Base64.DEFAULT) : new byte[16];
@@ -1631,7 +1679,7 @@ final class CustomSourceManager {
         + "    cb(null, response, response.body);\n"
         + "  };\n"
         + "  const EVENT_NAMES = { request:'request', inited:'inited', updateAlert:'updateAlert' };\n"
-        + "  const PLATFORMS = ['kw','kg','tx','wy','mg'];\n"
+        + "  const PLATFORMS = ['kw','kg','tx','wy','mg','qs','qsvip'];\n"
         + "  let requestHandler = null, isInited = false, isAlerted = false;\n"
         + "  const handleInited = (info) => {\n"
         + "    const sources = {}, declared = (info && info.sources) || {};\n"
@@ -1647,8 +1695,10 @@ final class CustomSourceManager {
         + "    try {\n"
         + "      Promise.resolve(requestHandler.call(globalThis.lx, { source, action, info })).then(result => {\n"
         + "        if (action !== 'musicUrl') throw new Error('Unsupported action');\n"
-        + "        if (typeof result !== 'string' || result.length > 4096 || !/^https?:/i.test(result)) throw new Error('Invalid music URL');\n"
-        + "        send('reply', { id, ok:true, url:result });\n"
+        + "        const raw = typeof result === 'string' ? result : (result && typeof result === 'object' ? (result.url || (result.data && result.data.url) || result.playUrl || result.music_url) : null);\n"
+        + "        const addr = typeof raw === 'string' ? raw.trim() : '';\n"
+        + "        if (!addr || addr.length > 4096 || !/^https?:/i.test(addr)) throw new Error('Invalid music URL');\n"
+        + "        send('reply', { id, ok:true, url:addr });\n"
         + "      }).catch(fail);\n"
         + "    } catch (err) { fail(err); }\n"
         + "  };\n"

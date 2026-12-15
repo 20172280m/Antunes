@@ -52,6 +52,11 @@ actor ImageCache {
         if let cached = memory.object(forKey: memoryKey) {
             return cached
         }
+        if url.isFileURL, url.deletingLastPathComponent().lastPathComponent == "LocalPlaylistCovers" {
+            guard let data = try? Data(contentsOf: url), let image = PlatformImage(data: data) else { return nil }
+            remember(image, for: memoryKey)
+            return image
+        }
         let key = Self.cacheKey(for: url)
         let requestGeneration = generation
         // The exact file, decoded once: it is both the preview and the answer.

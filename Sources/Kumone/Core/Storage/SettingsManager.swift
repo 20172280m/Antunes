@@ -1,4 +1,7 @@
 import Combine
+#if os(iOS)
+import AVFAudio
+#endif
 import SwiftUI
 
 /// 主歌词页的对齐方式：整行文字靠左 / 居中 / 靠右。
@@ -348,6 +351,7 @@ final class SettingsManager: ObservableObject {
         /// (liked,daily,recents,collections,downloads,cloud,rank) and 主页板块
         /// (home,explore,fm,search,library). Rollback: remove this key or reorder in Settings.
         static let sectionOrderV2Migrated = "settings.sectionOrderV2Migrated"
+        static let localPlaylistsInLibraryMigrated = "settings.localPlaylistsInLibraryMigrated"
         static let showSearch = "settings.showSearch"
         static let showLikedInCreated = "settings.showLikedInCreatedPlaylists"
         static let searchOffMigrated = "settings.searchOffMigrated"
@@ -355,6 +359,7 @@ final class SettingsManager: ObservableObject {
         static let nowPlayingMode = "settings.nowPlayingMode"
         static let landscapeNowPlayingStyle = "settings.landscapeNowPlayingStyle"
         static let motionCoverEnabled = "player.motionCoverEnabled"
+        static let appleMusicPlayerEnabled = "player.appleMusicPlayerEnabled"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
         static let showTranslation = "settings.showLyricsTranslation"
         static let showRomaji = "settings.showLyricsRomaji"  // migrated to `annotation`
@@ -389,6 +394,7 @@ final class SettingsManager: ObservableObject {
         static let outputDevice = "settings.outputDeviceUID"
         #endif
         static let desktopLyricsCentered = "settings.desktopLyricsCentered"
+        static let allowConcurrentPlayback = "settings.allowConcurrentPlayback"
         static let autoResumeOnLaunch = "settings.autoResumeOnLaunch"
         static let autoResumeSkipsUserPause = "settings.autoResumeSkipsUserPause"
         /// 上一次退出时播放器是否正在播放：用来区分「用户主动暂停」与「被系统终止」。
@@ -667,6 +673,10 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(motionCoverEnabled, forKey: Keys.motionCoverEnabled) }
     }
 
+    @Published var appleMusicPlayerEnabled: Bool {
+        didSet { UserDefaults.standard.set(appleMusicPlayerEnabled, forKey: Keys.appleMusicPlayerEnabled) }
+    }
+
     /// 歌词字号倍率。1 是设计基准，拖动条在 `lyricsScaleRange` 内无级调整。
     static let lyricsScaleRange: ClosedRange<Double> = 0.7...1.6
     @Published var lyricsScale: Double {
@@ -692,6 +702,23 @@ final class SettingsManager: ObservableObject {
     @Published var showDesktopLyrics: Bool {
         didSet { UserDefaults.standard.set(showDesktopLyrics, forKey: Keys.desktopLyrics) }
     }
+
+    #if os(iOS)
+    @Published private(set) var allowConcurrentPlayback: Bool
+
+    func setConcurrentPlayback(_ enabled: Bool) {
+        guard enabled != allowConcurrentPlayback else { return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default,
+                options: enabled ? [.mixWithOthers] : [])
+            allowConcurrentPlayback = enabled
+            UserDefaults.standard.set(enabled, forKey: Keys.allowConcurrentPlayback)
+        } catch {
+            // 系统拒绝切换时保留上次生效的选项。
+            return
+        }
+    }
+    #endif
 
     /// 冷启动后自动接着播上一次被终止时的曲目与进度。默认关闭：
     /// 一打开 App 就出声是会影响别人的行为，得用户自己在设置里打开。
@@ -855,7 +882,7 @@ final class SettingsManager: ObservableObject {
         "tabOrder", "startTab", "bottomBarLyrics", "lyricBarAlignment",
         "tabBarShowsLabels", "librarySearchButton",
         "libraryOrder", "libraryShowsCreatedPlaylists", "libraryShowsCollectedPlaylists",
-        "libraryShowsLiked", "libraryShowsDaily", "libraryShowsRecents", "libraryShowsRank",
+        "libraryShowsLiked", "libraryShowsLocalPlaylists", "libraryShowsDaily", "libraryShowsRecents", "libraryShowsRank",
         "libraryShowsCollections", "libraryShowsDownloads", "libraryShowsCloud",
         "collectionCoverStyle", "collectionCoverStyleLandscape",
         HomeFeed.hiddenSectionsKey,
@@ -975,10 +1002,11 @@ final class SettingsManager: ObservableObject {
             "showLikedInCreated": false,
             "tabOrder": "home,explore,fm,search,library",
             "startTab": "library",
-            "libraryOrder": "liked,daily,recents,collections,downloads,cloud,rank",
+            "libraryOrder": "liked,localPlaylists,daily,recents,collections,downloads,cloud,rank",
             "libraryShowsCreatedPlaylists": true,
             "libraryShowsCollectedPlaylists": true,
             "libraryShowsLiked": true,
+            "libraryShowsLocalPlaylists": true,
             "libraryShowsDaily": true,
             "libraryShowsRecents": true,
             "libraryShowsRank": true,
@@ -1179,7 +1207,7 @@ final class SettingsManager: ObservableObject {
         if defaults.object(forKey: Keys.sectionOrderV2Migrated) == nil {
             let newTabOrder = "home,explore,fm,search,library"
             let oldTabOrder = "home,explore,library,search"
-            let newLibraryOrder = "liked,daily,recents,collections,downloads,cloud,rank"
+            let newLibraryOrder = "liked,localPlaylists,daily,recents,collections,downloads,cloud,rank"
             let oldLibraryOrder = "liked,daily,recents,rank,collections,downloads,cloud"
             if let curTab = defaults.string(forKey: "tabOrder"), curTab == oldTabOrder {
                 defaults.set(newTabOrder, forKey: "tabOrder")
@@ -1209,6 +1237,43 @@ final class SettingsManager: ObservableObject {
             }
             #endif
             defaults.set(true, forKey: Keys.sectionOrderV2Migrated)
+        }
+        if defaults.object(forKey: Keys.localPlaylistsInLibraryMigrated) == nil {
+            func insertingLocalPlaylists(in raw: String) -> String {
+                var keys = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                guard !keys.contains("localPlaylists") else { return raw }
+                if let idx = keys.firstIndex(of: "liked") {
+                    keys.insert("localPlaylists", at: idx + 1)
+                } else {
+                    keys.insert("localPlaylists", at: 0)
+                }
+                return keys.joined(separator: ",")
+            }
+            if let curLib = defaults.string(forKey: "libraryOrder"), !curLib.isEmpty {
+                defaults.set(insertingLocalPlaylists(in: curLib), forKey: "libraryOrder")
+            } else {
+                defaults.set("liked,localPlaylists,daily,recents,collections,downloads,cloud,rank", forKey: "libraryOrder")
+            }
+            if defaults.object(forKey: "libraryShowsLocalPlaylists") == nil {
+                defaults.set(true, forKey: "libraryShowsLocalPlaylists")
+            }
+            #if os(iOS)
+            if var all = defaults.dictionary(forKey: Self.accountSectionsKey) as? [String: [String: Any]] {
+                var changed = false
+                for (k, var snap) in all {
+                    if let lib = snap["libraryOrder"] as? String, !lib.isEmpty {
+                        let next = insertingLocalPlaylists(in: lib)
+                        if next != lib {
+                            snap["libraryOrder"] = next
+                            all[k] = snap
+                            changed = true
+                        }
+                    }
+                }
+                if changed { defaults.set(all, forKey: Self.accountSectionsKey) }
+            }
+            #endif
+            defaults.set(true, forKey: Keys.localPlaylistsInLibraryMigrated)
         }
         // 「我的」是兜底板块：只要还有别的板块开着，它就必须是开的（老数据里可能存成非法组合）。
         if !vLibrary && (vHome || vExplore || vFM || vSearch) { showLibrary = true }
@@ -1253,6 +1318,7 @@ final class SettingsManager: ObservableObject {
             Self.uiFontScaleRange.upperBound
         )
         motionCoverEnabled = defaults.object(forKey: Keys.motionCoverEnabled) as? Bool ?? false
+        appleMusicPlayerEnabled = defaults.object(forKey: Keys.appleMusicPlayerEnabled) as? Bool ?? false
         lyricsScale = min(
             max(defaults.object(forKey: Keys.lyricsScale) as? Double ?? 1, Self.lyricsScaleRange.lowerBound),
             Self.lyricsScaleRange.upperBound
@@ -1284,6 +1350,9 @@ final class SettingsManager: ObservableObject {
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
         // 自动续播默认关；「主动暂停就不续」默认开——这条是新功能的默认语义，
         // 用户打开自动续播时不必再想一遍「我上次是暂停还是被杀掉」。
+        #if os(iOS)
+        allowConcurrentPlayback = defaults.bool(forKey: Keys.allowConcurrentPlayback)
+        #endif
         autoResumeOnLaunch = defaults.object(forKey: Keys.autoResumeOnLaunch) as? Bool ?? false
         autoResumeSkipsUserPause =
             defaults.object(forKey: Keys.autoResumeSkipsUserPause) as? Bool ?? true
@@ -1494,9 +1563,22 @@ enum PlaybackTrackMatch {
         return names
     }
 
+    nonisolated static func strippedTitle(_ value: String) -> String {
+        var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        trimmed = trimmed.replacingOccurrences(of: #"[（(\[【][^）)\]】]*[）)\]】]"#, with: " ", options: .regularExpression)
+        trimmed = trimmed.replacingOccurrences(of: #"\s*-\s*(?:live|remaster(?:ed)?(?:\s*\d*)?|acoustic|ver\.?|version|专辑版|现场版|伴奏|纯音乐).*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     nonisolated private static func sameTitle(_ actual: String, _ candidate: String) -> Bool {
         let a = key(actual), b = key(candidate)
         if a == b { return true }
+        let ba = key(strippedTitle(actual)), bb = key(strippedTitle(candidate))
+        if !ba.isEmpty, ba == bb {
+            let tags = ["remix", "dj", "instrumental", "karaoke", "伴奏", "纯音乐", "cover", "翻唱", "女声版", "男声版", "片段"]
+            let sameVersionFlags = !tags.contains { a.contains($0) != b.contains($0) }
+            if sameVersionFlags { return true }
+        }
         let (shorter, longer) = a.count <= b.count ? (a, b) : (b, a)
         guard shorter.count >= 4, longer.contains(shorter) else { return false }
         // 候选多出 remix / dj / 伴奏 / cover 这类版本标记时不是同一首，避免借到别的版本。

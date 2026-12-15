@@ -320,7 +320,8 @@ final class QishuiMusicAPI: ObservableObject {
         if let verificationHandler {
             try await verificationHandler(decision)
         } else {
-            guard let transport = passportSession else { throw QishuiPassportError.verificationUnavailable }
+            let transport = passportSession ?? QishuiPassportSession()
+            passportSession = transport
             verificationWebView = transport.verificationView
             defer { verificationWebView = nil }
             do {
@@ -1201,7 +1202,7 @@ final class QishuiMusicAPI: ObservableObject {
         if raw.hasPrefix("//") { raw = "https:" + raw }
         if raw.contains("douyinpic.com/") {
             return raw.replacingOccurrences(
-                of: #"-resize:(?:[1-5]\d{2}):(?:[1-5]\d{2})"#,
+                of: #"-resize:\d{2,3}:\d{2,3}"#,
                 with: "-resize:960:960",
                 options: .regularExpression
             )

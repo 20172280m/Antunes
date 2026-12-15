@@ -16,6 +16,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 public class MainActivity extends Activity {
+    private final MobileUpdater mobileUpdater = new MobileUpdater(this);
     android.widget.FrameLayout rootContainer;
     WebView web;
     WebView qqEmbeddedWeb;
@@ -77,6 +78,7 @@ public class MainActivity extends Activity {
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,cb);
         }
         web.loadUrl("https://app.kumone.local/");
+        if (saved == null) mobileUpdater.check(false);
         ui.post(tick);
     }
     private android.webkit.ValueCallback<android.net.Uri[]> webFileChooserCallback;
@@ -577,6 +579,26 @@ public class MainActivity extends Activity {
                         result=new JSONObject().put("playlists",other).put("count",other.length()).put("accounts",accounts).put("errors",errs.toString());
                         break;
                     }
+                    case "otherAccountPlaylistTracks": {
+                        String p = a.optString("platform", "");
+                        String aid = a.optString("accountId", "");
+                        boolean adding = a.optBoolean("add", true);
+                        if ("netease".equals(p)) {
+                            long pid = 0L;
+                            JSONObject pl = a.optJSONObject("playlist");
+                            try { pid = Long.parseLong(pl != null ? pl.optString("id", "0") : "0"); } catch (Exception ignored) {}
+                            result = api.otherAccountModifyPlaylist(aid, pid, a.optJSONArray("songIds"), adding);
+                        } else if ("qq".equals(p)) {
+                            JSONObject pl = a.optJSONObject("playlist");
+                            int dirid = pl != null ? pl.optInt("dirid", 0) : 0;
+                            long tid = 0L;
+                            try { tid = Long.parseLong(pl != null ? pl.optString("id", "0") : "0"); } catch (Exception ignored) {}
+                            result = qqAuth.otherAccountModifyPlaylistSongs(aid, dirid, tid, a.optJSONArray("songIds"), adding);
+                        } else {
+                            result = extraAuth.otherAccountPlaylistTracks(p, aid, a.optJSONObject("playlist"), a.optJSONArray("tracks"), adding);
+                        }
+                        break;
+                    }
                     case "extraExplore":result=extraAuth.fetchExplore(a.optString("category","推荐歌单"),a.optInt("offset",0),a.optJSONArray("exposureIds"),a.optString("platform",""));break;
                     case "extraQishuiSceneFeed":result=extraAuth.fetchQishuiSceneFeed(a.optString("mode","default"),a.optInt("sceneId",-1));break;
                     case "extraDaily":result=extraAuth.fetchDaily(a.optString("platform",""));break;
@@ -638,6 +660,7 @@ public class MainActivity extends Activity {
                     case "qqHome":result=qqAuth.fetchHome();break;
                     case "qqExplore":result=qqAuth.fetchExplore(a.optString("category","推荐歌单"),a.optInt("offset",0));break;
                     case "qqToplistDetail":result=qqAuth.fetchToplistDetail(Integer.parseInt(a.getString("id")));break;
+                    case "qqDaily":result=qqAuth.fetchDailyTracks();break;
                     case "qqFm":result=qqAuth.fetchFM();break;
                     case "qqListenRank":result=qqAuth.fetchListeningRank(a.optBoolean("week",true));break;
                     case "qqRecents":result=qqAuth.fetchRecentPlays();break;
@@ -724,9 +747,20 @@ public class MainActivity extends Activity {
                         JSONObject track=a.optJSONObject("track");
                         boolean cachedOnly=a.optBoolean("cachedOnly",false);
                         MotionCoverStore store=MotionCoverStore.shared(MainActivity.this);
-                        File video=cachedOnly?store.cached(track):store.video(track);
+                        String targetAlbumKey=MotionCoverStore.albumKey(track);
+                        File video=cachedOnly?store.cached(track):store.video(track,(phase,progress)->{
+                            ui.post(()->{
+                                if(web==null)return;
+                                web.evaluateJavascript(
+                                    "window.dispatchEvent(new CustomEvent('motion-cover-progress',{detail:{albumKey:"
+                                    +JSONObject.quote(targetAlbumKey==null?"":targetAlbumKey)
+                                    +",phase:"+JSONObject.quote(phase)
+                                    +",progress:"+String.format(java.util.Locale.US,"%.4f",progress)
+                                    +"}}))",null);
+                            });
+                        });
                         String url=video!=null?("https://app.kumone.local/motion-cover/"+video.getName()):"";
-                        result=new JSONObject().put("url",url).put("albumKey",MotionCoverStore.albumKey(track));
+                        result=new JSONObject().put("url",url).put("albumKey",targetAlbumKey);
                         break;
                     }
                     case "clearMotionCoverCache":
@@ -748,12 +782,38 @@ public class MainActivity extends Activity {
                         File merged=new File(delDir,delKey+".txt");if(merged.exists())merged.delete();
                         File stray=new File(lyricsDir(),delKey+".txt");if(stray.exists())stray.delete();
                         break;
+                    case "concurrentPlayback": {
+                        boolean enabled = a.getBoolean("enabled");
+                        ui.post(() -> {
+                            getSharedPreferences("player", MODE_PRIVATE).edit()
+                                .putBoolean("allowConcurrentPlayback", enabled).apply();
+                            if (PlaybackService.current != null) PlaybackService.current.setConcurrentPlayback(enabled);
+                        });
+                        break;
+                    }
+                    case "checkAppUpdate":
+                        ui.post(() -> mobileUpdater.check(true));
+                        break;
                     case "openUrl":
                         String href=a.optString("url","");
                         if(href.startsWith("https://")||href.startsWith("http://")){
                             ui.post(()->{ try{ startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(href))); }catch(Exception ignored){} });
                         }
                         break;
+                    case "systemVolume":{
+                        android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+                        if(am!=null){
+                            int max=Math.max(1,am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
+                            if(a.has("value")){
+                                double v=Math.max(0.0,Math.min(1.0,a.optDouble("value",1.0)));
+                                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC,(int)Math.round(v*max),0);
+                            }
+                            result=(double)am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)/(double)max;
+                        }else{
+                            result=1.0;
+                        }
+                        break;
+                    }
                     case "theme":ui.post(()->{if(destroyed||web==null)return;boolean dark=a.optBoolean("dark");getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));web.setBackgroundColor(dark?Color.rgb(18,18,20):Color.WHITE);});break;
                     case "moveToBack":ui.post(()->moveTaskToBack(true));break;
                     // 关于页的版本号：跟着 build.gradle 的 versionName 走，不再写死在 JS 里。
@@ -1422,11 +1482,13 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
+        mobileUpdater.resume();
         if(qishuiPassport!=null)qishuiPassport.onHostResume();
         evaluate("window.dispatchEvent(new Event('app-foreground'))");
     }
     @Override protected void onDestroy(){
         destroyed=true;
+        mobileUpdater.close();
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU&&backInvokedCallback!=null){
             try{getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback)backInvokedCallback);}catch(Exception ignored){}
             backInvokedCallback=null;

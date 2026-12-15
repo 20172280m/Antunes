@@ -9,6 +9,7 @@ public struct IOSMainWindow: View {
     @ObservedObject private var settings = SettingsManager.shared
     @AppStorage("tabBarShowsLabels") private var showsTabBarLabels = false
     @ObservedObject private var toasts = ToastCenter.shared
+    @ObservedObject private var likePicker = CrossPlatformLikePickerState.shared
     @StateObject private var artworkStore = NowPlayingArtworkStore()
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
@@ -135,6 +136,7 @@ public struct IOSMainWindow: View {
             // Presented here rather than from the Library tab or the iPad
             // sidebar: a sheet hosted inside the tab view is re-hosted when
             // the tabs update, which reset its navigation (#191 review).
+            .modifier(StartupUpdateCheck(canPresent: !showSettings && !showLogin))
             .sheet(isPresented: $showSettings) {
                 // Outside the modifiers above, so hand the sheet the same
                 // environment the rest of the app gets.
@@ -303,10 +305,16 @@ public struct IOSMainWindow: View {
             usesSystemInteractiveDismissal: usesSystemInteractiveDismissal,
             dismissAnimation: nil
         ) {
-            NowPlayingView(onOpenDestination: openDestination, backgroundColorScheme: resolvedColorScheme)
-                .environmentObject(player)
-                .environmentObject(account)
-                .environmentObject(settings)
+            Group {
+                if settings.appleMusicPlayerEnabled {
+                    AppleMusicNowPlayingView(onOpenDestination: openDestination, backgroundColorScheme: resolvedColorScheme)
+                } else {
+                    NowPlayingView(onOpenDestination: openDestination, backgroundColorScheme: resolvedColorScheme)
+                }
+            }
+            .environmentObject(player)
+            .environmentObject(account)
+            .environmentObject(settings)
         }
         .modifier(NowPlayingLoginPresenter())
         // A fullScreenCover sits above the root toast overlay, so re-host the
@@ -320,6 +328,20 @@ public struct IOSMainWindow: View {
         }
         .animation(.spring(duration: 0.3), value: toasts.current)
         .environmentObject(toasts)
+        .sheet(item: $likePicker.pendingRequest) { req in
+            CrossPlatformCandidatePickerView(
+                originalTitle: req.original.name,
+                targetPlatform: req.targetPlatform,
+                candidates: req.candidates,
+                onSelect: { chosen in
+                    likePicker.pendingRequest = nil
+                    Task { await req.onSelect(chosen) }
+                },
+                onCancel: {
+                    likePicker.pendingRequest = nil
+                }
+            )
+        }
     }
 
     @ViewBuilder
@@ -1340,8 +1362,9 @@ struct IOSLibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var hasUnreadMessages = false
     @State private var showQuickAccountPopover = false
-    @AppStorage("libraryOrder") private var libraryOrder = "liked,daily,recents,collections,downloads,cloud,rank"
+    @AppStorage("libraryOrder") private var libraryOrder = "liked,localPlaylists,daily,recents,collections,downloads,cloud,rank"
     @AppStorage("libraryShowsLiked") private var libraryShowsLiked = true
+    @AppStorage("libraryShowsLocalPlaylists") private var libraryShowsLocalPlaylists = true
     @AppStorage("libraryShowsDaily") private var libraryShowsDaily = true
     @AppStorage("libraryShowsRecents") private var libraryShowsRecents = true
     @AppStorage("libraryShowsRank") private var libraryShowsRank = true
@@ -1417,6 +1440,7 @@ struct IOSLibraryView: View {
 
     /// 创建板块和排序面板共用同一组条目。
     enum LibraryCreatedRow: Identifiable {
+        case local(LocalPlaylist)
         case own(PlaylistSummary)
         case ownQQ(QQMusicAuth.PlaylistSummary)
         case other(OtherAccountPlaylist)
@@ -1424,6 +1448,7 @@ struct IOSLibraryView: View {
 
         var key: String {
             switch self {
+            case .local(let p): return "local:\(p.id)"
             case .own(let p): return "self:\(p.id)"
             case .ownQQ(let p): return "qq:\(p.id)"
             case .other(let e): return "\(e.platform.rawValue):\(e.playlist.id)"
@@ -1433,6 +1458,9 @@ struct IOSLibraryView: View {
         var id: String { key }
         var sortItem: NamedPlaylist {
             switch self {
+            case .local(let p):
+                return NamedPlaylist(id: key, name: p.name, trackCount: p.entries.count,
+                                     source: "本地聚合", coverURL: p.coverURL)
             case .own(let p):
                 return NamedPlaylist(id: key, name: p.name, trackCount: p.trackCount, coverURL: p.coverURL?.resizedImageURL(80))
             case .ownQQ(let p):
@@ -1451,6 +1479,14 @@ struct IOSLibraryView: View {
         }
     }
 
+    private var movedLocalRows: [LibraryCreatedRow] {
+        localPlaylists.playlists.filter { $0.inCreated == true }.map { .local($0) }
+    }
+
+    private var localShelfCount: Int {
+        localPlaylists.playlists.filter { !libraryShowsCreatedPlaylists || $0.inCreated != true }.count
+    }
+
     private func createdRows(isQQ: Bool) -> [LibraryCreatedRow] {
         var rows: [LibraryCreatedRow]
         if isQQ {
@@ -1461,6 +1497,7 @@ struct IOSLibraryView: View {
         }
         rows += visibleOtherAccountPlaylists.map { .other($0) }
         rows += visibleOtherQQRows.map { .otherQQ($0) }
+        rows += movedLocalRows
         return rows
     }
 
@@ -1472,6 +1509,10 @@ struct IOSLibraryView: View {
     private func libraryCreatedRow(_ row: LibraryCreatedRow) -> some View {
         let item = row.sortItem
         switch row {
+        case .local(let playlist):
+            NavigationLink(value: Destination.localPlaylist(playlist.id)) {
+                libraryCreatedLabel(item)
+            }
         case .own(let playlist):
             NavigationLink(value: Destination.createdPlaylist(playlist.id)) {
                 libraryCreatedLabel(item)
@@ -1515,8 +1556,15 @@ struct IOSLibraryView: View {
 
     /// “我的音乐”那一组行的顺序与开关，读的是设置里同一批 AppStorage 键。
     private var libraryRowOrder: [String] {
-        let all = ["liked", "daily", "recents", "collections", "downloads", "cloud", "rank"]
-        let order = libraryOrder.split(separator: ",").map(String.init)
+        let all = ["liked", "localPlaylists", "daily", "recents", "collections", "downloads", "cloud", "rank"]
+        var order = libraryOrder.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if !order.contains("localPlaylists") {
+            if let idx = order.firstIndex(of: "liked") {
+                order.insert("localPlaylists", at: idx + 1)
+            } else {
+                order.insert("localPlaylists", at: 0)
+            }
+        }
         return all
             .sorted { (order.firstIndex(of: $0) ?? 99) < (order.firstIndex(of: $1) ?? 99) }
             .filter(libraryRowEnabled)
@@ -1525,6 +1573,7 @@ struct IOSLibraryView: View {
     private func libraryRowEnabled(_ key: String) -> Bool {
         switch key {
         case "liked": return libraryShowsLiked
+        case "localPlaylists": return libraryShowsLocalPlaylists
         case "daily": return libraryShowsDaily
         case "recents": return libraryShowsRecents
         case "rank": return libraryShowsRank
@@ -1539,6 +1588,7 @@ struct IOSLibraryView: View {
     private func isLibraryRowVisible(_ key: String) -> Bool {
         switch key {
         case "liked": return account.likedSongsPlaylist != nil
+        case "localPlaylists": return true
         case "daily": return account.activePlatform != .qishui
         case "recents", "rank", "collections", "downloads": return true
         case "cloud": return account.activePlatform == .netease || account.activePlatform == .kugou
@@ -1549,7 +1599,7 @@ struct IOSLibraryView: View {
     private func isQQLibraryRowVisible(_ key: String) -> Bool {
         switch key {
         case "liked": return qqAuth.likedPlaylist != nil
-        case "daily", "recents", "rank", "collections", "downloads": return true
+        case "localPlaylists", "daily", "recents", "rank", "collections", "downloads": return true
         default: return false
         }
     }
@@ -1566,6 +1616,18 @@ struct IOSLibraryView: View {
                     } icon: {
                         Image(systemName: "heart.fill")
                             .foregroundStyle(Color(red: 1.0, green: 77 / 255, blue: 109 / 255))
+                    }
+                }
+            }
+        case "localPlaylists":
+            NavigationLink(value: Destination.localPlaylists) {
+                HStack {
+                    Label("本地聚合", systemImage: "square.stack.3d.up.fill")
+                    Spacer()
+                    if localShelfCount > 0 {
+                        Text("\(localShelfCount) 个")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -1760,9 +1822,13 @@ struct IOSLibraryView: View {
     @Environment(\.openSearch) private var openSearch
     @EnvironmentObject private var settings: SettingsManager
     @ObservedObject private var qqAuth = QQMusicAuth.shared
+    @ObservedObject private var localPlaylists = LocalPlaylistStore.shared
     @State private var showNewPlaylist = false
+    @State private var showNewLocalPlaylist = false
+    @State private var newLocalPlaylistName = ""
     /// 「歌单排序」面板（对齐安卓端那个）：只在「创建的歌单」表头出现。
     @State private var showPlaylistSort = false
+    @State private var showGuestPlaylistSort = false
     /// QQ 账号那一段的歌单排序面板（键前缀 `qq:`）。
     @State private var showQQPlaylistSort = false
     @State private var newPlaylistName = ""
@@ -1900,6 +1966,20 @@ struct IOSLibraryView: View {
                 }
             }
             Button("取消", role: .cancel) { newPlaylistName = "" }
+        }
+        .alert("新建本地聚合歌单", isPresented: $showNewLocalPlaylist) {
+            TextField("歌单名称", text: $newLocalPlaylistName)
+            Button("创建") {
+                let name = newLocalPlaylistName.trimmingCharacters(in: .whitespaces)
+                newLocalPlaylistName = ""
+                guard !name.isEmpty else { return }
+                localPlaylists.createPlaylist(name: name)
+                ToastCenter.shared.show("已创建本地聚合歌单「\(name)」")
+            }
+            Button("取消", role: .cancel) { newLocalPlaylistName = "" }
+        }
+        .sheet(isPresented: $showGuestPlaylistSort) {
+            PlaylistSortView(platform: "guest", items: movedLocalRows.map(\.sortItem))
         }
         .sheet(isPresented: $showQQPlaylistSort) {
             PlaylistSortView(
@@ -2073,6 +2153,38 @@ struct IOSLibraryView: View {
             }
             }
 
+            if !account.hasAuthCookie && !qqAuth.isLoggedIn && !extraAuth.isLoggedIn, columns != .right {
+                let guestRows = libraryRowOrder.filter { $0 == "localPlaylists" || $0 == "downloads" }
+                if !guestRows.isEmpty {
+                    Section("我的音乐") {
+                        ForEach(guestRows, id: \.self) { key in
+                            libraryRow(key)
+                        }
+                        .font(.system(size: libraryMusicSize))
+                        .libraryGlassRow(libraryGlassOn)
+                    }
+                    .modifier(LibrarySectionRowMinHeight(height: 46))
+                }
+            }
+
+            if !account.hasAuthCookie && !qqAuth.isLoggedIn && !extraAuth.isLoggedIn,
+               columns != .left, libraryShowsCreatedPlaylists, !movedLocalRows.isEmpty {
+                Section {
+                    ForEach(PlaylistOrderStore.ordered(movedLocalRows, platform: "guest", key: \.key)) { row in
+                        libraryCreatedRow(row)
+                    }
+                    .libraryGlassRow(libraryGlassOn)
+                } header: {
+                    HStack {
+                        Text("创建的歌单")
+                        Spacer()
+                        Button { showGuestPlaylistSort = true } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                        }.accessibilityLabel("歌单排序")
+                    }
+                }
+            }
+
             if !account.hasAuthCookie && qqAuth.isLoggedIn {
                 let visibleQQRows = libraryRowOrder.filter(isQQLibraryRowVisible)
                 if columns != .right, !visibleQQRows.isEmpty {
@@ -2094,6 +2206,20 @@ struct IOSLibraryView: View {
                                             Text("\(liked.trackCount) 首")
                                                 .font(.caption)
                                                 .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            case "localPlaylists":
+                                if libraryShowsLocalPlaylists {
+                                    NavigationLink(value: Destination.localPlaylists) {
+                                        HStack {
+                                            Label { Text("本地聚合") } icon: { Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.primary) }
+                                            Spacer()
+                                            if localShelfCount > 0 {
+                                                Text("\(localShelfCount) 个")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
                                     }
                                 }
@@ -2140,7 +2266,7 @@ struct IOSLibraryView: View {
                     (settings.showLikedInCreated ? (qqAuth.likedPlaylist.map { [$0] } ?? []) : [])
                     + qqAuth.createdPlaylists
                 if columns != .left, libraryShowsCreatedPlaylists,
-                   !qqCreatedLists.isEmpty || (hasOtherAccountRows && !otherAccountRowsInNeteaseSection) {
+                   !qqCreatedLists.isEmpty || !movedLocalRows.isEmpty || (hasOtherAccountRows && !otherAccountRowsInNeteaseSection) {
                     Section {
                         ForEach(orderedCreatedRows(isQQ: true)) { row in
                             libraryCreatedRow(row)
@@ -2204,7 +2330,7 @@ struct IOSLibraryView: View {
                 }
 
                 if columns != .left, libraryShowsCreatedPlaylists {
-                    if !account.createdPlaylists.isEmpty || extraAuth.isLoggedIn || hasOtherAccountRows {
+                    if !account.createdPlaylists.isEmpty || extraAuth.isLoggedIn || hasOtherAccountRows || !movedLocalRows.isEmpty {
                         Section {
                             ForEach(orderedCreatedRows(isQQ: false)) { row in
                                 libraryCreatedRow(row)

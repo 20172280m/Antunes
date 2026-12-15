@@ -132,6 +132,7 @@ enum SidebarItem: Hashable {
     case fm
     case search
     case likedSongs
+    case localPlaylists
     case daily
     case recents
     case listeningRank
@@ -160,6 +161,8 @@ enum Destination: Hashable {
     case album(Int)
     case artist(Int)
     case daily
+    case localPlaylists
+    case localPlaylist(String)
     case toplists
     case recents
     case collections
@@ -227,6 +230,10 @@ struct DestinationsModifier: ViewModifier {
                     ArtistDetailView(artistID: id)
                 case .daily:
                     DailySongsView()
+                case .localPlaylists:
+                    LocalPlaylistsListView()
+                case .localPlaylist(let id):
+                    LocalPlaylistDetailView(playlistID: id)
                 case .recommendationSongs(let platform, let roaming):
                     DailySongsView(platform: platform, roaming: roaming)
                 case .toplists:

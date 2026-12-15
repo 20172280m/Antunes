@@ -122,7 +122,7 @@ struct AlbumDetailView: View {
                         ForEach(otherAlbums) { item in
                             NavigationLink(value: Destination.album(item.id)) {
                                 CoverCardBody(
-                                    coverURL: item.picUrl?.resizedImageURL(384),
+                                    coverURL: item.picUrl?.resizedImageURL(640),
                                     title: item.name,
                                     subtitle: Formatters.date(fromMS: item.publishTime)
                                 )
@@ -237,7 +237,7 @@ struct AlbumDetailView: View {
                                 ForEach(otherAlbums) { item in
                                     NavigationLink(value: Destination.album(item.id)) {
                                         CoverCardBody(
-                                            coverURL: item.picUrl?.resizedImageURL(384),
+                                            coverURL: item.picUrl?.resizedImageURL(640),
                                             title: item.name,
                                             subtitle: Formatters.date(fromMS: item.publishTime)
                                         )

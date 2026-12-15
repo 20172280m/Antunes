@@ -240,6 +240,51 @@ final class MusicApi {
         return transport(path,payload,new JSONObject(account.credentials().toString()),-1,false,true);
     }
 
+    JSONObject otherAccountModifyPlaylist(String accountId, long pid, JSONArray trackIds, boolean add) throws Exception {
+        long targetUid = 0L;
+        try { targetUid = Long.parseLong(accountId == null ? "" : accountId.trim()); } catch (Exception ignored) {}
+        if (targetUid <= 0 || pid <= 0 || trackIds == null || trackIds.length() == 0) {
+            throw new IOException("歌单或歌曲参数无效");
+        }
+        JSONObject auth = null;
+        synchronized (this) {
+            JSONArray accounts = readAccounts();
+            for (int i = 0; i < accounts.length(); i++) {
+                JSONObject entry = accounts.optJSONObject(i);
+                if (entry != null && entry.optLong("id", 0) == targetUid) {
+                    JSONObject a = entry.optJSONObject("auth");
+                    if (a != null && !a.optString("MUSIC_U").isEmpty()) auth = new JSONObject(a.toString());
+                    break;
+                }
+            }
+        }
+        if (auth == null) throw new IOException("该网易云账号未登录或凭证已失效");
+        JSONObject payload = new JSONObject()
+            .put("op", add ? "add" : "del")
+            .put("pid", pid)
+            .put("trackIds", trackIds.toString())
+            .put("imme", "true");
+        JSONObject res = transport("/playlist/manipulate/tracks", payload, auth, -1, false, false);
+        int code = res.optInt("code", 200);
+        if (code == 512 && add) {
+            JSONArray doubled = new JSONArray();
+            for (int i = 0; i < trackIds.length(); i++) doubled.put(trackIds.opt(i));
+            for (int i = 0; i < trackIds.length(); i++) doubled.put(trackIds.opt(i));
+            JSONObject retryPayload = new JSONObject()
+                .put("op", "add")
+                .put("pid", pid)
+                .put("trackIds", doubled.toString())
+                .put("imme", "true");
+            res = transport("/playlist/manipulate/tracks", retryPayload, auth, -1, false, false);
+            code = res.optInt("code", 200);
+        }
+        if (code != 200) {
+            String msg = res.optString("message", "").trim();
+            throw new IOException(msg.isEmpty() ? ("添加到网易云歌单失败 (" + code + ")") : msg);
+        }
+        return res;
+    }
+
     synchronized int savedAccountCount() {
         try { return readAccounts().length(); } catch (Exception e) { return 0; }
     }
@@ -652,26 +697,44 @@ final class MusicApi {
 
     private JSONObject transport(String path, JSONObject payload, JSONObject jar, long generation,
                                  boolean forceEapi, boolean captureLogin, boolean webDetail) throws Exception {
+        return transport(path, payload, jar, generation, forceEapi, captureLogin, webDetail, false);
+    }
+
+    private JSONObject transport(String path, JSONObject payload, JSONObject jar, long generation,
+                                 boolean forceEapi, boolean captureLogin, boolean webDetail, boolean fallbackPcMedia) throws Exception {
+        JSONObject payloadCopy = new JSONObject(payload.toString());
         boolean retryDetail = !webDetail && !captureLogin && path.matches("/v1/(album|artist)/[0-9]+");
         boolean plain = webDetail || Set.of("/sms/captcha/sent", "/w/login/cellphone", "/artist/sub", "/artist/unsub").contains(path);
         boolean webEncrypted = !forceEapi && (path.equals("/nos/token/alloc") || path.equals("/playlist/cover/update"));
         boolean web = plain || webEncrypted;
         String host = web ? "music.163.com" : "interface.music.163.com";
         boolean media = path.startsWith("/song/enhance/");
-        JSONObject header = new JSONObject().put("osver", "Microsoft-Windows-10-Professional-build-19045-64bit").put("deviceId", prefs.getString("device", "")).put("os", "pc").put("appver", media ? "2.9.7" : "3.1.17.204416").put("versioncode", media ? "100" : "140").put("mobilename", "").put("buildver", "" + System.currentTimeMillis()/1000).put("resolution", "1920x1080").put("channel", "netease").put("requestId", System.currentTimeMillis()+"_"+RANDOM.nextInt(10000)).put("__csrf", jar.optString("__csrf"));
+        boolean useIosMediaProfile = media && !fallbackPcMedia;
+        JSONObject header = new JSONObject()
+            .put("osver", useIosMediaProfile ? "16.2" : "Microsoft-Windows-10-Professional-build-19045-64bit")
+            .put("deviceId", prefs.getString("device", ""))
+            .put("os", useIosMediaProfile ? "ios" : "pc")
+            .put("appver", useIosMediaProfile ? "9.0.90" : (media ? "2.9.7" : "3.1.17.204416"))
+            .put("versioncode", useIosMediaProfile ? "140" : (media ? "100" : "140"))
+            .put("mobilename", "")
+            .put("buildver", "" + System.currentTimeMillis()/1000)
+            .put("resolution", "1920x1080")
+            .put("channel", useIosMediaProfile ? "distribution" : "netease")
+            .put("requestId", System.currentTimeMillis()+"_"+RANDOM.nextInt(10000))
+            .put("__csrf", jar.optString("__csrf"));
         for (Iterator<String> keys = jar.keys(); keys.hasNext();) { String k = keys.next(); header.put(k, jar.get(k)); }
         String body;
         if (webEncrypted) {
-            payload.put("csrf_token", jar.optString("__csrf")).put("e_r", false);
-            Map<String, String> form = RequestCrypto.weapi(payload.toString());
+            payloadCopy.put("csrf_token", jar.optString("__csrf")).put("e_r", false);
+            Map<String, String> form = RequestCrypto.weapi(payloadCopy.toString());
             body = "params=" + URLEncoder.encode(form.get("params"), "UTF-8") + "&encSecKey=" + form.get("encSecKey");
         } else if (plain) {
             StringJoiner fields = new StringJoiner("&");
-            for (Iterator<String> keys = payload.keys(); keys.hasNext();) { String k = keys.next(); fields.add(URLEncoder.encode(k, "UTF-8")+"="+URLEncoder.encode(payload.get(k).toString(), "UTF-8")); }
+            for (Iterator<String> keys = payloadCopy.keys(); keys.hasNext();) { String k = keys.next(); fields.add(URLEncoder.encode(k, "UTF-8")+"="+URLEncoder.encode(payloadCopy.get(k).toString(), "UTF-8")); }
             body = fields.toString();
         } else {
-            payload.put("header", header).put("e_r", false);
-            body = "params=" + RequestCrypto.encrypt("/api" + path, payload.toString());
+            payloadCopy.put("header", header).put("e_r", false);
+            body = "params=" + RequestCrypto.encrypt("/api" + path, payloadCopy.toString());
         }
         HttpURLConnection con = (HttpURLConnection) new URL("https://"+host+(webEncrypted?"/weapi":plain?"/api":"/eapi")+path).openConnection();
         con.setInstanceFollowRedirects(false); con.setConnectTimeout(15000); con.setReadTimeout(20000); con.setRequestMethod("POST"); con.setDoOutput(true);
@@ -684,13 +747,16 @@ final class MusicApi {
         try {
             try (OutputStream out = con.getOutputStream()) { out.write(body.getBytes(StandardCharsets.UTF_8)); }
             if (retryDetail && con.getResponseCode() == 404)
-                return transport(path, new JSONObject(), jar, generation, false, false, true);
+                return transport(path, new JSONObject(), jar, generation, false, false, true, false);
             if (con.getResponseCode() != 200) throw new IOException("网络错误 ("+con.getResponseCode()+")");
             byte[] data;
             try (InputStream in = con.getInputStream()) { data = in.readNBytes(12 * 1024 * 1024 + 1); }
             if (data.length > 12*1024*1024) throw new IOException("接口响应过大");
             JSONObject result = new JSONObject(new String(data, StandardCharsets.UTF_8));
             int code = result.optInt("code", 200);
+            if (useIosMediaProfile && code == -460) {
+                return transport(path, payload, jar, generation, forceEapi, captureLogin, webDetail, true);
+            }
             synchronized (this) {
                 if (generation >= 0 && generation != epoch) throw new IOException("登录状态已改变，请重试");
                 boolean identify = generation >= 0 && code == 200 && "/nuser/account/get".equals(path);

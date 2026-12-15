@@ -4,6 +4,9 @@ import SwiftUI
 /// 对应安卓端 `openAbout()` 的那一页；两端保持同样的信息层级。
 struct AboutView: View {
     @State private var showsDisclaimer = false
+    #if os(iOS)
+    @State private var showsUpdate = false
+    #endif
 
     private var version: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -38,6 +41,10 @@ struct AboutView: View {
                     Divider().padding(.leading, 46)
                     infoRow(icon: "info.circle", title: "当前版本", value: version)
                     Divider().padding(.leading, 46)
+                    #if os(iOS)
+                    actionRow(icon: "arrow.down.circle", title: "检查更新") { showsUpdate = true }
+                    Divider().padding(.leading, 46)
+                    #endif
                     linkRow(icon: "bubble.left.and.bubble.right",
                             title: "交流群", value: "Telegram", url: AboutView.communityURL)
                     Divider().padding(.leading, 46)
@@ -62,6 +69,9 @@ struct AboutView: View {
         }
         .navigationTitle("关于")
         .compatInlineNavigationTitle()
+        #if os(iOS)
+        .sheet(isPresented: $showsUpdate) { MobileUpdateSheet() }
+        #endif
         .sheet(isPresented: $showsDisclaimer) {
             DisclaimerView()
         }

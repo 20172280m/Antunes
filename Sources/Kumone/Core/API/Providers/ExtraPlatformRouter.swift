@@ -992,7 +992,10 @@ final class ExtraPlatformRouter {
             }
         case .kugou:
             let pageNum = offset / max(1, limit) + 1
-            let page = try await KugouMusicAPI.shared.comments(mixSongID: item.kugouAlbumAudioId ?? "", hash: item.kugouHash, page: pageNum, limit: limit)
+            let commentTargetID = [item.kugouAlbumAudioId, item.kugouMixSongID]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty && $0 != "0" } ?? ""
+            let page = try await KugouMusicAPI.shared.comments(mixSongID: commentTargetID, hash: item.kugouHash, page: pageNum, limit: limit)
             try MusicProviderContext.shared.check(ticket)
             let mapped: [[String: Any]] = page.comments.map { c in
                 [
@@ -1003,11 +1006,12 @@ final class ExtraPlatformRouter {
                     "user": ["userId": 0, "nickname": c.nickname, "avatarUrl": c.avatarURL?.absoluteString ?? ""],
                 ]
             }
+            let total = max(page.total, mapped.count)
             return try PlatformMusicAPI.decode(SongCommentsPage.self, [
-                "hotComments": offset == 0 ? mapped : [],
-                "comments": [],
-                "total": page.total,
-                "more": false,
+                "hotComments": offset == 0 ? Array(mapped.prefix(15)) : [],
+                "comments": mapped,
+                "total": total,
+                "more": offset + mapped.count < total && !mapped.isEmpty,
             ])
         case .netease, .qq:
             throw MusicProviderError.unsupported
@@ -1248,6 +1252,38 @@ final class ExtraPlatformRouter {
             let mids = songs.compactMap { $0.bodian?.musicID }.filter { !$0.isEmpty }
             guard !mids.isEmpty else { throw MusicProviderError.missingTrack }
             try await BodianMusicAPI.shared.editPlaylist(pid, musicIDs: mids, adding: adding)
+        default:
+            throw MusicProviderError.unsupported
+        }
+    }
+
+    func addTracksForOtherAccount(platform: MusicPlatform,
+                                  playlistID: Int,
+                                  tracks: [Track],
+                                  credentials: [String: String]) async throws {
+        ensureLoaded()
+        guard let playlist = catalog.playlists[playlistID] else {
+            throw MusicProviderError.unsupported
+        }
+        let songs: [ProviderSong] = try tracks.map { track in
+            if let ps = track.platformSong { return ps }
+            return try song(track.id)
+        }
+        guard !songs.isEmpty else { throw MusicProviderError.missingTrack }
+        switch platform {
+        case .kugou:
+            let api = KugouMusicAPI(playlistCredentials: credentials)
+            try await api.addSongs(listID: playlist.id, songs: songs)
+        case .qishui:
+            guard let pid = playlist.qishui?.playlistID else { throw MusicProviderError.missingTrack }
+            let tids = songs.compactMap { $0.qishui?.trackID }.filter { !$0.isEmpty }
+            guard !tids.isEmpty else { throw MusicProviderError.missingTrack }
+            try await QishuiMusicAPI.shared.appendPlaylistTracks(playlistID: pid, trackIDs: tids, credentials: credentials)
+        case .bodian:
+            guard let pid = playlist.bodian?.playlistID else { throw MusicProviderError.missingTrack }
+            let mids = songs.compactMap { $0.bodian?.musicID }.filter { !$0.isEmpty }
+            guard !mids.isEmpty else { throw MusicProviderError.missingTrack }
+            try await BodianMusicAPI.shared.updatePlaylist(pid, musicIDs: mids, remove: false, credentials: credentials)
         default:
             throw MusicProviderError.unsupported
         }

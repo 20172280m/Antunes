@@ -143,7 +143,7 @@ globalThis.__antunes_setup__ = (key, scriptInfo) => {
   }
 
   const EVENT_NAMES = { request: 'request', inited: 'inited', updateAlert: 'updateAlert' }
-  const PLATFORMS = ['kw', 'kg', 'tx', 'wy', 'mg']
+  const PLATFORMS = ['kw', 'kg', 'tx', 'wy', 'mg', 'qs', 'qsvip']
   let requestHandler = null
   let isInited = false
   let isAlerted = false
@@ -169,8 +169,14 @@ globalThis.__antunes_setup__ = (key, scriptInfo) => {
     try {
       Promise.resolve(requestHandler.call(globalThis.lx, { source, action, info })).then(result => {
         if (action !== 'musicUrl') throw new Error('Unsupported action')
-        if (typeof result !== 'string' || result.length > 4096 || !/^https?:/i.test(result)) throw new Error('Invalid music URL')
-        send('reply', { id, ok: true, url: result })
+        const raw = typeof result === 'string'
+          ? result
+          : (result && typeof result === 'object'
+              ? (result.url || (result.data && result.data.url) || result.playUrl || result.music_url)
+              : null)
+        const address = typeof raw === 'string' ? raw.trim() : ''
+        if (!address || address.length > 4096 || !/^https?:/i.test(address)) throw new Error('Invalid music URL')
+        send('reply', { id, ok: true, url: address })
       }).catch(fail)
     } catch (err) {
       fail(err)

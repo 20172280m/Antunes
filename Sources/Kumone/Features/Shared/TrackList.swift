@@ -339,7 +339,7 @@ struct TrackRow: View {
             #endif
             let liked = account.isLiked(track.id)
             Button {
-                Task { await account.toggleLike(trackID: track.id) }
+                Task { await account.toggleLike(track: track) }
             } label: {
                 Image(systemName: liked ? "heart.fill" : "heart")
                     .font(.system(size: 12))
@@ -410,7 +410,7 @@ struct TrackContextMenu: ViewModifier {
         Divider()
         let liked = account.isLiked(track.id)
         Button(liked ? String(localized: "从「我喜欢」中移除") : String(localized: "添加到「我喜欢」")) {
-            Task { await account.toggleLike(trackID: track.id) }
+            Task { await account.toggleLike(track: track) }
         }
         Button("收藏到歌单…") {
             addToPlaylistTrack = track
@@ -866,34 +866,142 @@ struct AddToPlaylistSheet: View {
 
     private struct PickerPlaylist: Identifiable {
         let id: Int
+        let rawID: String
+        let dirid: Int
         let name: String
         let coverURL: String?
         let trackCount: Int
+        let platform: MusicPlatform
+        let accountID: String
+        let isOtherAccount: Bool
+
+        var rowID: String {
+            isOtherAccount ? "\(platform.rawValue):\(accountID):\(rawID)" : "own:\(platform.rawValue):\(rawID)"
+        }
     }
 
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var qqAuth = QQMusicAuth.shared
+    @ObservedObject private var extraAuth = ExtraPlatformAuthStore.shared
+    @ObservedObject private var localStore = LocalPlaylistStore.shared
+    @ObservedObject private var settings = SettingsManager.shared
+    @AppStorage("libraryShowsOtherAccountsPlaylists") private var libraryShowsOtherAccountsPlaylists = false
+    @AppStorage("libraryHiddenOtherAccountScopes") private var libraryHiddenOtherAccountScopes = ""
+    @StateObject private var otherAccountPlaylists = OtherAccountPlaylistsModel()
     @Environment(\.dismiss) private var dismiss
     @State private var newName = ""
     @State private var creating = false
-    @State private var busyPlaylistID: Int?
+    @State private var busyPlaylistID: String?
     @State private var statusMessage: String?
+    @State private var createAsLocal = false
+    @State private var candidatePicker: (track: Track, candidates: [Track], targetPlatform: MusicPlatform, continuation: CheckedContinuation<Track?, Never>)?
 
     private var isBusy: Bool { creating || busyPlaylistID != nil }
     private var targetPlaylists: [PickerPlaylist] {
         if qqAuth.isActivePlatform {
             var list: [QQMusicAuth.PlaylistSummary] = []
-            if let liked = qqAuth.likedPlaylist { list.append(liked) }
+            if settings.showLikedInCreated, let liked = qqAuth.likedPlaylist { list.append(liked) }
             list.append(contentsOf: qqAuth.createdPlaylists)
             return list.compactMap { p in
                 let pid = Int(p.id) ?? p.dirid
                 guard pid > 0 else { return nil }
-                return PickerPlaylist(id: pid, name: p.name, coverURL: p.coverURL.isEmpty ? nil : p.coverURL, trackCount: p.trackCount)
+                return PickerPlaylist(
+                    id: pid,
+                    rawID: p.id,
+                    dirid: p.dirid,
+                    name: p.name,
+                    coverURL: p.coverURL.isEmpty ? nil : p.coverURL,
+                    trackCount: p.trackCount,
+                    platform: .qq,
+                    accountID: qqAuth.uin,
+                    isOtherAccount: false
+                )
             }
         }
+        let ownPlatform = account.activePlatform
+        let ownAccountID = activeAccountID(for: ownPlatform) ?? ""
         return account.createdPlaylists.map {
-            PickerPlaylist(id: $0.id, name: $0.name, coverURL: $0.coverURL, trackCount: $0.trackCount)
+            PickerPlaylist(
+                id: $0.id,
+                rawID: String($0.id),
+                dirid: 0,
+                name: $0.name,
+                coverURL: $0.coverURL,
+                trackCount: $0.trackCount,
+                platform: ownPlatform,
+                accountID: ownAccountID,
+                isOtherAccount: false
+            )
         }
+    }
+
+    private func activeAccountID(for platform: MusicPlatform) -> String? {
+        switch platform {
+        case .netease: return account.authenticatedAccountID.map(String.init)
+        case .qq: return qqAuth.isLoggedIn ? qqAuth.uin : nil
+        case .kugou, .qishui, .bodian: return extraAuth.activeAccountID
+        }
+    }
+
+    private var activeAccountKey: String? {
+        let p = account.activePlatform
+        return OtherAccountPlaylistsModel.activeAccountKey(platform: p, accountID: activeAccountID(for: p))
+    }
+
+    private var otherAccountsTaskKey: String {
+        guard libraryShowsOtherAccountsPlaylists else { return "off" }
+        let ids = PlaybackSources.shared.savedAccounts()
+            .map(\.key)
+            .filter { $0 != activeAccountKey }
+            .sorted()
+        return "picker|\(account.activePlatform.rawValue)|\(activeAccountKey ?? "-")|\(libraryHiddenOtherAccountScopes)|\(ids.joined(separator: ","))"
+    }
+
+    private var otherTargetPlaylists: [PickerPlaylist] {
+        guard libraryShowsOtherAccountsPlaylists else { return [] }
+        let ownPlatform = account.activePlatform
+        let ownIDs = Set(account.userPlaylists.map(\.id))
+        let normalRows = OtherAccountPlaylistsModel.excludingOwn(
+            otherAccountPlaylists.playlists,
+            ownPlaylistIDs: ownIDs,
+            ownPlatform: ownPlatform
+        ).map { row in
+            PickerPlaylist(
+                id: row.playlist.id,
+                rawID: String(row.playlist.id),
+                dirid: 0,
+                name: row.playlist.name,
+                coverURL: row.playlist.coverURL,
+                trackCount: row.playlist.trackCount,
+                platform: row.platform,
+                accountID: row.accountID,
+                isOtherAccount: true
+            )
+        }
+        let ownQQIDs: Set<String> = {
+            guard ownPlatform == .qq else { return [] }
+            let list: [QQMusicAuth.PlaylistSummary] =
+                (settings.showLikedInCreated ? (qqAuth.likedPlaylist.map { [$0] } ?? []) : [])
+                + qqAuth.createdPlaylists
+            return Set(list.map(\.id))
+        }()
+        let qqRows = OtherAccountPlaylistsModel.excludingOwnQQ(
+            otherAccountPlaylists.qqRows,
+            ownPlaylistIDs: ownQQIDs
+        ).map { row in
+            PickerPlaylist(
+                id: Int(row.playlist.id) ?? row.playlist.dirid,
+                rawID: row.playlist.id,
+                dirid: row.playlist.dirid,
+                name: row.playlist.name,
+                coverURL: row.playlist.coverURL.isEmpty ? nil : row.playlist.coverURL,
+                trackCount: row.playlist.trackCount,
+                platform: .qq,
+                accountID: row.accountID,
+                isOtherAccount: true
+            )
+        }
+        return normalRows + qqRows
     }
 
     @ViewBuilder
@@ -978,42 +1086,80 @@ struct AddToPlaylistSheet: View {
                     .accessibilityIdentifier("addToPlaylistStatus")
             }
             Divider().opacity(0.4)
-            if targetPlaylists.isEmpty {
+            if targetPlaylists.isEmpty && otherTargetPlaylists.isEmpty && localStore.playlists.isEmpty {
                 EmptyStateView(icon: "music.note.list", title: "还没有创建歌单")
                     .frame(height: min(200, listHeight))
                     .clipped()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 1) {
-                        ForEach(targetPlaylists) { playlist in
-                            Button {
-                                add(to: playlist)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(80), animated: false)
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        if !localStore.playlists.isEmpty {
+                            Text("本地聚合歌单")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.top, 6)
+                                .padding(.bottom, 4)
+                            ForEach(localStore.playlists) { lp in
+                                Button {
+                                    addToLocalPlaylist(lp)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Group {
+                                            if let url = lp.coverURL {
+                                                CachedAsyncImage(url: url.absoluteString.resizedImageURL(80), animated: false)
+                                            } else {
+                                                ZStack {
+                                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                        .fill(Theme.accent.opacity(0.15))
+                                                    Image(systemName: "square.stack.3d.up.fill")
+                                                        .font(.system(size: 14))
+                                                        .foregroundStyle(Theme.accent)
+                                                }
+                                            }
+                                        }
                                         .frame(width: 36, height: 36)
                                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(playlist.name)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Text("\(playlist.trackCount) 首")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(lp.name)
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text("跨平台 · \(lp.entries.count) 首")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
                                     }
-                                    Spacer()
-                                    if busyPlaylistID == playlist.id {
-                                        ProgressView()
-                                            .controlSize(.small)
-                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
+                                .buttonStyle(.interactiveRow)
+                                .disabled(isBusy)
                             }
-                            .buttonStyle(.interactiveRow)
-                            .disabled(isBusy)
+                        }
+                        if !targetPlaylists.isEmpty {
+                            Text("云端歌单")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.top, localStore.playlists.isEmpty ? 6 : 12)
+                                .padding(.bottom, 4)
+                        }
+                        ForEach(targetPlaylists, id: \.rowID) { playlist in
+                            playlistRowButton(playlist)
+                        }
+                        if !otherTargetPlaylists.isEmpty {
+                            Text("其他平台创建的歌单")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.top, 12)
+                                .padding(.bottom, 4)
+                            ForEach(otherTargetPlaylists, id: \.rowID) { playlist in
+                                playlistRowButton(playlist)
+                            }
                         }
                     }
                     .padding(8)
@@ -1021,6 +1167,10 @@ struct AddToPlaylistSheet: View {
                 .frame(height: listHeight)
             }
             Divider().opacity(0.4)
+            Toggle("创建为本地聚合歌单（支持所有平台 & iCloud）", isOn: $createAsLocal)
+                .font(.system(size: 12))
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
             #if os(iOS)
             if #available(iOS 26.0, *) {
                 GlassEffectContainer(spacing: 8) { createControls }
@@ -1033,6 +1183,64 @@ struct AddToPlaylistSheet: View {
                 .padding(12)
             #endif
         }
+        .task(id: otherAccountsTaskKey) {
+            await otherAccountPlaylists.reload(
+                enabled: libraryShowsOtherAccountsPlaylists,
+                hiddenScopes: OtherAccountPlaylistsModel.hiddenScopes(from: libraryHiddenOtherAccountScopes),
+                excludingAccountKey: activeAccountKey,
+                signature: otherAccountsTaskKey
+            )
+        }
+        .sheet(isPresented: Binding(get: { candidatePicker != nil }, set: { if !$0 { candidatePicker?.continuation.resume(returning: nil); candidatePicker = nil } })) {
+            if let picker = candidatePicker {
+                CrossPlatformCandidatePickerView(
+                    originalTitle: picker.track.name,
+                    targetPlatform: picker.targetPlatform,
+                    candidates: picker.candidates,
+                    onSelect: { chosen in
+                        let cont = picker.continuation
+                        candidatePicker = nil
+                        cont.resume(returning: chosen)
+                    },
+                    onCancel: {
+                        let cont = picker.continuation
+                        candidatePicker = nil
+                        cont.resume(returning: nil)
+                    }
+                )
+            }
+        }
+    }
+
+    private func playlistRowButton(_ playlist: PickerPlaylist) -> some View {
+        Button {
+            add(to: playlist)
+        } label: {
+            HStack(spacing: 10) {
+                CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(80), animated: false)
+                    .frame(width: 36, height: 36)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(playlist.name)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(playlist.isOtherAccount ? "\(playlist.trackCount) 首 · \(playlist.platform.displayName)" : "\(playlist.trackCount) 首")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if busyPlaylistID == playlist.rowID {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.interactiveRow)
+        .disabled(isBusy)
     }
 
     private var createControls: some View {
@@ -1073,14 +1281,67 @@ struct AddToPlaylistSheet: View {
             .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
     }
 
+    private func addToLocalPlaylist(_ playlist: LocalPlaylist) {
+        guard !isBusy, !tracks.isEmpty else { return }
+        localStore.addTracks(tracks, to: playlist.id)
+        dismiss()
+        ToastCenter.shared.show("已收藏到「\(playlist.name)」")
+    }
+
+    private func resolveTracksForCloud(_ sourceTracks: [Track], targetPlatform: MusicPlatform) async -> [Track]? {
+        let target = targetPlatform
+        var resolved: [Track] = []
+        var skippedReasons: [String] = []
+        for track in sourceTracks {
+            let outcome = await CrossPlatformTrackMatcher.match(track: track, targetPlatform: target)
+            switch outcome {
+            case .samePlatform(let matched), .unique(let matched):
+                resolved.append(matched)
+            case .multiple(let candidates):
+                let picked: Track? = await withCheckedContinuation { cont in
+                    candidatePicker = (track, candidates, target, cont)
+                }
+                if let picked {
+                    resolved.append(picked)
+                } else {
+                    statusMessage = "已取消选择《\(track.name)》"
+                    return nil
+                }
+            case .noCopyright(let p):
+                skippedReasons.append("《\(track.name)》在\(p.shortBadge)暂无版权")
+            case .notFound(let p):
+                skippedReasons.append("《\(track.name)》在\(p.shortBadge)未找到")
+            }
+        }
+        if resolved.isEmpty {
+            statusMessage = skippedReasons.first ?? "目标平台无法添加所选歌曲"
+            return nil
+        }
+        if !skippedReasons.isEmpty {
+            statusMessage = skippedReasons.joined(separator: "；")
+        }
+        return resolved
+    }
+
     private func add(to playlist: PickerPlaylist) {
         guard !isBusy, !tracks.isEmpty else { return }
         statusMessage = nil
-        busyPlaylistID = playlist.id
+        busyPlaylistID = playlist.rowID
         Task {
             defer { busyPlaylistID = nil }
             do {
-                try await MusicAPI.playlistTracks(op: "add", playlistID: playlist.id, trackIDs: tracks.map(\.id))
+                guard let resolved = await resolveTracksForCloud(tracks, targetPlatform: playlist.platform) else { return }
+                if playlist.isOtherAccount {
+                    try await OtherAccountPlaylistsModel.addTracks(
+                        platform: playlist.platform,
+                        accountID: playlist.accountID,
+                        playlistID: playlist.rawID,
+                        dirid: playlist.dirid,
+                        tracks: resolved
+                    )
+                } else {
+                    try await MusicAPI.playlistTracks(op: "add", playlistID: playlist.id, trackIDs: resolved.map(\.id))
+                }
                 await finishSuccess(playlistName: playlist.name)
             } catch {
                 await finishFailure(error)
@@ -1091,13 +1352,21 @@ struct AddToPlaylistSheet: View {
     private func createAndAdd() {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !isBusy, !tracks.isEmpty else { return }
+        if createAsLocal {
+            let created = localStore.createPlaylist(name: name, initialTracks: tracks)
+            dismiss()
+            ToastCenter.shared.show("已创建本地聚合歌单「\(created.name)」")
+            return
+        }
         statusMessage = nil
         creating = true
         Task {
             defer { creating = false }
             do {
+                let target = CrossPlatformTrackMatcher.activeTargetPlatform()
+                guard let resolved = await resolveTracksForCloud(tracks, targetPlatform: target) else { return }
                 if let id = try await MusicAPI.createPlaylist(name: name, isPrivate: false) {
-                    try await MusicAPI.playlistTracks(op: "add", playlistID: id, trackIDs: tracks.map(\.id))
+                    try await MusicAPI.playlistTracks(op: "add", playlistID: id, trackIDs: resolved.map(\.id))
                     await finishSuccess(playlistName: name)
                 }
             } catch {

@@ -11,6 +11,8 @@ struct ArtistDetailView: View {
     @State private var isFollowed = false
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var showSearch = false
+    @State private var searchQuery = ""
 
     private let player = PlayerService.shared
     @EnvironmentObject private var account: AccountStore
@@ -30,16 +32,119 @@ struct ArtistDetailView: View {
         Group {
             #if os(iOS)
             GeometryReader { geo in
-                if HomeView.splitsLandscape(geo.size) {
-                    landscapeContents(width: geo.size.width)
-                        .frostedNavigationBar(isWideLayout: true)
-                } else {
-                    portraitContents
-                        .frostedNavigationBar()
+                if let artist {
+                    let isLandscape = HomeView.splitsLandscape(geo.size)
+                    let leftWidth: CGFloat? = isLandscape ? max(240, min(420, geo.size.width * 0.42)) : nil
+                    let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let visibleSongs = query.isEmpty ? hotSongs : hotSongs.filter {
+                        "\($0.name) \($0.artistNames)".localizedCaseInsensitiveContains(query)
+                    }
+                    let subtitle = !artist.alias.isEmpty
+                        ? artist.alias.joined(separator: " / ")
+                        : "\(hotSongs.count) 首热门 · \(albums.count + epsAndSingles.count) 张专辑"
+                    GradientCollectionPage(
+                        width: geo.size.width,
+                        landscapeLeftWidth: leftWidth,
+                        coverURL: artist.picUrl?.resizedImageURL(1000),
+                        style: .soft,
+                        portraitSquareCover: true,
+                        title: artist.name,
+                        author: subtitle,
+                        description: nil,
+                        isFavorite: isFollowed,
+                        canPlay: !hotSongs.isEmpty,
+                        play: {
+                            player.play(tracks: hotSongs, source: .artist(artistID), context: .artist(id: artistID, name: artist.name))
+                        },
+                        favorite: account.authenticatedAccountID != nil ? { toggleFollow() } : nil,
+                        shuffle: {
+                            player.playShuffled(tracks: hotSongs, source: .artist(artistID), context: .artist(id: artistID, name: artist.name))
+                        },
+                        searchLabel: "在热门单曲内查找",
+                        search: {
+                            showSearch.toggle()
+                            if !showSearch { searchQuery = "" }
+                        }
+                    ) {
+                        HStack(spacing: 10) {
+                            Text("\(hotSongs.count) 首热门单曲")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            blacklistMenu
+                        }
+                        .padding(.vertical, 6)
+                    } rows: {
+                        VStack(alignment: .leading, spacing: 18) {
+                            if showSearch {
+                                TextField("搜索热门单曲", text: $searchQuery)
+                                    .textFieldStyle(.roundedBorder)
+                                    .padding(.horizontal, 16)
+                            }
+                            if !visibleSongs.isEmpty {
+                                TrackListView(
+                                    tracks: visibleSongs,
+                                    style: .compact,
+                                    source: .artist(artistID),
+                                    context: .artist(id: artistID, name: artist.name)
+                                )
+                                .padding(.horizontal, isCompact ? 6 : Theme.Layout.contentInset - 10)
+                            }
+                            if !albums.isEmpty {
+                                SectionHeader(title: "专辑")
+                                    .padding(.horizontal, isCompact ? 16 : Theme.Layout.contentInset)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 16) {
+                                        Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
+                                        ForEach(albums) { albumCard($0) }
+                                        Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
+                                    }
+                                }
+                            }
+                            if !epsAndSingles.isEmpty {
+                                SectionHeader(title: "EP 与单曲")
+                                    .padding(.horizontal, isCompact ? 16 : Theme.Layout.contentInset)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 16) {
+                                        Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
+                                        ForEach(epsAndSingles) { albumCard($0) }
+                                        Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
+                                    }
+                                }
+                            }
+                            if !similar.isEmpty {
+                                SectionHeader(title: "相似歌手")
+                                    .padding(.horizontal, isCompact ? 16 : Theme.Layout.contentInset)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 16) {
+                                        Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
+                                        ForEach(similar) { sim in
+                                            NavigationLink(value: Destination.artist(sim.id)) {
+                                                VStack(spacing: 8) {
+                                                    CachedAsyncImage(url: sim.picUrl?.resizedImageURL(256))
+                                                        .frame(width: isCompact ? 80 : 100, height: isCompact ? 80 : 100)
+                                                        .clipShape(Circle())
+                                                    Text(sim.name)
+                                                        .font(.system(size: 12, weight: .medium))
+                                                        .lineLimit(1)
+                                                }
+                                                .frame(width: isCompact ? 80 : 100)
+                                            }
+                                            .buttonStyle(.interactiveCard)
+                                        }
+                                        Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if isLoading {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let errorMessage {
+                    ErrorStateView(message: errorMessage) { Task { await load() } }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .background(Platform.windowBackgroundColor.ignoresSafeArea())
             #else
             portraitContents
                 .navigationTitle(artist?.name ?? String(localized: "歌手"))

@@ -18,6 +18,11 @@ final class MotionCoverStore {
 
     enum Failure: Error { case badResponse, unusablePlaylist, tooLarge }
 
+    enum LoadProgress: Equatable, Sendable {
+        case searching
+        case downloading(Double)
+    }
+
     nonisolated static let maximumBytes: Int64 = 300 * 1024 * 1024
     nonisolated static let maximumFileBytes: Int64 = 30 * 1024 * 1024
     private static let noVideoLifetime: TimeInterval = 7 * 86_400
@@ -31,6 +36,8 @@ final class MotionCoverStore {
     /// Network failures are only held for a while, and never saved.
     private var failures: [String: Date] = [:]
     private var inflight: [String: Task<URL?, Error>] = [:]
+    private var progressListeners: [String: [UUID: @MainActor @Sendable (LoadProgress) -> Void]] = [:]
+    private var latestProgress: [String: LoadProgress] = [:]
     private var generation = 0
 
     init(directory: URL = KumonePaths.motionCovers, fetcher: MotionCoverFetcher = .init(), now: @escaping () -> Date = Date.init) {
@@ -62,7 +69,10 @@ final class MotionCoverStore {
     }
 
     /// The video for the song's album, matched and downloaded when needed.
-    func video(for track: Track) async -> URL? {
+    func video(
+        for track: Track,
+        onProgress: (@MainActor @Sendable (LoadProgress) -> Void)? = nil
+    ) async -> URL? {
         guard let album = Self.albumKey(track) else { return nil }
         if let url = cached(for: track) {
             try? FileManager.default.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
@@ -72,11 +82,32 @@ final class MotionCoverStore {
         if isCurrent(entries[album]) || isCurrent(entries[song]) { return nil }
         if let failed = failures[song], now().timeIntervalSince(failed) < Self.failureLifetime { return nil }
 
+        let listenerID = UUID()
+        if let onProgress {
+            progressListeners[song, default: [:]][listenerID] = onProgress
+            if let existing = latestProgress[song] {
+                onProgress(existing)
+            } else {
+                onProgress(.searching)
+            }
+        }
+        defer {
+            progressListeners[song]?[listenerID] = nil
+            if progressListeners[song]?.isEmpty == true {
+                progressListeners[song] = nil
+            }
+        }
+
         // Not tied to the caller: skipping on quickly must not throw away a
         // lookup that the next song of the album would start again.
         let task = inflight[song] ?? Task { try await self.load(track, album: album, song: song) }
         inflight[song] = task
-        defer { if inflight[song] == task { inflight[song] = nil } }
+        defer {
+            if inflight[song] == task {
+                inflight[song] = nil
+                latestProgress[song] = nil
+            }
+        }
         do {
             return try await task.value
         } catch {
@@ -86,14 +117,28 @@ final class MotionCoverStore {
         }
     }
 
+    private func reportProgress(_ progress: LoadProgress, for song: String) {
+        latestProgress[song] = progress
+        guard let listeners = progressListeners[song]?.values else { return }
+        for listener in listeners {
+            listener(progress)
+        }
+    }
+
     private func load(_ track: Track, album: String, song: String) async throws -> URL? {
         let started = generation
+        reportProgress(.searching, for: song)
         switch try await fetcher.find(track) {
         case .video(let albumID, let playlist):
             let name = "\(albumID).mp4"
             let url = directory.appendingPathComponent(name)
             if !FileManager.default.fileExists(atPath: url.path) {
-                try await fetcher.download(playlist, to: url)
+                reportProgress(.downloading(0), for: song)
+                try await fetcher.download(playlist, to: url) { [weak self] fraction in
+                    Task { @MainActor [weak self] in
+                        self?.reportProgress(.downloading(fraction), for: song)
+                    }
+                }
             }
             // Cleared meanwhile: leave nothing behind.
             guard generation == started else {
@@ -212,13 +257,27 @@ struct MotionCoverFetcher: Sendable {
         return code
     }
 
-    func download(_ master: URL, to destination: URL) async throws {
+    func download(
+        _ master: URL,
+        to destination: URL,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws {
         guard let variant = MotionCoverPlaylist.variant(in: try await text(master), at: master),
               let media = MotionCoverPlaylist.mediaFile(in: try await text(variant), at: variant) else {
             throw MotionCoverStore.Failure.unusablePlaylist
         }
         guard media.length <= MotionCoverStore.maximumFileBytes else { throw MotionCoverStore.Failure.tooLarge }
-        let (file, response) = try await session.download(from: media.url)
+        let file: URL
+        let response: URLResponse
+        if let onProgress {
+            (file, response) = try await downloadWithProgress(
+                from: media.url,
+                expectedBytes: media.length,
+                onProgress: onProgress
+            )
+        } else {
+            (file, response) = try await session.download(from: media.url)
+        }
         defer { try? FileManager.default.removeItem(at: file) }
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value
         guard (response as? HTTPURLResponse)?.statusCode == 200, size == media.length else { throw MotionCoverStore.Failure.badResponse }
@@ -227,9 +286,88 @@ struct MotionCoverFetcher: Sendable {
         try FileManager.default.moveItem(at: file, to: destination)
     }
 
+    private func downloadWithProgress(
+        from url: URL,
+        expectedBytes: Int64,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> (URL, URLResponse) {
+        let delegate = MotionCoverDownloadDelegate(expectedBytes: expectedBytes, onProgress: onProgress)
+        let delegateSession = URLSession(configuration: session.configuration, delegate: delegate, delegateQueue: nil)
+        defer { delegateSession.finishTasksAndInvalidate() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                delegate.continuation = continuation
+                let task = delegateSession.downloadTask(with: url)
+                delegate.task = task
+                task.resume()
+            }
+        } onCancel: {
+            delegate.task?.cancel()
+        }
+    }
+
     private func text(_ url: URL) async throws -> String {
         let (data, response) = try await session.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw MotionCoverStore.Failure.badResponse }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+private final class MotionCoverDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let expectedBytes: Int64
+    private let onProgress: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var lastReported = -0.05
+    var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    weak var task: URLSessionDownloadTask?
+
+    init(expectedBytes: Int64, onProgress: @escaping @Sendable (Double) -> Void) {
+        self.expectedBytes = max(expectedBytes, 1)
+        self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : expectedBytes
+        let fraction = min(max(Double(totalBytesWritten) / Double(max(total, 1)), 0), 1)
+        lock.lock()
+        let shouldReport = fraction - lastReported >= 0.03 || fraction >= 1
+        if shouldReport { lastReported = fraction }
+        lock.unlock()
+        if shouldReport { onProgress(fraction) }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard let response = downloadTask.response else {
+            finish(with: .failure(MotionCoverStore.Failure.badResponse))
+            return
+        }
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("motion-\(UUID().uuidString).tmp")
+        do {
+            try? FileManager.default.removeItem(at: staging)
+            try FileManager.default.moveItem(at: location, to: staging)
+            finish(with: .success((staging, response)))
+        } catch {
+            finish(with: .failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            finish(with: .failure(error))
+        }
+    }
+
+    private func finish(with result: Result<(URL, URLResponse), Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(with: result)
     }
 }

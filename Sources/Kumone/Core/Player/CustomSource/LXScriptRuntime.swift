@@ -327,7 +327,7 @@ final class LXScriptRuntime: @unchecked Sendable {
         var output = Data(count: input.count + kCCBlockSizeAES128)
         let outputCapacity = output.count
         var written = 0
-        let options = CCOptions(isCBC ? kCCOptionPKCS7Padding : kCCOptionECBMode)
+        let options = CCOptions(kCCOptionPKCS7Padding | (isCBC ? 0 : kCCOptionECBMode))
         let status = output.withUnsafeMutableBytes { out in
             input.withUnsafeBytes { inBytes in
                 keyData.withUnsafeBytes { keyBytes in

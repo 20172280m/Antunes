@@ -128,6 +128,9 @@ final class SyncService: ObservableObject {
         SettingsManager.shared.syncPreferenceChanges.sink { [weak self] in
             self?.scheduleSync(SyncRequest(publicationDomains: [.preferences]))
         }.store(in: &subscriptions)
+        LocalPlaylistStore.shared.syncChanges.sink { [weak self] in
+            self?.scheduleSync(SyncRequest(publicationDomains: [.localPlaylists]))
+        }.store(in: &subscriptions)
         Publishers.MergeMany([
             account.$profile.map { _ in () }.eraseToAnyPublisher(),
             account.$isBootstrapped.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
@@ -427,6 +430,17 @@ final class SyncService: ObservableObject {
                     try Task.checkCancellation()
                     if loginKeyState != loginSync.keyState { loginKeyState = loginSync.keyState }
                     if !logins.elementsEqual(incomingLogins, by: { $0.revision == $1.revision }) { logins = incomingLogins }
+                case .localPlaylists:
+                    if request.refreshDomains.contains(domain) {
+                        let remoteRecords = try await repository.read(.localPlaylists, as: [LocalPlaylist].self, connectionID: connectionID)
+                        try Task.checkCancellation()
+                        for record in remoteRecords { clock.observe(record.revision.counter) }
+                        LocalPlaylistStore.shared.mergeRemote(remoteRecords.compactMap(\.payload))
+                    }
+                    let snapshot = LocalPlaylistStore.shared.exportForSync()
+                    let record = try clock.makeRecord(snapshot)
+                    try await repository.write(record, domain: .localPlaylists, connectionID: connectionID)
+                    try Task.checkCancellation()
                 }
             } catch {
                 guard enabled, connectionID == self.connectionID else { return SyncRequest() }

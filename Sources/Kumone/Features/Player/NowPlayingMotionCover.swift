@@ -51,6 +51,7 @@ struct MotionCover: Equatable {
 @MainActor
 final class MotionCoverModel: ObservableObject {
     @Published private(set) var cover: MotionCover?
+    @Published private(set) var loadProgress: MotionCoverStore.LoadProgress?
     @Published private var isReady = false
     private var album: AlbumRef?
     private let store: MotionCoverStore
@@ -60,19 +61,31 @@ final class MotionCoverModel: ObservableObject {
     /// Runs inside the view's task; a track change cancels the wait, not the
     /// lookup itself.
     func load(_ track: Track?) async {
-        guard let track else { album = nil; return show(nil) }
+        guard let track else { album = nil; loadProgress = nil; return show(nil) }
         let saved = store.cached(for: track)
         album = track.album
         // The next song of the album keeps the video running.
-        if let saved, saved == cover?.url { return objectWillChange.send() }
+        if let saved, saved == cover?.url { loadProgress = nil; return objectWillChange.send() }
         show(nil)
+        loadProgress = nil
         if saved == nil {
             // Skipping through songs should not search for each of them.
             do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
         }
-        guard let url = await store.video(for: track), !Task.isCancelled else { return }
+        guard let url = await store.video(for: track, onProgress: { [weak self] progress in
+            switch progress {
+            case .searching:
+                self?.loadProgress = nil
+            case .downloading:
+                self?.loadProgress = progress
+            }
+        }), !Task.isCancelled else {
+            loadProgress = nil
+            return
+        }
         let loaded = await MotionCover.load(url)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { loadProgress = nil; return }
+        loadProgress = nil
         show(loaded)
     }
 
@@ -83,7 +96,10 @@ final class MotionCoverModel: ObservableObject {
     }
 
     func markReady(_ cover: MotionCover) {
-        if self.cover == cover { isReady = true }
+        if self.cover == cover {
+            isReady = true
+            loadProgress = nil
+        }
     }
 
     private func show(_ cover: MotionCover?) {

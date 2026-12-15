@@ -11,8 +11,9 @@ struct SidebarView: View {
     @State private var avatarImage: PlatformImage?
 #if os(macOS)
     @AppStorage("tabOrder") private var tabOrder = "home,explore,fm,search,library"
-    @AppStorage("libraryOrder") private var libraryOrder = "liked,daily,recents,collections,downloads,cloud,rank"
+    @AppStorage("libraryOrder") private var libraryOrder = "liked,localPlaylists,daily,recents,collections,downloads,cloud,rank"
     @AppStorage("libraryShowsLiked") private var libraryShowsLiked = true
+    @AppStorage("libraryShowsLocalPlaylists") private var libraryShowsLocalPlaylists = true
     @AppStorage("libraryShowsDaily") private var libraryShowsDaily = true
     @AppStorage("libraryShowsRecents") private var libraryShowsRecents = true
     @AppStorage("libraryShowsRank") private var libraryShowsRank = true
@@ -81,10 +82,12 @@ struct SidebarView: View {
             }
             if settings.showLibrary || !settings.anySectionEnabled {
                 Section("我的") {
-                    ForEach(ordered(["liked", "daily", "recents", "collections", "downloads", "cloud", "rank"], by: libraryOrder), id: \.self) { key in
+                    ForEach(ordered(["liked", "localPlaylists", "daily", "recents", "collections", "downloads", "cloud", "rank"], by: libraryOrder), id: \.self) { key in
                         switch key {
                         case "liked":
                             if account.hasAuthCookie && libraryShowsLiked { row(.likedSongs, title: "我喜欢的音乐", icon: "heart.fill") }
+                        case "localPlaylists":
+                            if libraryShowsLocalPlaylists { row(.localPlaylists, title: "本地聚合", icon: "square.stack.3d.up.fill") }
                         case "daily":
                             if account.hasAuthCookie && libraryShowsDaily { row(.daily, title: "每日推荐", icon: "calendar") }
                         case "recents":
@@ -116,12 +119,14 @@ struct SidebarView: View {
 
             if !account.hasAuthCookie {
                 Section("我的") {
+                    row(.localPlaylists, title: "本地聚合", icon: "square.stack.3d.up.fill")
                     row(.downloaded, title: "已下载", icon: "arrow.down.circle.fill")
                 }
             }
             if account.hasAuthCookie {
                 Section("我的") {
                     row(.likedSongs, title: "我喜欢的音乐", icon: "heart.fill")
+                    row(.localPlaylists, title: "本地聚合", icon: "square.stack.3d.up.fill")
                     row(.downloaded, title: "已下载", icon: "arrow.down.circle.fill")
                     row(.daily, title: "每日推荐", icon: "calendar")
                     row(.recents, title: "最近播放", icon: "clock.fill")

@@ -842,6 +842,19 @@ final class ExtraPlatformAuth {
 
     private JSONObject kugouRequest(String baseUrl, String path, Map<String, String> params,
                                     boolean webSign, JSONObject creds) throws Exception {
+        return kugouGetRequest(baseUrl, path, params, webSign, creds, null);
+    }
+
+    private JSONObject kugouRequest(String baseUrl, String path, Map<String, String> params,
+                                    boolean webSign, JSONObject creds, String router, String method) throws Exception {
+        if ("POST".equalsIgnoreCase(method)) {
+            return kugouRequest(baseUrl, path, params, webSign, creds, (JSONObject) null, router);
+        }
+        return kugouGetRequest(baseUrl, path, params, webSign, creds, router);
+    }
+
+    private JSONObject kugouGetRequest(String baseUrl, String path, Map<String, String> params,
+                                       boolean webSign, JSONObject creds, String router) throws Exception {
         TreeMap<String, String> sorted = new TreeMap<>(params);
         sorted.put("clienttime", String.valueOf(System.currentTimeMillis() / 1000L));
         if (!sorted.containsKey("mid")) sorted.put("mid", creds != null ? creds.optString("KUGOU_API_MID", kgMid) : kgMid);
@@ -868,7 +881,8 @@ final class ExtraPlatformAuth {
         }
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("User-Agent", webSign ? BROWSER_UA : KG_UA);
-        if (KG_LOGIN.equals(baseUrl)) headers.put("x-router", "login-user.kugou.com");
+        if (router != null && !router.isEmpty()) headers.put("x-router", router);
+        else if (KG_LOGIN.equals(baseUrl)) headers.put("x-router", "login-user.kugou.com");
         headers.put("dfid", sorted.get("dfid"));
         headers.put("mid", sorted.get("mid"));
         if (creds != null && !creds.optString("token").isEmpty()) {
@@ -1367,6 +1381,30 @@ final class ExtraPlatformAuth {
     JSONObject playlistTracks(JSONObject playlist, JSONArray tracks, boolean adding) throws Exception {
         JSONObject rec = activeRecord();
         if (rec == null) throw new IOException("请先登录");
+        return playlistTracksForRecord(rec, playlist, tracks, adding);
+    }
+
+    JSONObject otherAccountPlaylistTracks(String platform, String accountId, JSONObject playlist, JSONArray tracks, boolean adding) throws Exception {
+        String p = platform == null ? "" : platform.trim();
+        String aid = accountId == null ? "" : accountId.trim();
+        JSONObject match = null;
+        synchronized (this) {
+            for (int i = 0; i < savedAccounts.length(); i++) {
+                JSONObject rec = savedAccounts.optJSONObject(i);
+                if (rec == null) continue;
+                if (p.equals(rec.optString("platform", "")) && aid.equals(rec.optString("id", ""))) {
+                    JSONObject creds = rec.optJSONObject("credentials");
+                    if (creds != null && creds.length() > 0) match = new JSONObject(rec.toString());
+                    break;
+                }
+            }
+        }
+        if (match == null) throw new IOException("该平台账号未登录或凭证已失效");
+        return playlistTracksForRecord(match, playlist, tracks, adding);
+    }
+
+    private JSONObject playlistTracksForRecord(JSONObject rec, JSONObject playlist, JSONArray tracks, boolean adding) throws Exception {
+        if (rec == null) throw new IOException("请先登录");
         if (tracks == null || tracks.length() == 0) throw new IOException("未选择歌曲");
         String p = rec.optString("platform", "");
         JSONObject creds = rec.optJSONObject("credentials");
@@ -1498,7 +1536,7 @@ final class ExtraPlatformAuth {
             body.put("playlistId", num);
             body.put("musicIds", ids);
             bodianCall(adding ? "/api/service/playlist/music" : "/api/service/playlist/music/delete",
-                Collections.emptyMap(), body, "POST", true, false);
+                Collections.emptyMap(), body, "POST", true, creds);
             return new JSONObject().put("ok", true);
         }
         throw new IOException("当前平台暂不支持修改歌单歌曲");
@@ -1846,7 +1884,7 @@ final class ExtraPlatformAuth {
                     al.put("id", id);
                     al.put("platform", "kugou");
                     al.put("name", name);
-                    al.put("picUrl", row.optString("imgurl", "").replace("{size}", "720"));
+                    al.put("picUrl", upgradeCoverUrl(row.optString("imgurl", "")));
                     al.put("artistName", row.optString("singername", ""));
                     out.put(al);
                 }
@@ -1874,7 +1912,7 @@ final class ExtraPlatformAuth {
                     ar.put("id", id);
                     ar.put("platform", "kugou");
                     ar.put("name", name);
-                    ar.put("picUrl", row.optString("imgurl", "").replace("{size}", "720"));
+                    ar.put("picUrl", upgradeCoverUrl(row.optString("imgurl", "")));
                     out.put(ar);
                 }
             }
@@ -2687,7 +2725,7 @@ final class ExtraPlatformAuth {
                 t.put("name", title);
                 t.put("artists", artist.isEmpty() ? "云盘音乐" : artist);
                 t.put("album", firstNonEmpty(row.optString("album_name"), "酷狗云盘"));
-                t.put("coverUrl", firstNonEmpty(row.optString("pic"), row.optString("sizable_cover")).replace("{size}", "720"));
+                t.put("coverUrl", upgradeCoverUrl(firstNonEmpty(row.optString("pic"), row.optString("sizable_cover"))));
                 long dur = row.optLong("timelength", row.optLong("duration", 0));
                 t.put("duration", dur > 1000 ? dur : dur * 1000L);
                 t.put("kugouHash", hash);
@@ -2763,7 +2801,7 @@ final class ExtraPlatformAuth {
             t.put("name", title);
             t.put("artists", firstNonEmpty(row.optString("SingerName"), row.optString("singername"), row.optString("author_name"), "未知歌手"));
             t.put("album", firstNonEmpty(row.optString("AlbumName"), row.optString("album_name"), ""));
-            t.put("coverUrl", firstNonEmpty(row.optString("Image"), row.optString("pic"), row.optString("sizable_cover")).replace("{size}", "720"));
+            t.put("coverUrl", upgradeCoverUrl(firstNonEmpty(row.optString("Image"), row.optString("pic"), row.optString("sizable_cover"))));
             long dur = row.optLong("Duration", row.optLong("timelength", 0));
             t.put("duration", dur > 1000 ? dur : dur * 1000L);
             t.put("kugouHash", hash);
@@ -4231,38 +4269,53 @@ final class ExtraPlatformAuth {
         if ("kugou".equals(p)) {
             // 酷狗仅提供默认/热门评论流，无独立最新评论接口
             out.put("supportsLatest", false);
-            String mixId = firstNonEmpty(track.optString("kugouAlbumAudioId"), "");
+            String mixId = firstNonEmpty(track.optString("kugouAlbumAudioId"), track.optString("kugouMixSongId"), track.optString("kugouMixSongID"), "");
             String hash = track.optString("kugouHash", "");
             if ((mixId.isEmpty() || "0".equals(mixId)) && !hash.isEmpty()) {
                 try {
-                    String gurl = "https://wwwapi.kugou.com/yy/index.php?r=play/getdata&hash=" + urlEncode(hash.toUpperCase(Locale.ROOT));
-                    JSONObject gresp = new JSONObject(httpGet(gurl, Collections.singletonMap("User-Agent", BROWSER_UA)));
+                    String gurl = "https://wwwapi.kugou.com/yy/index.php?r=play/getdata&hash=" + urlEncode(hash.toUpperCase(Locale.ROOT)) + "&appid=1014&platid=4";
+                    Map<String, String> gHdrs = new LinkedHashMap<>();
+                    gHdrs.put("User-Agent", BROWSER_UA);
+                    gHdrs.put("Cookie", "kg_mid=" + kgMid);
+                    JSONObject gresp = new JSONObject(httpGet(gurl, gHdrs));
                     JSONObject gdata = gresp.optJSONObject("data");
-                    if (gdata != null) mixId = firstNonEmpty(gdata.optString("album_audio_id"), gdata.optString("audio_id"));
+                    if (gdata != null) mixId = firstNonEmpty(gdata.optString("album_audio_id"), gdata.optString("audio_id"), gdata.optString("mixsongid"), "");
                 } catch (Exception ignored) {}
             }
             if (mixId.isEmpty() || "0".equals(mixId)) return out;
             JSONObject resp = null;
+            JSONObject rec = activeRecord();
+            JSONObject creds = rec != null ? rec.optJSONObject("credentials") : null;
+            Map<String, String> pr = new LinkedHashMap<>();
+            pr.put("mixsongid", mixId);
+            pr.put("special_id", mixId);
+            pr.put("need_show_image", "1");
+            pr.put("p", "1");
+            pr.put("pagesize", "30");
+            pr.put("show_classify", "1");
+            pr.put("show_hotword_list", "1");
+            pr.put("extdata", "0");
+            pr.put("code", "fc4be23b4e972707f36b8a828a93ba8a");
             try {
-                JSONObject rec = activeRecord();
-                JSONObject creds = rec != null ? rec.optJSONObject("credentials") : null;
-                Map<String, String> pr = new LinkedHashMap<>();
-                pr.put("mixsongid", mixId);
-                pr.put("need_show_image", "1");
-                pr.put("p", "1");
-                pr.put("pagesize", "30");
-                pr.put("show_classify", "1");
-                pr.put("show_hotword_list", "1");
-                pr.put("extdata", "0");
-                pr.put("code", "fc4be23b4e972707f36b8a828a93ba8a");
-                resp = kugouRequest(KG_GATEWAY, "/mcomment/v1/cmtlist", pr, false, creds);
+                resp = kugouRequest(KG_GATEWAY, "/mcomment/v1/cmtlist", pr, false, creds, "mcomment.service.kugou.com", "POST");
             } catch (Exception ignored) {}
             if (resp == null || parseKugouComments(resp).length() == 0) {
                 try {
-                    String lurl = "http://m.comment.service.kugou.com/index.php?r=commentsv2/getCommentWithLike&childrenid="
-                        + urlEncode(mixId) + "&code=fc4be23b4e972707f36b8a828a93ba8a&extdata=0&p=1&pagesize=30";
-                    resp = new JSONObject(httpGet(lurl, Collections.singletonMap("User-Agent", BROWSER_UA)));
+                    resp = kugouRequest(KG_GATEWAY, "/r/v1/getCommentWithLike", pr, false, creds, "mcomment.service.kugou.com", "GET");
                 } catch (Exception ignored) {}
+            }
+            if (resp == null || parseKugouComments(resp).length() == 0) {
+                for (String scheme : new String[]{"https", "http"}) {
+                    try {
+                        String lurl = scheme + "://m.comment.service.kugou.com/index.php?r=commentsv2/getCommentWithLike&childrenid="
+                            + urlEncode(mixId) + "&code=fc4be23b4e972707f36b8a828a93ba8a&extdata=0&p=1&pagesize=30";
+                        JSONObject candidate = new JSONObject(httpGet(lurl, Collections.singletonMap("User-Agent", BROWSER_UA)));
+                        if (parseKugouComments(candidate).length() > 0) {
+                            resp = candidate;
+                            break;
+                        }
+                    } catch (Exception ignored) {}
+                }
             }
             if (resp != null) {
                 JSONArray list = parseKugouComments(resp);
@@ -4722,7 +4775,7 @@ final class ExtraPlatformAuth {
             p.put("id", id);
             p.put("platform", "kugou");
             p.put("name", name);
-            p.put("coverUrl", firstNonEmpty(row.optString("imgurl"), row.optString("pic")).replace("{size}", "720"));
+            p.put("coverUrl", upgradeCoverUrl(firstNonEmpty(row.optString("imgurl"), row.optString("pic"))));
             p.put("trackCount", row.optInt("songcount", 0));
             long pc = row.optLong("playcount", row.optLong("play_count", row.optLong("total_play_count", 0)));
             if (pc > 0) p.put("playCount", pc);
@@ -4750,7 +4803,7 @@ final class ExtraPlatformAuth {
             p.put("id", "rank:" + id);
             p.put("platform", "kugou");
             p.put("name", name);
-            p.put("coverUrl", firstNonEmpty(row.optString("album_img_9"), row.optString("img_9"), row.optString("imgurl")).replace("{size}", "720"));
+            p.put("coverUrl", upgradeCoverUrl(firstNonEmpty(row.optString("album_img_9"), row.optString("img_9"), row.optString("imgurl"))));
             p.put("isToplist", true);
             out.put(p);
         }
@@ -4811,7 +4864,7 @@ final class ExtraPlatformAuth {
                 p.put("id", id);
                 p.put("platform", "kugou");
                 p.put("name", name);
-                p.put("coverUrl", firstNonEmpty(row.optString("imgurl"), row.optString("banner7url")).replace("{size}", "720"));
+                p.put("coverUrl", upgradeCoverUrl(firstNonEmpty(row.optString("imgurl"), row.optString("banner7url"))));
                 p.put("isToplist", true);
                 out.put(p);
             } catch (Exception ignored) {}
@@ -4834,7 +4887,7 @@ final class ExtraPlatformAuth {
                 a.put("id", id);
                 a.put("platform", "kugou");
                 a.put("name", name);
-                a.put("picUrl", firstNonEmpty(row.optString("img"), row.optString("pic")).replace("{size}", "720"));
+                a.put("picUrl", upgradeCoverUrl(firstNonEmpty(row.optString("img"), row.optString("pic"))));
                 a.put("artist", new JSONObject().put("name", firstNonEmpty(row.optString("singer"), row.optString("singername"), "")));
                 out.put(a);
             } catch (Exception ignored) {}
@@ -4857,7 +4910,7 @@ final class ExtraPlatformAuth {
                 a.put("id", id);
                 a.put("platform", "kugou");
                 a.put("name", name);
-                a.put("picUrl", firstNonEmpty(row.optString("Avatar"), row.optString("imgurl"), row.optString("pic")).replace("{size}", "720"));
+                a.put("picUrl", upgradeCoverUrl(firstNonEmpty(row.optString("Avatar"), row.optString("imgurl"), row.optString("pic"))));
                 out.put(a);
             } catch (Exception ignored) {}
         }
@@ -5093,7 +5146,7 @@ final class ExtraPlatformAuth {
             res = res.replaceAll("(?i)_(?:120|150|180|240|300)(\\.(?:jpg|jpeg|png|webp))(?:\\?|$)", "_700$1");
             res = res.replaceAll("(?i)(/star/(?:albumcover|starheads))/(?:120|150|180|240|300)/", "$1/500/");
         } else if (res.contains("douyinpic.com/")) {
-            res = res.replaceAll("-resize:(?:[1-5]\\d{2}):(?:[1-5]\\d{2})", "-resize:960:960");
+            res = res.replaceAll("-resize:\\d{2,3}:\\d{2,3}", "-resize:960:960");
         }
         return res;
     }

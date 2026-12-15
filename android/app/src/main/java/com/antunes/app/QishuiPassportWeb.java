@@ -529,8 +529,10 @@ final class QishuiPassportWeb {
         fut.get(10, TimeUnit.SECONDS);
     }
 
-    private boolean runInteractiveVerification(JSONObject decision, JSONObject general) throws Exception {
-        String verifyUrl = resolveVerificationUrl(decision.opt("url"));
+    private boolean runInteractiveVerification(JSONObject rawDecision, JSONObject general) throws Exception {
+        JSONObject decision = unwrapVerificationDecision(rawDecision);
+        Object rawUrl = decision.has("url") ? decision.opt("url") : (decision.has("verify_url") ? decision.opt("verify_url") : decision.opt("h5_url"));
+        String verifyUrl = resolveVerificationUrl(rawUrl);
         if (verifyUrl == null || verifyUrl.isEmpty()) {
             throw new IOException("汽水安全验证组件地址无效，请重试");
         }
@@ -577,10 +579,11 @@ final class QishuiPassportWeb {
             + "resource.searchParams.set('verify_scene',String(event.verify_scene||''));"
             + "window.$$account_verify_portrait_id=String(decision.verify_portrait_id||'');"
             + "if(typeof window.ucWebSecondVerify!=='function'){"
-            + "await new Promise((res,rej)=>{const s=document.createElement('script');s.charset='utf-8';s.crossOrigin='anonymous';s.src=resource.href;"
-            + "const tm=setTimeout(()=>rej(new Error('component timeout')),15000);"
-            + "s.onload=()=>{clearTimeout(tm);res();};s.onerror=()=>{clearTimeout(tm);rej(new Error('component unavailable'));};"
+            + "const loadScript=(useCors)=>new Promise((res,rej)=>{const s=document.createElement('script');s.charset='utf-8';if(useCors)s.crossOrigin='anonymous';s.src=resource.href;"
+            + "const tm=setTimeout(()=>{s.remove();rej(new Error('component timeout'));},15000);"
+            + "s.onload=()=>{clearTimeout(tm);res();};s.onerror=()=>{clearTimeout(tm);s.remove();if(useCors)loadScript(false).then(res,rej);else rej(new Error('component unavailable'));};"
             + "document.head.appendChild(s);});"
+            + "await loadScript(true);"
             + "}"
             + "if(typeof window.ucWebSecondVerify!=='function')throw new Error('verification unavailable');"
             + "document.body.replaceChildren();"
@@ -870,7 +873,7 @@ final class QishuiPassportWeb {
             + "browser:{t:String(Date.now()).split('').reverse().join(''),bit_protocol:'false',bit_helper:false}};"
             + "const bytes=new TextEncoder().encode(JSON.stringify(ctx));"
             + "window.__qsSourceInfo=Array.from(bytes,b=>(b^5).toString(16)).join('');"
-            + "const bridgeHosts=new Set(['auth.zijieapi.com','bff-pc.qishui.com']);"
+            + "const bridgeHosts=new Set(['auth.zijieapi.com','bff-pc.qishui.com','verify.zijieapi.com','verify.snssdk.com','rmc.bytedance.com','mssdk.bytedance.com']);"
             + "const bridgeTarget=addr=>{try{const u=new URL(String(addr),location.href);return u.protocol==='https:'&&bridgeHosts.has(u.hostname)?u.href:null;}catch(_){return null;}};"
             + "const origOpen=XMLHttpRequest.prototype.open,origHdr=XMLHttpRequest.prototype.setRequestHeader,origSend=XMLHttpRequest.prototype.send;"
             + "XMLHttpRequest.prototype.open=function(m,u){this.__bt=bridgeTarget(u);this.__bm=String(m||'GET').toUpperCase();this.__bh={};return origOpen.apply(this,arguments);};"
@@ -1026,6 +1029,32 @@ final class QishuiPassportWeb {
         }
     }
 
+    private static JSONObject unwrapVerificationDecision(JSONObject raw) {
+        if (raw == null) return new JSONObject();
+        JSONObject out = raw;
+        try {
+            out = new JSONObject(raw.toString());
+            for (String key : new String[]{"verify_decision", "verify_center_decision_conf", "decision_conf"}) {
+                Object val = out.opt(key);
+                JSONObject nested = null;
+                if (val instanceof JSONObject) nested = (JSONObject) val;
+                else if (val instanceof String && !((String) val).trim().isEmpty()) {
+                    try { nested = new JSONObject((String) val); } catch (Exception ignored) {}
+                }
+                if (nested != null) {
+                    Iterator<String> it = nested.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        if (!out.has(k) || out.optString(k, "").isEmpty()) {
+                            out.put(k, nested.opt(k));
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
     private static String resolveVerificationUrl(Object raw) {
         String address = "";
         if (raw instanceof String) {
@@ -1045,7 +1074,7 @@ final class QishuiPassportWeb {
             URL u = new URL(new URL("https://api.qishui.com/"), address);
             if (!"https".equalsIgnoreCase(u.getProtocol())) return null;
             String h = u.getHost().toLowerCase(Locale.ROOT);
-            String[] allowed = {"qishui.com", "zijieapi.com", "yhgfb-cn-static.com", "bytetos.com", "bytegoofy.com", "bytegecko.com"};
+            String[] allowed = {"qishui.com", "zijieapi.com", "yhgfb-cn-static.com", "bytetos.com", "bytegoofy.com", "bytegecko.com", "snssdk.com", "bytedance.com", "bytescm.com", "bytedstatic.com", "douyin.com"};
             for (String a : allowed) {
                 if (h.equals(a) || h.endsWith("." + a)) return u.toString();
             }

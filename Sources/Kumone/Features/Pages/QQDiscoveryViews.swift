@@ -584,35 +584,91 @@ struct QQArtistDetailView: View {
     @State private var tab = 0
     @State private var detail: QQMusicAuth.ArtistDetail?
     @State private var isLoading = true
+    @State private var query = ""
+    @State private var showSearch = false
 
     var body: some View {
         GeometryReader { geo in
-            let songs = (isLoading || tab != 0) ? [] : (detail?.hotSongs ?? [])
+            let allSongs = detail?.hotSongs ?? []
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let visibleSongs = trimmed.isEmpty ? allSongs : allSongs.filter {
+                "\($0.name) \($0.artistNames)".localizedCaseInsensitiveContains(trimmed)
+            }
+            let coverURL = URL(string: detail?.artist.coverURL ?? artist.coverURL)
             #if os(iOS)
-            if HomeView.splitsLandscape(geo.size) {
-                let leftW = 12 + min(336, max(218, (geo.size.width - 24) * 0.38))
-                HStack(alignment: .top, spacing: 0) {
-                    ScrollView {
-                        artistHero
-                            .padding(.horizontal, 16)
-                            .padding(.top, 14)
-                        PlayerClearanceSpacer()
-                    }
-                    .frame(width: leftW)
-                    .compatSymmetricTopEdgeEffect()
-
-                    ScrollView {
-                        artistRightContent(songs: songs)
-                            .padding(.top, 12)
-                        PlayerClearanceSpacer()
-                    }
-                    .compatSymmetricTopEdgeEffect()
+            let isLandscape = HomeView.splitsLandscape(geo.size)
+            let leftW: CGFloat? = isLandscape ? max(240, min(420, geo.size.width * 0.42)) : nil
+            GradientCollectionPage(
+                width: geo.size.width,
+                landscapeLeftWidth: leftW,
+                coverURL: coverURL,
+                style: .soft,
+                portraitSquareCover: true,
+                title: detail?.artist.name ?? artist.name,
+                author: "QQ 音乐歌手",
+                description: nil,
+                canPlay: !allSongs.isEmpty,
+                play: { player.play(tracks: allSongs, source: .none) },
+                shuffle: { player.playShuffled(tracks: allSongs, source: .none) },
+                searchLabel: "在热门歌曲内查找",
+                search: {
+                    showSearch.toggle()
+                    if !showSearch { query = "" }
                 }
-            } else {
-                artistPortrait(songs: songs)
+            ) {
+                HStack(spacing: 12) {
+                    Picker("", selection: $tab) {
+                        Text("热门歌曲").tag(0)
+                        Text("专辑").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 200)
+                    Spacer()
+                    Text(tab == 0 ? "\(allSongs.count) 首" : "\(detail?.albums.count ?? 0) 张专辑")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 6)
+            } rows: {
+                VStack(spacing: 14) {
+                    if isLoading {
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+                    } else if tab == 0 {
+                        if showSearch {
+                            TextField("搜索歌手热门歌曲", text: $query)
+                                .textFieldStyle(.roundedBorder)
+                                .padding(.horizontal, 16)
+                        }
+                        if visibleSongs.isEmpty {
+                            EmptyStateView(icon: "music.note", title: "暂无热门歌曲").frame(minHeight: 200)
+                        } else {
+                            TrackListView(tracks: visibleSongs, source: .none, layout: .stack)
+                                .padding(.horizontal, Theme.Layout.contentInset - 10)
+                        }
+                    } else {
+                        let albums = detail?.albums ?? []
+                        if albums.isEmpty {
+                            EmptyStateView(icon: "square.stack", title: "暂无专辑")
+                                .frame(minHeight: 200)
+                        } else {
+                            CardGrid {
+                                ForEach(albums) { alb in
+                                    NavigationLink {
+                                        QQAlbumDetailView(album: alb)
+                                    } label: {
+                                        CoverCardBody(coverURL: URL(string: alb.coverURL), title: alb.name)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, Theme.Layout.contentInset)
+                        }
+                    }
+                }
             }
             #else
-            artistPortrait(songs: songs)
+            artistPortrait(songs: visibleSongs)
             #endif
         }
         .navigationTitle("歌手")
@@ -626,6 +682,7 @@ struct QQArtistDetailView: View {
         }
     }
 
+    #if os(macOS)
     private var artistHero: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 16) {
@@ -658,34 +715,6 @@ struct QQArtistDetailView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(maxWidth: 220)
-        }
-    }
-
-    @ViewBuilder
-    private func artistRightContent(songs: [Track]) -> some View {
-        if isLoading {
-            ProgressView().frame(maxWidth: .infinity, minHeight: 200)
-        } else if tab == 0 {
-            TrackListView(tracks: songs, source: .none, layout: .stack)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
-        } else {
-            let albums = detail?.albums ?? []
-            if albums.isEmpty {
-                EmptyStateView(icon: "square.stack", title: "暂无专辑")
-                    .frame(minHeight: 200)
-            } else {
-                CardGrid {
-                    ForEach(albums) { alb in
-                        NavigationLink {
-                            QQAlbumDetailView(album: alb)
-                        } label: {
-                            CoverCardBody(coverURL: URL(string: alb.coverURL), title: alb.name)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, Theme.Layout.contentInset)
-            }
         }
     }
 
@@ -725,4 +754,5 @@ struct QQArtistDetailView: View {
             PlayerClearanceSpacer()
         }
     }
+    #endif
 }

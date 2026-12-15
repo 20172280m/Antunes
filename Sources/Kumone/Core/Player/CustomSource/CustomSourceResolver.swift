@@ -2,7 +2,8 @@ import Foundation
 
 /// 通过用户启用的自定义音源脚本解析音频直链与测量延迟。
 enum CustomSourceResolver {
-    static let searchablePlatforms = ["wy", "tx", "kg"]
+    static let searchablePlatforms = ["wy", "tx", "kg", "kw"]
+    static let browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     static let tokenOrder = [
         "128k", "320k", "flac", "flac24bit",
         "hires", "dolby", "viper_clear", "atmos",
@@ -340,10 +341,20 @@ enum CustomSourceResolver {
                                       onCandidate: (@MainActor @Sendable (Candidate) -> Void)? = nil) async -> [Candidate] {
         guard !Task.isCancelled, let info = try? await catalogMusicInfo(platform: platform, track: track, origin: origin, key: key) else { return [] }
         let known = tokenOrder.reversed().compactMap { key in declared.first { $0.lowercased() == key } }
+        let baseTokens = known.isEmpty ? ["flac24bit", "flac", "320k", "128k"] : known
+        var candidateTokens: [String]
+        if let ceiling {
+            let underCeiling = baseTokens.filter { tok in
+                guard let req = queryTier(for: tok) else { return true }
+                return req.qualityRank <= ceiling.qualityRank
+            }
+            candidateTokens = underCeiling.isEmpty ? [baseTokens.last!] : underCeiling
+        } else {
+            candidateTokens = baseTokens
+        }
         var rows: [Candidate] = []
-        for token in (known.isEmpty ? ["flac24bit", "flac", "320k", "128k"] : known) {
+        for token in candidateTokens {
             if Task.isCancelled { break }
-            if let ceiling, let requested = queryTier(for: token), requested.qualityRank > ceiling.qualityRank { continue }
             let address: String
             do {
                 address = try await runtime.musicURL(platform: platform, quality: token, musicInfo: info)
@@ -355,32 +366,21 @@ enum CustomSourceResolver {
             }
             await MainActor.run { CustomSourceStore.shared.clearPlaybackFailure(id: sourceID) }
             guard let url = LXScriptRuntime.url(address), url.host != nil,
-                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-                  let (file, bitrate) = try? await audioFile(at: url, durationMS: track.durationMS),
-                  let quality = deliveredTier(file, bitrate: bitrate, token: token) else { continue }
-            let returnedTier = queryTier(for: token) ?? quality
-            let selection = returnedTier
-            if let ceiling, returnedTier.qualityRank > ceiling.qualityRank { continue }
-            let kbps: Double? = bitrate.map { $0 / 1000.0 }
-                ?? ((file.byteCount ?? 0) > 0 && track.durationMS > 10_000
-                    ? Double(file.byteCount!) * 8.0 / Double(track.durationMS)
-                    : nil)
-            let format: OfflineAudioFormat = file.isFLAC ? .flac : file.isMP4 ? .m4a : .mp3
-            let stream = ResolvedStream(url: url, quality: returnedTier.rawValue, scriptName: sourceName,
-                                        sourcePlatform: platform, isFLAC: file.isFLAC, format: format, bitrateKbps: kbps)
-            let row = Candidate(sourceID: sourceID, sourceName: sourceName, platform: platform, token: token,
-                                quality: returnedTier, selectionTier: selection, stream: stream, format: format,
-                                byteCount: Int64(file.byteCount ?? 0), bitrateKbps: kbps)
-            rows.append(row)
-            rememberStream(stream, key: streamKey(track: track, sourceID: sourceID, platform: platform, token: token))
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { continue }
+            guard let probed = try? await audioFile(at: url, durationMS: track.durationMS),
+                  let resolved = probeCandidate(url: url, token: token, track: track, sourceID: sourceID,
+                                                sourceName: sourceName, platform: platform,
+                                                audioResult: probed, allowUnprobedFallback: true) else { continue }
+            rows.append(resolved)
+            rememberStream(resolved.stream, key: streamKey(track: track, sourceID: sourceID, platform: platform, token: token))
             if onVerified != nil || onCandidate != nil, !Task.isCancelled, await lookupContext(track).1 == key {
                 // 先给播放链路：命中这一行就够起播，扫描随后继续但不再切播。
-                await onCandidate?(row)
-                if let onVerified { await onVerified(row.menuOption) }
+                await onCandidate?(resolved)
+                if let onVerified { await onVerified(resolved.menuOption) }
             }
             // 播放链路只要拿到本平台最高可用档就停，剩下的档位不再向脚本要地址。
             if firstFoundOnly { break }
-            if stopAtExact, selection.qualityRank == ceiling?.qualityRank { break }
+            if stopAtExact, resolved.selectionTier.qualityRank == ceiling?.qualityRank { break }
         }
         return rows
     }
@@ -551,26 +551,47 @@ enum CustomSourceResolver {
               let address = try? await runtime.musicURL(platform: candidate.platform, quality: candidate.token, musicInfo: info) else { return nil }
         guard let url = LXScriptRuntime.url(address), url.host != nil,
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              let (file, bitrate) = try? await audioFile(at: url, durationMS: track.durationMS),
-              let quality = deliveredTier(file, bitrate: bitrate, token: candidate.token) else { return nil }
-        let returnedTier = queryTier(for: candidate.token) ?? quality
-        let kbps: Double? = bitrate.map { $0 / 1000.0 }
-            ?? ((file.byteCount ?? 0) > 0 && track.durationMS > 10_000
-                ? Double(file.byteCount!) * 8.0 / Double(track.durationMS)
-                : nil)
-        let format: OfflineAudioFormat = file.isFLAC ? .flac : file.isMP4 ? .m4a : .mp3
+              let probed = try? await audioFile(at: url, durationMS: track.durationMS),
+              let resolved = probeCandidate(url: url, token: candidate.token, track: track, sourceID: candidate.sourceID,
+                                            sourceName: candidate.sourceName, platform: candidate.platform,
+                                            audioResult: probed, allowUnprobedFallback: true) else { return nil }
         if let key {
             guard await lookupContext(track).1 == key else { return nil }
-            let verified = MenuOption(sourceID: candidate.sourceID, sourceName: candidate.sourceName,
-                                      platform: candidate.platform, token: candidate.token, quality: returnedTier,
-                                      byteCount: file.byteCount.flatMap { $0 > 0 ? Int64($0) : nil },
-                                      format: format.rawValue.uppercased(),
-                                      bitrateKbps: kbps)
-            await history.keepOptions([verified], for: key)
+            await history.keepOptions([resolved.menuOption], for: key)
         }
-        return ResolvedStream(url: url, quality: returnedTier.rawValue, scriptName: candidate.sourceName,
-                              sourcePlatform: candidate.platform, isFLAC: file.isFLAC,
-                              format: format, bitrateKbps: kbps)
+        return resolved.stream
+    }
+
+    private static func probeCandidate(url: URL, token: String, track: Track, sourceID: String,
+                                       sourceName: String, platform: String,
+                                       audioResult: (file: Probe, bitrate: Double?)?,
+                                       allowUnprobedFallback: Bool) -> Candidate? {
+        let returnedTier = queryTier(for: token) ?? quality(forToken: token)
+        if let (file, bitrate) = audioResult {
+            guard let detected = deliveredTier(file, bitrate: bitrate, token: token) else { return nil }
+            let tier = queryTier(for: token) ?? detected
+            let kbps: Double? = bitrate.map { $0 / 1000.0 }
+                ?? ((file.byteCount ?? 0) > 0 && track.durationMS > 10_000
+                    ? Double(file.byteCount!) * 8.0 / Double(track.durationMS)
+                    : nil)
+            let isFlac = file.isFLAC || file.isFlacURLOrMime(url: url)
+            let format: OfflineAudioFormat = isFlac ? .flac : (file.isMP4 || file.isAAC || file.isM4AHint(url: url)) ? .m4a : .mp3
+            let stream = ResolvedStream(url: url, quality: tier.rawValue, scriptName: sourceName,
+                                        sourcePlatform: platform, isFLAC: isFlac, format: format, bitrateKbps: kbps)
+            return Candidate(sourceID: sourceID, sourceName: sourceName, platform: platform, token: token,
+                             quality: tier, selectionTier: tier, stream: stream, format: format,
+                             byteCount: Int64(file.byteCount ?? 0), bitrateKbps: kbps)
+        }
+        guard allowUnprobedFallback else { return nil }
+        let ext = url.pathExtension.lowercased()
+        let highTiers: Set<AudioQuality> = [.lossless, .hires, .jyeffect, .sky, .jymaster]
+        let isFlac = ext == "flac" || highTiers.contains(returnedTier)
+        let format: OfflineAudioFormat = isFlac ? .flac : (ext == "m4a" || ext == "mp4" || ext == "aac" ? .m4a : .mp3)
+        let stream = ResolvedStream(url: url, quality: returnedTier.rawValue, scriptName: sourceName,
+                                    sourcePlatform: platform, isFLAC: isFlac, format: format, bitrateKbps: nil)
+        return Candidate(sourceID: sourceID, sourceName: sourceName, platform: platform, token: token,
+                         quality: returnedTier, selectionTier: returnedTier, stream: stream, format: format,
+                         byteCount: 0, bitrateKbps: nil)
     }
 
     private static func resolveSingle(track: Track, quality: AudioQuality, scriptName: String,
@@ -721,7 +742,13 @@ enum CustomSourceResolver {
 
     private static func musicInfo(platform: String, track: Track, origin: MusicPlatform) async throws -> [String: Any]? {
         let durationMS = max(0, Int(track.duration * 1000))
-        let keyword = track.name + " " + (track.artists.first?.name ?? track.artistNames)
+        let artistHint = track.artists.first?.name ?? track.artistNames
+        let rawKeyword = (track.name + " " + artistHint).trimmingCharacters(in: .whitespacesAndNewlines)
+        let strippedTitle = PlaybackTrackMatch.strippedTitle(track.name)
+        let strippedKeyword = strippedTitle.isEmpty || strippedTitle == track.name
+            ? rawKeyword
+            : (strippedTitle + " " + artistHint).trimmingCharacters(in: .whitespacesAndNewlines)
+        let queries = strippedKeyword == rawKeyword ? [rawKeyword] : [rawKeyword, strippedKeyword]
         var info = baseInfo(name: track.name, artists: track.artistNames, album: track.album.name,
                             durationMS: durationMS, platform: platform)
         switch platform {
@@ -730,10 +757,14 @@ enum CustomSourceResolver {
                 info["songmid"] = String(track.id)
                 return info
             }
-            let res = try? await MusicAPI.search(keyword, type: .songs, limit: 10, useActivePlatform: false)
-            guard let found = res?.songs?.first(where: { PlaybackTrackMatch.matches(track, $0) }) else { return nil }
-            info["songmid"] = String(found.id)
-            return info
+            for q in queries {
+                let res = try? await MusicAPI.search(q, type: .songs, limit: 10, useActivePlatform: false)
+                if let found = res?.songs?.first(where: { PlaybackTrackMatch.matches(track, $0) }) {
+                    info["songmid"] = String(found.id)
+                    return info
+                }
+            }
+            return nil
         case "tx":
             if origin == .qq, let meta = await MainActor.run(body: { QQMusicAuth.shared.trackMeta(for: track.id) }) {
                 info["songmid"] = meta.mid
@@ -741,13 +772,17 @@ enum CustomSourceResolver {
                 info["songId"] = track.id
                 return info
             }
-            let songs = await QQMusicAuth.shared.searchSongs(query: keyword, limit: 10)
-            guard let found = songs.first(where: { PlaybackTrackMatch.matches(track, $0) }),
-                  let meta = await MainActor.run(body: { QQMusicAuth.shared.trackMeta(for: found.id) }) else { return nil }
-            info["songmid"] = meta.mid
-            info["strMediaMid"] = meta.mediaMid.isEmpty ? meta.mid : meta.mediaMid
-            info["songId"] = found.id
-            return info
+            for q in queries {
+                let songs = await QQMusicAuth.shared.searchSongs(query: q, limit: 10)
+                if let found = songs.first(where: { PlaybackTrackMatch.matches(track, $0) }),
+                   let meta = await MainActor.run(body: { QQMusicAuth.shared.trackMeta(for: found.id) }) {
+                    info["songmid"] = meta.mid
+                    info["strMediaMid"] = meta.mediaMid.isEmpty ? meta.mid : meta.mediaMid
+                    info["songId"] = found.id
+                    return info
+                }
+            }
+            return nil
         case "kg":
             if origin == .kugou, let hash = track.platformSong?.kugouHash, !hash.isEmpty {
                 let aa = track.platformSong?.kugouAlbumAudioId ?? ""
@@ -756,19 +791,35 @@ enum CustomSourceResolver {
                 info["albumAudioId"] = aa
                 return info
             }
-            let songs = (try? await KugouMusicAPI.shared.searchSongs(keyword: keyword, limit: 10)) ?? []
-            guard let found = songs.first(where: {
-                PlaybackTrackMatch.matches(track, title: $0.name, artist: $0.artists, durationMS: $0.duration * 1000)
-            }), let hash = found.kugouHash, !hash.isEmpty else { return nil }
-            let aa = found.kugouAlbumAudioId ?? ""
-            info["hash"] = hash.uppercased()
-            info["songmid"] = aa.isEmpty ? hash.uppercased() : aa
-            info["albumAudioId"] = aa
-            return info
+            for q in queries {
+                let songs = (try? await KugouMusicAPI.shared.searchSongs(keyword: q, limit: 10)) ?? []
+                if let found = songs.first(where: {
+                    PlaybackTrackMatch.matches(track, title: $0.name, artist: $0.artists, durationMS: $0.duration * 1000)
+                }), let hash = found.kugouHash, !hash.isEmpty {
+                    let aa = found.kugouAlbumAudioId ?? ""
+                    info["hash"] = hash.uppercased()
+                    info["songmid"] = aa.isEmpty ? hash.uppercased() : aa
+                    info["albumAudioId"] = aa
+                    return info
+                }
+            }
+            return nil
         case "kw":
-            guard origin == .bodian, let rid = track.platformSong?.bodian?.musicID, !rid.isEmpty else { return nil }
-            info["songmid"] = rid
-            return info
+            if origin == .bodian, let rid = track.platformSong?.bodian?.musicID, !rid.isEmpty {
+                info["songmid"] = rid
+                return info
+            }
+            let bd = await BodianMusicAPI()
+            for q in queries {
+                let songs = (try? await bd.searchSongs(keyword: q, limit: 10, offset: 0).songs) ?? []
+                if let rid = songs.first(where: {
+                    PlaybackTrackMatch.matches(track, title: $0.name, artist: $0.artists, durationMS: $0.duration * 1_000)
+                })?.bodian?.musicID, !rid.isEmpty {
+                    info["songmid"] = rid
+                    return info
+                }
+            }
+            return nil
         default:
             return nil
         }
@@ -781,15 +832,33 @@ enum CustomSourceResolver {
     private struct Probe {
         let header: Data
         let byteCount: Double?
+        let mimeType: String
         var isMP4: Bool { header.count >= 8 && header.dropFirst(4).prefix(4).elementsEqual(Data("ftyp".utf8)) }
-        var isFLAC: Bool { header.count >= 4 && header.prefix(4).elementsEqual(Data("fLaC".utf8)) }
+        var isFLAC: Bool {
+            if header.count >= 4 && header.prefix(4).elementsEqual(Data("fLaC".utf8)) { return true }
+            if header.range(of: Data("fLaC".utf8)) != nil { return true }
+            return false
+        }
+        var isAAC: Bool {
+            let head = Array(header.prefix(4))
+            return head.count >= 2 && head[0] == 0xff && (head[1] & 0xf6) == 0xf0
+        }
+        var isOGG: Bool { header.count >= 4 && header.prefix(4).elementsEqual(Data("OggS".utf8)) }
+        var isWAV: Bool { header.count >= 4 && header.prefix(4).elementsEqual(Data("RIFF".utf8)) }
+        func isFlacURLOrMime(url: URL) -> Bool {
+            isFLAC || mimeType.contains("flac") || url.pathExtension.lowercased() == "flac"
+        }
+        func isM4AHint(url: URL) -> Bool {
+            isMP4 || isAAC || mimeType.contains("mp4") || mimeType.contains("aac") || ["m4a", "mp4", "aac"].contains(url.pathExtension.lowercased())
+        }
     }
 
     private static func deliveredTier(_ file: Probe, bitrate: Double?, token: String) -> AudioQuality? {
         if file.isFLAC { return AudioQualityCheck.flacTier(header: file.header) ?? .lossless }
         let head = Array(file.header.prefix(3))
         let isMP3 = head.starts(with: "ID3".utf8) || (head.count >= 2 && head[0] == 0xff && head[1] & 0xe0 == 0xe0 && head[1] & 0x06 != 0)
-        guard file.isMP4 || isMP3 else { return nil }
+        if isMP3 && file.mimeType.contains("flac") { return .lossless }
+        guard file.isMP4 || isMP3 || file.isAAC || file.isOGG || file.isWAV else { return nil }
         return AudioQualityCheck.lossyTier(bitrate: bitrate) ?? (token.lowercased() == "320k" ? .exhigh : .standard)
     }
 
@@ -885,7 +954,7 @@ enum CustomSourceResolver {
     private static func probe(_ url: URL, ranged: Bool) async -> ProbeResult {
         var request = URLRequest(url: url, timeoutInterval: 8)
         if ranged { request.setValue("bytes=0-41", forHTTPHeaderField: "Range") }
-        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        request.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
         guard let (bytes, response) = try? await probeSession.bytes(for: request),
               let http = response as? HTTPURLResponse else { return .unknown }
         guard (200...299).contains(http.statusCode) else {
@@ -910,6 +979,6 @@ enum CustomSourceResolver {
         } else {
             total = nil
         }
-        return .file(Probe(header: header, byteCount: total))
+        return .file(Probe(header: header, byteCount: total, mimeType: type))
     }
 }

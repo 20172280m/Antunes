@@ -390,7 +390,8 @@ final class PlayerService: ObservableObject {
 
         #if os(iOS)
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default,
+                options: SettingsManager.shared.allowConcurrentPlayback ? [.mixWithOthers] : [])
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             Self.resolveLog.warning("Failed to activate audio session: \(error.localizedDescription, privacy: .public)")
@@ -1589,7 +1590,10 @@ final class PlayerService: ObservableObject {
                               generation: generation, durationMS: nil, resumeAt: resumeAt, isCustomSource: true)
             return
         }
-        await installResolvedAsset(AVURLAsset(url: stream.url), for: track, generation: generation,
+        let asset = AVURLAsset(url: stream.url, options: [
+            "AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": CustomSourceResolver.browserUserAgent]
+        ])
+        await installResolvedAsset(asset, for: track, generation: generation,
                                    durationMS: nil, remoteURL: stream.url, resourceLoader: nil, resumeAt: resumeAt,
                                    isCustomSource: true, formatHint: stream.format)
     }
@@ -2424,7 +2428,7 @@ final class PlayerService: ObservableObject {
             let resumeAt = progress
             Task {
                 guard generation == resolveGeneration else { return }
-                forceCustomDownloadOnce = PlaybackSources.shared.mode == .custom
+                forceCustomDownloadOnce = true
                 await resolveAndLoad(track, generation: generation, skipsLocalCopies: true, resumeAt: resumeAt)
             }
             return

@@ -330,7 +330,13 @@ struct LikeButton: View {
             isActive: liked,
             showsActiveBackground: showsActiveBackground
         ) {
-            Task { await account.toggleLike(trackID: trackID) }
+            Task {
+                if let current = PlayerService.shared.currentTrack, current.id == trackID {
+                    await account.toggleLike(track: current)
+                } else {
+                    await account.toggleLike(trackID: trackID)
+                }
+            }
         }
         .help(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
     }

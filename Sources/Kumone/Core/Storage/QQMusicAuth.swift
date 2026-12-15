@@ -1320,7 +1320,7 @@ final class QQMusicAuth: ObservableObject {
         let albumId = albumObj?["id"] as? Int ?? s["albumid"] as? Int ?? 0
         let albumName = albumObj?["name"] as? String ?? s["albumname"] as? String ?? ""
         let albumMid = (albumObj?["mid"] as? String ?? s["albummid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let cover = albumMid.isEmpty ? "" : "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(albumMid).jpg"
+        let cover = albumMid.isEmpty ? "" : "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(albumMid).jpg"
         let dt = (s["interval"] as? Int ?? 0) * 1000
         let trackJSON: [String: Any] = [
             "id": id,
@@ -1428,7 +1428,7 @@ final class QQMusicAuth: ObservableObject {
                     mid: mid,
                     name: a["name"] as? String ?? "未知专辑",
                     artistName: artist,
-                    coverURL: "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(mid).jpg"
+                    coverURL: "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(mid).jpg"
                 )
             }
         }
@@ -1439,7 +1439,7 @@ final class QQMusicAuth: ObservableObject {
             topArtists = list.prefix(12).compactMap { item -> ArtistSummary? in
                 let smid = (item["singer_mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !smid.isEmpty else { return nil }
-                let pic = Self.httpsURL(item["singer_pic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T001R300x300M000\(smid).jpg")
+                let pic = Self.httpsURL(item["singer_pic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T001R800x800M000\(smid).jpg")
                 return ArtistSummary(
                     id: smid,
                     mid: smid,
@@ -1498,7 +1498,7 @@ final class QQMusicAuth: ObservableObject {
 
     func cachedDailyTracks() -> [Track]? {
         let scope = homeAccountUin
-        let file = Self.playlistCacheDir.appendingPathComponent("daily-\(scope)-\(Self.dailyDateKey()).json")
+        let file = Self.playlistCacheDir.appendingPathComponent("daily-v2-\(scope)-\(Self.dailyDateKey()).json")
         guard let data = try? Data(contentsOf: file),
               let entries = try? JSONDecoder().decode([CachedTrackEntry].self, from: data),
               !entries.isEmpty
@@ -1509,23 +1509,73 @@ final class QQMusicAuth: ObservableObject {
         return entries.map(\.track)
     }
 
+    private func dailyAccountCredentials(for scope: String) -> (id: String, cookies: [String: String])? {
+        if scope != "0", let rec = records.first(where: { $0.uin == scope }), Self.hasCredential(in: rec.cookies) {
+            let strID = (rec.cookies["str_musicid"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (strID.isEmpty ? rec.uin : strID, rec.cookies)
+        }
+        if isLoggedIn, let rec = records.first(where: { $0.uin == activeUin }), Self.hasCredential(in: rec.cookies) {
+            let strID = (rec.cookies["str_musicid"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (strID.isEmpty ? rec.uin : strID, rec.cookies)
+        }
+        return nil
+    }
+
+    private func fetchOfficialDailyTracks(scope: String) async -> [Track] {
+        guard let cred = dailyAccountCredentials(for: scope) else { return [] }
+        let param: [String: Any] = ["dirid": 202, "optype": 3, "tag": 1, "userinfo": 0, "pic_dpi": 800]
+        if let appData = await Self.postAppMusicu(
+            module: "music.srfDissInfo.aiDissInfo",
+            method: "uniform_get_Dissinfo",
+            param: param,
+            uin: cred.id,
+            cookies: cred.cookies
+        ), let list = appData["songlist"] as? [[String: Any]], !list.isEmpty {
+            let parsed = list.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
+            if !parsed.isEmpty { return parsed }
+        }
+        // Fallback via device collectionRPC with account authst + Cookie (matches coda-plugins)
+        let key = Self.loginKey(from: cred.cookies)
+        if !key.isEmpty, let dev = try? await readyCollectionDevice() {
+            let commOverrides: [String: Any] = [
+                "qq": cred.id,
+                "authst": key,
+                "tmeLoginType": Self.loginType(from: cred.cookies),
+            ]
+            if let data = try? await collectionRPC(
+                dev: dev,
+                module: "music.srfDissInfo.aiDissInfo",
+                method: "uniform_get_Dissinfo",
+                param: param,
+                commOverrides: commOverrides,
+                cookieHeader: Self.appCookieHeader(uin: cred.id, cookies: cred.cookies)
+            ), let list = data["songlist"] as? [[String: Any]], !list.isEmpty {
+                let parsed = list.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
+                if !parsed.isEmpty { return parsed }
+            }
+        }
+        return []
+    }
+
     func fetchDailyTracks() async -> [Track] {
         if let cached = cachedDailyTracks(), !cached.isEmpty {
             return cached
         }
         let scope = homeAccountUin
         let dateKey = Self.dailyDateKey()
-        let poolIDs = ["26", "27", "4", "62"]
-        var combined: [Track] = []
-        var seen = Set<Int>()
-        for topId in poolIDs.shuffled().prefix(2) {
-            if let detail = try? await fetchToplistDetail(topId: topId) {
-                for t in detail.tracks.shuffled() where seen.insert(t.id).inserted {
-                    combined.append(t)
-                    if combined.count >= 30 { break }
+        var combined = await fetchOfficialDailyTracks(scope: scope)
+        if combined.isEmpty {
+            let poolIDs = ["26", "27", "4", "62"]
+            var seen = Set<Int>()
+            for topId in poolIDs.shuffled().prefix(2) {
+                if let detail = try? await fetchToplistDetail(topId: topId) {
+                    for t in detail.tracks.shuffled() where seen.insert(t.id).inserted {
+                        combined.append(t)
+                        if combined.count >= 30 { break }
+                    }
                 }
+                if combined.count >= 30 { break }
             }
-            if combined.count >= 30 { break }
         }
         guard !combined.isEmpty, scope == homeAccountUin else { return [] }
         let entries: [CachedTrackEntry] = combined.map { t in
@@ -1533,9 +1583,9 @@ final class QQMusicAuth: ObservableObject {
             return CachedTrackEntry(track: t, mid: meta?.mid ?? "", mediaMid: meta?.mediaMid ?? "")
         }
         let dir = Self.playlistCacheDir
-        let prefix = "daily-\(scope)-"
+        let prefix = "daily-v2-\(scope)-"
         if let existing = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-            for f in existing where f.lastPathComponent.hasPrefix(prefix) {
+            for f in existing where f.lastPathComponent.hasPrefix(prefix) || f.lastPathComponent.hasPrefix("daily-\(scope)-") {
                 try? FileManager.default.removeItem(at: f)
             }
         }
@@ -1904,7 +1954,7 @@ final class QQMusicAuth: ObservableObject {
             let mid = (item["singerMID"] as? String ?? item["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !mid.isEmpty else { return nil }
             let name = item["singerName"] as? String ?? item["name"] as? String ?? "未知歌手"
-            let pic = Self.httpsURL(item["singerPic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T001R300x300M000\(mid).jpg")
+            let pic = Self.httpsURL(item["singerPic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T001R800x800M000\(mid).jpg")
             return ArtistSummary(id: mid, mid: mid, name: name, coverURL: pic)
         }
     }
@@ -1929,7 +1979,7 @@ final class QQMusicAuth: ObservableObject {
             guard !mid.isEmpty else { return nil }
             let name = item["albumName"] as? String ?? item["name"] as? String ?? "未知专辑"
             let artist = item["singerName"] as? String ?? ""
-            let pic = Self.httpsURL(item["albumPic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(mid).jpg")
+            let pic = Self.httpsURL(item["albumPic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(mid).jpg")
             return AlbumSummary(id: mid, mid: mid, name: name, artistName: artist, coverURL: pic)
         }
     }
@@ -1966,7 +2016,7 @@ final class QQMusicAuth: ObservableObject {
             mid: mid,
             name: albumName,
             artistName: artistName,
-            coverURL: "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(mid).jpg"
+            coverURL: "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(mid).jpg"
         )
         return AlbumDetail(album: summary, description: desc, songs: tracks)
     }
@@ -2009,14 +2059,14 @@ final class QQMusicAuth: ObservableObject {
                 mid: amid,
                 name: a["albumName"] as? String ?? a["name"] as? String ?? "未知专辑",
                 artistName: singerName,
-                coverURL: "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(amid).jpg"
+                coverURL: "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(amid).jpg"
             )
         }
         let summary = ArtistSummary(
             id: smid,
             mid: smid,
             name: singerName,
-            coverURL: "https://y.gtimg.cn/music/photo_new/T001R300x300M000\(smid).jpg"
+            coverURL: "https://y.gtimg.cn/music/photo_new/T001R800x800M000\(smid).jpg"
         )
         return ArtistDetail(artist: summary, hotSongs: tracks, albums: albums)
     }
@@ -2041,7 +2091,7 @@ final class QQMusicAuth: ObservableObject {
                         mid: amid,
                         name: a["albumname"] as? String ?? "未知专辑",
                         artistName: a["singername"] as? String ?? "",
-                        coverURL: "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(amid).jpg"
+                        coverURL: "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(amid).jpg"
                     )
                 }
             }
@@ -2060,7 +2110,7 @@ final class QQMusicAuth: ObservableObject {
                     let smid = (s["Mid"] as? String ?? s["mid"] as? String ?? s["singer_mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !smid.isEmpty else { return nil }
                     let name = s["Name"] as? String ?? s["name"] as? String ?? s["nick"] as? String ?? "未知歌手"
-                    let pic = Self.httpsURL(s["Avatar"] as? String ?? s["pic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T001R300x300M000\(smid).jpg")
+                    let pic = Self.httpsURL(s["Avatar"] as? String ?? s["pic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T001R800x800M000\(smid).jpg")
                     return ArtistSummary(id: smid, mid: smid, name: name, coverURL: pic)
                 }
             }
@@ -2589,13 +2639,9 @@ final class QQMusicAuth: ObservableObject {
         return ""
     }
 
-    private func androidComm() -> [String: Any] {
-        var authst = ""
-        var lt = 2
-        if let rec = records.first(where: { $0.uin == activeUin }) {
-            authst = Self.loginKey(from: rec.cookies)
-            lt = Self.loginType(from: rec.cookies)
-        }
+    private func androidComm(uin: String, cookies: [String: String]) -> [String: Any] {
+        let authst = Self.loginKey(from: cookies)
+        let lt = Self.loginType(from: cookies)
         var comm: [String: Any] = [
             "ct": 11,
             "cv": 14090008,
@@ -2604,12 +2650,17 @@ final class QQMusicAuth: ObservableObject {
             "format": "json",
             "inCharset": "utf-8",
             "outCharset": "utf-8",
-            "uin": activeUin.isEmpty ? "0" : activeUin,
+            "uin": uin.isEmpty ? "0" : uin,
             "tmeLoginType": lt,
         ]
-        if !activeUin.isEmpty && activeUin != "0" { comm["qq"] = activeUin }
+        if !uin.isEmpty && uin != "0" { comm["qq"] = uin }
         if !authst.isEmpty { comm["authst"] = authst }
         return comm
+    }
+
+    private func androidComm() -> [String: Any] {
+        let cookies = records.first(where: { $0.uin == activeUin })?.cookies ?? [:]
+        return androidComm(uin: activeUin, cookies: cookies)
     }
 
     func createPlaylist(name: String) async throws -> (id: String, dirid: Int) {
@@ -2922,6 +2973,43 @@ final class QQMusicAuth: ObservableObject {
             for sid in songIDs {
                 if add { likedTrackIDs.insert(sid) } else { likedTrackIDs.remove(sid) }
             }
+        }
+    }
+
+    /// Writes to another saved QQ account's playlist without switching the active session.
+    func updateOtherAccountPlaylistTracks(uin: String,
+                                          credentials: [String: String],
+                                          dirid: Int,
+                                          tid: Int,
+                                          songIDs: [Int],
+                                          adding: Bool) async throws {
+        let validSongs = songIDs.filter { $0 > 0 }
+        guard !validSongs.isEmpty else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到可操作的歌曲"])
+        }
+        guard dirid > 0 || tid > 0 else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到该 QQ 音乐歌单目录编号"])
+        }
+        let cookieHeader = Self.buildCookieHeader(credentials)
+        let resolvedUin = uin.isEmpty ? Self.extractUin(from: credentials) : uin
+        let vSongInfo = validSongs.map { ["songId": $0, "songType": 0] }
+        let payload: [String: Any] = [
+            "comm": androidComm(uin: resolvedUin, cookies: credentials),
+            "req_0": [
+                "module": "music.musicasset.PlaylistDetailWrite",
+                "method": adding ? "AddSonglist" : "DelSonglist",
+                "param": [
+                    "dirId": dirid,
+                    "tid": tid == dirid ? 0 : tid,
+                    "bFmtUtf8": true,
+                    "v_songInfo": vSongInfo,
+                ],
+            ],
+        ]
+        guard let res = await postMusicu(payload, cookieOverride: cookieHeader.isEmpty ? nil : cookieHeader),
+              let req0 = res["req_0"] as? [String: Any],
+              (req0["code"] as? Int ?? -1) == 0 else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: adding ? "添加到 QQ 音乐歌单失败" : "从 QQ 音乐歌单移除失败"])
         }
     }
 
@@ -3688,7 +3776,7 @@ final class QQMusicAuth: ObservableObject {
         )
     }
 
-    private func collectionRPC(dev: CollectionDevice, module: String, method: String, param: [String: Any], commOverrides: [String: Any] = [:]) async throws -> [String: Any] {
+    private func collectionRPC(dev: CollectionDevice, module: String, method: String, param: [String: Any], commOverrides: [String: Any] = [:], cookieHeader: String? = nil) async throws -> [String: Any] {
         var comm: [String: Any] = [
             "ct": 11,
             "cv": 14090008,
@@ -3723,6 +3811,9 @@ final class QQMusicAuth: ObservableObject {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(Self.androidAppUA, forHTTPHeaderField: "User-Agent")
+        if let cookieHeader, !cookieHeader.isEmpty {
+            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
         req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
 
         let (data, response) = try await qrURLSession.data(for: req)
@@ -4023,6 +4114,7 @@ extension QQMusicAuth {
         let name: String
         let coverURL: String
         let trackCount: Int
+        var dirid: Int = 0
     }
 
     /// 用某个已保存账号自己的 cookie 读它创建的歌单，不切会话、不依赖 isLoggedIn。
@@ -4060,7 +4152,8 @@ extension QQMusicAuth {
             let name = Self.string(item["dissname"] ?? item["title"]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { return nil }
             let cover = Self.string(item["logo"] ?? item["picurl"])
-            return SavedPlaylistRow(id: dissid, name: name, coverURL: cover, trackCount: Self.trackCount(from: item))
+            let dirid = Self.intValue(item["dirid"] ?? item["dirId"])
+            return SavedPlaylistRow(id: dissid, name: name, coverURL: cover, trackCount: Self.trackCount(from: item), dirid: dirid)
         }
     }
 
@@ -4121,7 +4214,7 @@ extension QQMusicAuth {
                 item["diss_cover"], item["logo"], item["picurl"],
                 item["cover"], item["dir_pic_url"]
             )
-            return SavedPlaylistRow(id: dissid, name: name, coverURL: cover, trackCount: trackCount(from: item))
+            return SavedPlaylistRow(id: dissid, name: name, coverURL: cover, trackCount: trackCount(from: item), dirid: dirid)
         }
     }
 

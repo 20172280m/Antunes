@@ -515,8 +515,8 @@ final class BodianMusicAPI {
         return rows.filter { Self.int($0["sourceType"]) == 6 }.compactMap(Self.album)
     }
 
-    private func updatePlaylist(_ playlistID: String, musicIDs: [String], remove: Bool) async throws {
-        let account = credentials
+    func updatePlaylist(_ playlistID: String, musicIDs: [String], remove: Bool, credentials explicitCredentials: [String: String]? = nil) async throws {
+        let account = explicitCredentials ?? credentials
         guard Self.validSession(account) else { throw BodianError.authRequired }
         let tracks = Array(Set(musicIDs.compactMap { Int64($0) })).sorted()
         guard let list = Int64(playlistID), !tracks.isEmpty, tracks.count <= 100 else { throw BodianError.invalidResponse }

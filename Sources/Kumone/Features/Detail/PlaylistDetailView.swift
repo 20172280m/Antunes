@@ -727,7 +727,7 @@ struct PlaylistDetailView: View {
         let needsDescription = isOwnPlaylist && (detail.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 14) {
-                CachedAsyncImage(url: detail.coverImgUrl?.resizedImageURL(512), animated: false) {
+                CachedAsyncImage(url: detail.coverImgUrl?.resizedImageURL(1000), animated: false) {
                     // 占位不要画音符图标：图标出现再消失才叫「闪」，纯色块过渡看不出来。
                     RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous)
                         .fill(Color.primary.opacity(0.06))
@@ -1341,7 +1341,7 @@ private struct HeaderStuckKey: PreferenceKey {
 
 
 #if os(iOS)
-private struct PlaylistDescriptionSheet: View {
+struct PlaylistDescriptionSheet: View {
     let editable: Bool
     let localBeautifyNote: String?
     let onDelete: (@MainActor () async throws -> Void)?
@@ -1513,7 +1513,7 @@ private struct PlaylistDescriptionSheet: View {
         }
     }
 
-    nonisolated private static func squareJPEG(_ data: Data) throws -> Data {
+    nonisolated static func squareJPEG(_ data: Data) throws -> Data {
         guard data.count <= 30 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [

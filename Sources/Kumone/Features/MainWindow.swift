@@ -408,6 +408,8 @@ struct MainWindow: View {
             }
         case .daily:
             DailySongsView()
+        case .localPlaylists:
+            LocalPlaylistsListView()
         case .recents:
             RecentsView()
         case .listeningRank:

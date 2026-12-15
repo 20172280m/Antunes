@@ -2059,14 +2059,15 @@ final class KugouMusicAPI {
     /// 酷狗官方移动评论接口。评论读取不依赖会员权限。
     func comments(mixSongID: String, hash: String?, page: Int = 1, limit: Int = 30) async throws -> KugouCommentPage {
         var commentID = mixSongID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if commentID.isEmpty || Int(commentID) == nil {
-            commentID = try await commentAudioID(hash: hash) ?? commentID
+        if commentID.isEmpty || commentID == "0" || (Int(commentID) ?? 0) <= 0 {
+            commentID = try await commentAudioID(hash: hash) ?? ""
         }
-        guard !commentID.isEmpty else {
+        guard !commentID.isEmpty, commentID != "0" else {
             throw ProviderRequestError.unknown("酷狗评论缺少歌曲 ID")
         }
         let params = [
             "mixsongid": commentID,
+            "special_id": commentID,
             "need_show_image": "1",
             "p": "\(max(page, 1))",
             "pagesize": "\(min(max(limit, 1), 30))",
@@ -2075,31 +2076,38 @@ final class KugouMusicAPI {
             "extdata": "0",
             "code": "fc4be23b4e972707f36b8a828a93ba8a",
         ]
-        let json: [String: Any]
-        do {
-            let response = try await gatewayRequest(
-                "/mcomment/v1/cmtlist",
-                baseURL: gateway,
-                method: "POST",
-                params: params,
-                headers: ["x-router": "mcomment.service.kugou.com"]
-            )
-            json = response.json
-        } catch {
-            do {
-                json = try await gatewayCommentJSON(params: params)
-            } catch {
-                json = try await legacyCommentJSON(childrenID: commentID, page: page, limit: limit)
-            }
+        var parsed = KugouCommentPage(comments: [], total: 0)
+        if let response = try? await gatewayRequest(
+            "/mcomment/v1/cmtlist",
+            baseURL: gateway,
+            method: "POST",
+            params: params,
+            headers: ["x-router": "mcomment.service.kugou.com"]
+        ) {
+            parsed = Self.parseComments(json: response.json, page: page, songName: commentID)
         }
-        let parsed = Self.parseComments(json: json, page: page, songName: commentID)
+        if parsed.comments.isEmpty, let gw = try? await gatewayCommentJSON(params: params) {
+            parsed = Self.parseComments(json: gw, page: page, songName: commentID)
+        }
         if parsed.comments.isEmpty, let legacy = try? await legacyCommentJSON(childrenID: commentID, page: page, limit: limit) {
-            return Self.parseComments(json: legacy, page: page, songName: commentID)
+            parsed = Self.parseComments(json: legacy, page: page, songName: commentID)
         }
         return parsed
     }
 
     private func gatewayCommentJSON(params: [String: String]) async throws -> [String: Any] {
+        do {
+            let response = try await gatewayRequest(
+                "/r/v1/getCommentWithLike",
+                baseURL: gateway,
+                method: "GET",
+                params: params,
+                headers: ["x-router": "mcomment.service.kugou.com"]
+            )
+            if !Self.parseComments(json: response.json, page: 1, songName: "").comments.isEmpty {
+                return response.json
+            }
+        } catch {}
         do {
             let response = try await gatewayRequest(
                 "/mcomment/v1/cmtlist",
@@ -2122,17 +2130,23 @@ final class KugouMusicAPI {
     }
 
     private func legacyCommentJSON(childrenID: String, page: Int, limit: Int) async throws -> [String: Any] {
-        var components = URLComponents(string: "http://m.comment.service.kugou.com/index.php")!
-        components.queryItems = [
-            URLQueryItem(name: "r", value: "commentsv2/getCommentWithLike"),
-            URLQueryItem(name: "childrenid", value: childrenID),
-            URLQueryItem(name: "code", value: "fc4be23b4e972707f36b8a828a93ba8a"),
-            URLQueryItem(name: "extdata", value: "0"),
-            URLQueryItem(name: "p", value: "\(max(page, 1))"),
-            URLQueryItem(name: "pagesize", value: "\(min(max(limit, 1), 30))"),
-        ]
-        guard let url = components.url else { throw ProviderRequestError.network }
-        return try await getJSON(url, ua: Self.browserUA)
+        for scheme in ["https", "http"] {
+            guard var components = URLComponents(string: "\(scheme)://m.comment.service.kugou.com/index.php") else { continue }
+            components.queryItems = [
+                URLQueryItem(name: "r", value: "commentsv2/getCommentWithLike"),
+                URLQueryItem(name: "childrenid", value: childrenID),
+                URLQueryItem(name: "code", value: "fc4be23b4e972707f36b8a828a93ba8a"),
+                URLQueryItem(name: "extdata", value: "0"),
+                URLQueryItem(name: "p", value: "\(max(page, 1))"),
+                URLQueryItem(name: "pagesize", value: "\(min(max(limit, 1), 30))"),
+            ]
+            if let url = components.url, let json = try? await getJSON(url, ua: Self.browserUA) {
+                if !Self.parseComments(json: json, page: page, songName: childrenID).comments.isEmpty {
+                    return json
+                }
+            }
+        }
+        throw ProviderRequestError.network
     }
 
     private func commentAudioID(hash: String?) async throws -> String? {
@@ -2145,15 +2159,16 @@ final class KugouMusicAPI {
             URLQueryItem(name: "platid", value: "4"),
         ]
         guard let url = components.url else { return nil }
-        let json = try await getJSON(url, ua: Self.browserUA)
+        let mid = KugouMusicAuth.shared.mid
+        let json = try await getJSON(url, ua: Self.browserUA, headers: ["Cookie": "kg_mid=\(mid)"])
         let value = Self.deepString(json, names: ["album_audio_id", "audio_id", "mixsongid", "songid", "id"])
-        return value.isEmpty ? nil : value
+        return value.isEmpty || value == "0" ? nil : value
     }
 
     private static func parseComments(json: [String: Any], page: Int, songName: String) -> KugouCommentPage {
         let rows = Self.deepArrays(
             json,
-            names: ["commentlist", "comments", "list", "comment", "hot_comment", "hot_comments"]
+            names: ["weightlist", "commentlist", "comments", "list", "comment", "hot_comment", "hot_comments"]
         )
         var seen = Set<Int>()
         let comments = rows.compactMap { raw -> ProviderSongComment? in

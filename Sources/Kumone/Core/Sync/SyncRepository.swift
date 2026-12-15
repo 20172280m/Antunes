@@ -5,7 +5,7 @@ import os
 /// access through both iCloud containers and user-authorized File Provider folders.
 actor SyncRepository {
     enum Domain: String, CaseIterable {
-        case playback, preferences, login
+        case playback, preferences, login, localPlaylists
     }
 
     private var directory: URL?

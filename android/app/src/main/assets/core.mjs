@@ -25,10 +25,22 @@ export function imageURL(value, size = 384) {
     if(!['https:','http:'].includes(u.protocol))return '';
     u.protocol='https:';
     const n=Number(size)>0?Math.round(Number(size)):384, dimensions=`${n}y${n}`;
-    // The CDN executes the raw processing pipeline before serving the final thumbnail.
-    if(u.hostname.endsWith('.music.126.net')&&/%7cimageView=1/i.test(u.search)&&/thumbnail=\d+y\d+(?!.*thumbnail=)/i.test(u.search)){
-      u.search=u.search.replace(/thumbnail=\d+y\d+(?!.*thumbnail=)/i,'thumbnail='+dimensions);
-    }else u.searchParams.set('param',dimensions);
+    const host=u.hostname.toLowerCase();
+    // Netease CDN uses ?param= or imageView thumbnail=
+    if(host.endsWith('.music.126.net')){
+      if(/%7cimageView=1/i.test(u.search)&&/thumbnail=\d+y\d+(?!.*thumbnail=)/i.test(u.search)){
+        u.search=u.search.replace(/thumbnail=\d+y\d+(?!.*thumbnail=)/i,'thumbnail='+dimensions);
+      }else u.searchParams.set('param',dimensions);
+    }else if(host.includes('gtimg.cn')){
+      const target=n>=600?800:(n>=360?500:300);
+      u.pathname=u.pathname.replace(/R\d{2,4}x\d{2,4}/,`R${target}x${target}`);
+    }else if(host.includes('kugou.com')||host.includes('kgimg.com')){
+      const target=n>=600?'1000':(n>=360?'720':'480');
+      u.pathname=u.pathname.replace(/\/(?:100|120|150|200|240|300|400|480|720)\//,`/${target}/`);
+    }else if(host.includes('douyinpic.com')){
+      const target=Math.max(n,960);
+      u.pathname=u.pathname.replace(/-resize:\d{2,3}:\d{2,3}/,`-resize:${target}:${target}`);
+    }
     return u.href;
   }catch{return '';}
 }

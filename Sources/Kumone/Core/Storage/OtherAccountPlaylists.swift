@@ -168,6 +168,71 @@ final class OtherAccountPlaylistsModel: ObservableObject {
                                                 ["uid": uid, "limit": 500, "offset": 0, "includeVideo": false],
                                                 requiringAuthentication: binding),
               let response = try? client.decoded(Response.self, from: data) else { return [] }
-        return response.playlist.filter { $0.creator?.userId == uid }
+        let includeLiked = await MainActor.run { SettingsManager.shared.showLikedInCreated }
+        return response.playlist.filter { $0.creator?.userId == uid && (includeLiked || !$0.isLikedSongsList) }
+    }
+
+    /// Writes matched tracks into another saved account's created playlist without switching the active session.
+    static func addTracks(platform: MusicPlatform,
+                          accountID: String,
+                          playlistID: String,
+                          dirid: Int,
+                          tracks: [Track]) async throws {
+        guard !tracks.isEmpty else { return }
+        guard let account = await MainActor.run(body: {
+            PlaybackSources.shared.savedAccounts().first {
+                $0.platform.platform == platform && $0.id == accountID
+            }
+        }) else {
+            throw NSError(domain: "OtherAccountPlaylists", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到该平台的已登录账号"])
+        }
+        switch platform {
+        case .netease:
+            guard let pid = Int(playlistID), pid > 0 else { throw MusicProviderError.missingTrack }
+            let trackIDs = tracks.compactMap { $0.id > 0 ? $0.id : nil }
+            guard !trackIDs.isEmpty else { throw MusicProviderError.missingTrack }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 12
+            configuration.timeoutIntervalForResource = 20
+            let client = MusicClient(configuration: configuration, persistsCookies: false)
+            _ = client.setCookies(account.credentials)
+            guard let binding = client.authenticationFingerprint else {
+                throw NeteaseAPIError.needLogin
+            }
+            let ids = "[" + trackIDs.map(String.init).joined(separator: ",") + "]"
+            let data = try await client.eapi("/playlist/manipulate/tracks",
+                                             ["op": "add", "pid": pid, "trackIds": ids, "imme": "true"],
+                                             requiringAuthentication: binding)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let code = obj["code"] as? Int, code != 200 {
+                if code == 512 {
+                    let doubled = "[" + (trackIDs + trackIDs).map(String.init).joined(separator: ",") + "]"
+                    _ = try await client.eapi("/playlist/manipulate/tracks",
+                                              ["op": "add", "pid": pid, "trackIds": doubled, "imme": "true"],
+                                              requiringAuthentication: binding)
+                    return
+                }
+                throw MusicAPIError.business(code: code, message: obj["message"] as? String)
+            }
+        case .qq:
+            let songIDs = tracks.compactMap { $0.id > 0 ? $0.id : nil }
+            let tid = Int(playlistID) ?? 0
+            try await QQMusicAuth.shared.updateOtherAccountPlaylistTracks(
+                uin: accountID,
+                credentials: account.credentials,
+                dirid: dirid,
+                tid: tid,
+                songIDs: songIDs,
+                adding: true
+            )
+        case .kugou, .qishui, .bodian:
+            guard let pid = Int(playlistID) else { throw MusicProviderError.missingTrack }
+            try await ExtraPlatformRouter.shared.addTracksForOtherAccount(
+                platform: platform,
+                playlistID: pid,
+                tracks: tracks,
+                credentials: account.credentials
+            )
+        }
     }
 }

@@ -42,6 +42,8 @@ struct SettingsSheet: View {
 #endif
 
 struct SettingsView: View {
+    @State private var searchText = ""
+    @State private var expandedGroups: Set<String> = []
     #if os(iOS)
     @State private var wallpaperMenu = false
     @State private var wallpaperTarget: WallpaperTarget?
@@ -84,7 +86,7 @@ struct SettingsView: View {
     @AppStorage("tabOrder") private var tabOrder = "home,explore,fm,search,library"
     @AppStorage("startTab") private var startTab = "library"
     @AppStorage(HomeFeed.hiddenSectionsKey) private var hiddenHomeSections = ""
-    @AppStorage("libraryOrder") private var libraryOrder = "liked,daily,recents,collections,downloads,cloud,rank"
+    @AppStorage("libraryOrder") private var libraryOrder = "liked,localPlaylists,daily,recents,collections,downloads,cloud,rank"
     @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
     @AppStorage(HomeFeedGrouping.storageKey) private var storedHomeFeedGrouping = ""
     @AppStorage(HomeFeedGrouping.legacyHeaderBarKey) private var legacyHomePlatformHeaderBar = true
@@ -156,6 +158,7 @@ struct SettingsView: View {
         )
     }
     @AppStorage("libraryShowsLiked") private var libraryShowsLiked = true
+    @AppStorage("libraryShowsLocalPlaylists") private var libraryShowsLocalPlaylists = true
     @AppStorage("libraryShowsDaily") private var libraryShowsDaily = true
     @AppStorage("libraryShowsRecents") private var libraryShowsRecents = true
     @AppStorage("libraryShowsRank") private var libraryShowsRank = true
@@ -223,6 +226,89 @@ struct SettingsView: View {
         #endif
     }
 
+    private var trimmedSearchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isSearchingSettings: Bool { !trimmedSearchQuery.isEmpty }
+
+    private func matchesSearch(_ keywords: String...) -> Bool {
+        let query = trimmedSearchQuery
+        guard !query.isEmpty else { return true }
+        return keywords.contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private func groupExpanded(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { isSearchingSettings || expandedGroups.contains(id) },
+            set: { isOpen in
+                if isOpen { expandedGroups.insert(id) } else { expandedGroups.remove(id) }
+            }
+        )
+    }
+
+    private var matchesPlaybackSourceRow: Bool { matchesSearch("播放来源", "音源模式", "账号切换", "自动", "自定义") }
+    private var matchesQualityRows: Bool { matchesSearch("音质", "Wi-Fi 音质", "移动数据音质", "下载音质", "无损", "Hi-Res") }
+    private var matchesSoundEffectsRow: Bool { matchesSearch("音效", "均衡器", "EQ") }
+    private var matchesSleepTimerRow: Bool { matchesSearch("睡眠定时", "定时关闭") }
+    private var matchesAutoMixRow: Bool { matchesSearch("自动混音", "淡入淡出", "mix") }
+    private var matchesConcurrentPlaybackRow: Bool { matchesSearch("允许与其他应用同时播放", "混音播放") }
+    private var matchesAutoResumeRow: Bool { matchesSearch("自动续播", "主动暂停时不续播", "续播") }
+    private var matchesPlaybackSection: Bool {
+        matchesSearch("播放与音效", "播放") || matchesPlaybackSourceRow || matchesQualityRows
+            || matchesSoundEffectsRow || matchesSleepTimerRow || matchesAutoMixRow || matchesAutoResumeRow || matchesConcurrentPlaybackRow
+    }
+
+    private var matchesCustomSourcesSection: Bool { matchesSearch("自定义音源", "音源", "脚本", "导入") }
+    private var matchesHomeTabsGroup: Bool { matchesSearch("主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
+    private var matchesLibraryRowsGroup: Bool { matchesSearch("我的音乐板块", "我喜欢的音乐", "每日推荐", "最近播放", "我的收藏", "我的下载", "音乐云盘", "听歌排行", "板块管理") }
+    private var matchesLibraryPlaylistsGroup: Bool { matchesSearch("主页歌单展示", "展示创建的歌单", "展示收藏的歌单", "我喜欢的音乐显示在创建的歌单", "展示其他已登录账号的歌单", "板块管理") }
+    private var matchesRecommendedSectionsGroup: Bool { matchesSearch("推荐页板块", "推荐歌单", "新碟上架", "排行榜", "推荐歌手", "听歌模式", "精选电台", "热播", "板块管理") }
+    private var matchesMultiPlatformFeedGroup: Bool { matchesSearch("多平台推荐页", "分组方式", "横屏分组", "网易云", "QQ音乐", "酷狗", "汽水", "波点", "板块管理") }
+    private var matchesSectionManagement: Bool {
+        matchesSearch("板块管理") || matchesHomeTabsGroup || matchesLibraryRowsGroup
+            || matchesLibraryPlaylistsGroup || matchesRecommendedSectionsGroup || matchesMultiPlatformFeedGroup
+    }
+
+    private var matchesPortraitCoverRow: Bool { matchesSearch("竖屏歌单封面风格", "经典歌单封面", "渐变封面柔和", "渐变封面压暗", "外观") }
+    private var matchesLandscapeCoverRow: Bool { matchesSearch("横屏歌单封面风格", "Cover Flow", "渐变封面流光", "外观") }
+    private var matchesMotionCoverRow: Bool { matchesSearch("动态封面", "Apple Music 网页", "外观") }
+    private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music", "播放器", "外观") }
+    private var matchesLibraryGlassRow: Bool { matchesSearch("我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
+    private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
+    private var matchesAmbientRow: Bool { matchesSearch("主界面环境色", "背景色强度", "环境色", "外观") }
+    private var matchesBottomBarLyricsRow: Bool { matchesSearch("底栏歌词", "底栏歌词对齐", "外观") }
+    private var matchesTabBarLabelsRow: Bool { matchesSearch("底栏文字", "外观") }
+    private var matchesLibrarySearchRow: Bool { matchesSearch("我的页搜索按钮", "外观") }
+    private var matchesStartTabRow: Bool { matchesSearch("冷启动板块", "启动页", "外观") }
+    private var matchesAppearanceThemeRow: Bool { matchesSearch("主题", "浅色", "深色", "跟随系统", "外观") }
+    private var matchesAnnotationRow: Bool { matchesSearch("日文歌词读音", "罗马音", "假名", "外观") }
+    private var matchesFontScaleRow: Bool { matchesSearch("全局字体大小", "字体大小", "缩放", "外观") }
+    private var matchesMacAppearanceRows: Bool { matchesSearch("点击封面打开专辑", "显示歌词翻译", "逐字歌词", "卡拉OK", "桌面歌词", "外观") }
+    private var matchesAppearanceSection: Bool {
+        matchesPortraitCoverRow || matchesLandscapeCoverRow || matchesMotionCoverRow || matchesAppleMusicPlayerRow
+            || matchesLibraryGlassRow || matchesWallpaperRow || matchesAmbientRow || matchesBottomBarLyricsRow
+            || matchesTabBarLabelsRow || matchesLibrarySearchRow || matchesStartTabRow || matchesAppearanceThemeRow
+            || matchesAnnotationRow || matchesFontScaleRow || matchesMacAppearanceRows
+    }
+
+    private var matchesStorageSection: Bool { matchesSearch("存储", "存储空间", "缓存", "已下载") }
+    private var matchesGeneralSection: Bool { matchesSearch("通用", "在菜单栏显示", "快捷键") }
+    private var matchesSyncSection: Bool { matchesSearch("同步", "iCloud", "WebDAV", "局域网", "云同步") }
+    private var matchesAccountSection: Bool { matchesSearch("账号", "当前账号", "添加账号", "切换账号", "退出登录", "导入登录数据", "导出登录数据", "剪贴板", "个人简介") }
+    private var matchesAboutSection: Bool { matchesSearch("关于", "Antunes", "版本") }
+
+    private var hasAnyMatchingSection: Bool {
+        #if os(macOS)
+        let generalMatch = matchesGeneralSection
+        #else
+        let generalMatch = false
+        #endif
+        return matchesPlaybackSection || matchesCustomSourcesSection || matchesSectionManagement
+            || matchesAppearanceSection || matchesStorageSection || generalMatch
+            || matchesSyncSection || matchesAccountSection || matchesAboutSection
+    }
+
     // MARK: - 主页板块排序
 
     private func orderedKeys(_ all: [String], stored: String) -> [String] {
@@ -240,13 +326,13 @@ struct SettingsView: View {
         let all: [String]
         switch account.activePlatform {
         case .netease, .kugou:
-            all = ["liked", "daily", "recents", "collections", "downloads", "cloud", "rank"]
+            all = ["liked", "localPlaylists", "daily", "recents", "collections", "downloads", "cloud", "rank"]
         case .qq:
-            all = ["liked", "daily", "recents", "collections", "downloads", "rank"]
+            all = ["liked", "localPlaylists", "daily", "recents", "collections", "downloads", "rank"]
         case .bodian:
-            all = ["liked", "daily", "recents", "collections", "downloads", "rank"]
+            all = ["liked", "localPlaylists", "daily", "recents", "collections", "downloads", "rank"]
         case .qishui:
-            all = ["liked", "recents", "collections", "downloads", "rank"]
+            all = ["liked", "localPlaylists", "recents", "collections", "downloads", "rank"]
         }
         return orderedKeys(all, stored: libraryOrder)
     }
@@ -254,6 +340,7 @@ struct SettingsView: View {
     private func libraryRowTitle(_ key: String) -> String {
         switch key {
         case "liked": return "我喜欢的音乐"
+        case "localPlaylists": return "本地聚合"
         case "daily": return "每日推荐"
         case "recents": return "最近播放"
         case "rank": return "听歌排行"
@@ -267,6 +354,7 @@ struct SettingsView: View {
     private func libraryRowBinding(for key: String) -> Binding<Bool> {
         switch key {
         case "liked": return $libraryShowsLiked
+        case "localPlaylists": return $libraryShowsLocalPlaylists
         case "daily": return $libraryShowsDaily
         case "recents": return $libraryShowsRecents
         case "rank": return $libraryShowsRank
@@ -293,7 +381,7 @@ struct SettingsView: View {
     }
 
     private var recommendedSectionControls: some View {
-        DisclosureGroup("推荐页板块") {
+        DisclosureGroup("推荐页板块", isExpanded: groupExpanded("recommended")) {
             switch account.activePlatform {
             case .qq:
                 ForEach(HomeSupplement.shortcuts, id: \.self) { section in
@@ -488,7 +576,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var multiPlatformFeedSection: some View {
-        DisclosureGroup("多平台推荐页") {
+        DisclosureGroup("多平台推荐页", isExpanded: groupExpanded("multiPlatform")) {
             Picker("分组方式", selection: Binding<HomeFeedGrouping>(
                 get: { .resolved(storedHomeFeedGrouping, legacyHeaderBar: legacyHomePlatformHeaderBar) },
                 set: { storedHomeFeedGrouping = $0.rawValue }
@@ -657,12 +745,29 @@ struct SettingsView: View {
 
     private var settingsForm: some View {
         Form {
+            if isSearchingSettings && !hasAnyMatchingSection {
+                Section {
+                    if #available(iOS 17.0, macOS 14.0, *) {
+                        ContentUnavailableView.search(text: trimmedSearchQuery)
+                    } else {
+                        Text("未找到“\(trimmedSearchQuery)”相关设置")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 24)
+                    }
+                }
+            }
+
+            if matchesPlaybackSection {
             Section {
+                if matchesSearch("播放与音效", "播放") || matchesPlaybackSourceRow {
                 Picker("播放来源", selection: playbackSourceMode) {
                     ForEach(PlaybackSources.Mode.allCases, id: \.rawValue) { mode in
                         Text(mode.title).tag(mode.rawValue)
                     }
                 }
+                }
+                if matchesSearch("播放与音效", "播放") || matchesQualityRows {
                 if qualityOptions.isEmpty {
                     let message = playbackSources.mode == .custom
                         ? (customSources.hasEnabledSources ? "未检测到可用音质" : "未启用自定义音源")
@@ -684,7 +789,9 @@ struct SettingsView: View {
                         if clamped(settings.downloadQuality) == nil { Text("请选择").tag(nil as AudioQuality?) }
                     }.accessibilityIdentifier("settingsDownloadQuality")
                 }
+                }
                 #if os(iOS)
+                if matchesSearch("播放与音效", "播放") || matchesSoundEffectsRow {
                 NavigationLink(value: SettingsPage.soundEffects) {
                     HStack {
                         Text("音效")
@@ -695,16 +802,29 @@ struct SettingsView: View {
                 }
                 .accessibilityValue(settings.soundEffectPreset.displayName)
                 .accessibilityIdentifier("settingsSoundEffectsButton")
+                }
+                if matchesSearch("播放与音效", "播放") || matchesSleepTimerRow {
                 SleepTimerMenu(player: PlayerService.shared)
+                }
                 #if os(iOS)
+                if matchesSearch("播放与音效", "播放") || matchesAutoMixRow {
                 NavigationLink("自动混音") { MobileMixSettings() }
+                }
                 #endif
+                if matchesSearch("播放与音效", "播放") || matchesAutoResumeRow {
                 Toggle("自动续播", isOn: $settings.autoResumeOnLaunch)
                 if settings.autoResumeOnLaunch {
                     Toggle("主动暂停时不续播", isOn: $settings.autoResumeSkipsUserPause)
                     Text("上一次退出是主动暂停就不出声；被系统终止或崩溃时才接着上次的进度继续播。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                }
+                if matchesSearch("播放与音效", "播放") || matchesConcurrentPlaybackRow {
+                    Toggle("允许与其他应用同时播放", isOn: Binding(
+                        get: { settings.allowConcurrentPlayback },
+                        set: { settings.setConcurrentPlayback($0) }
+                    ))
                 }
                 #endif
             } header: {
@@ -731,10 +851,15 @@ struct SettingsView: View {
                 confirmedMemberPlatforms = members.filter { $0.isMember == true }.map { $0.platform.platform }
             }
             #endif
+            }
+            if matchesCustomSourcesSection {
             CustomSourcesSection(presentation: customSourcesPresentation)
+            }
             #if os(iOS)
+            if matchesSectionManagement {
             Section("板块管理") {
-                DisclosureGroup("主页板块") {
+                if matchesHomeTabsGroup {
+                DisclosureGroup("主页板块", isExpanded: groupExpanded("homeTabs")) {
                     ForEach(orderedTabs, id: \.self) { tab in
                         sectionRow(tab)
                     }
@@ -742,8 +867,10 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                }
 
-                DisclosureGroup("我的音乐板块") {
+                if matchesLibraryRowsGroup {
+                DisclosureGroup("我的音乐板块", isExpanded: groupExpanded("libraryRows")) {
                     ForEach(orderedLibraryRows, id: \.self) { key in
                         librarySectionRow(key)
                     }
@@ -751,10 +878,17 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                }
 
+                if matchesRecommendedSectionsGroup {
+                recommendedSectionControls
+                }
+                if matchesMultiPlatformFeedGroup {
                 multiPlatformFeedSection
+                }
 
-                DisclosureGroup("主页歌单展示") {
+                if matchesLibraryPlaylistsGroup {
+                DisclosureGroup("主页歌单展示", isExpanded: groupExpanded("libraryPlaylists")) {
                     Toggle("展示创建的歌单", isOn: $libraryShowsCreatedPlaylists)
                     Toggle("展示收藏的歌单", isOn: $libraryShowsCollectedPlaylists)
                     Toggle("我喜欢的音乐显示在创建的歌单", isOn: $settings.showLikedInCreated)
@@ -776,13 +910,15 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-
-                recommendedSectionControls
+                }
+            }
             }
             #endif
             #if os(macOS)
+            if matchesSectionManagement {
             Section("板块管理") {
-                DisclosureGroup("主页板块") {
+                if matchesHomeTabsGroup {
+                DisclosureGroup("主页板块", isExpanded: groupExpanded("homeTabs")) {
                     ForEach(orderedTabs, id: \.self) { tab in
                         sectionRow(tab)
                     }
@@ -790,13 +926,19 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                DisclosureGroup("我的音乐板块") {
+                }
+                if matchesLibraryRowsGroup {
+                DisclosureGroup("我的音乐板块", isExpanded: groupExpanded("libraryRows")) {
                     ForEach(orderedLibraryRows, id: \.self) { key in
                         librarySectionRow(key)
                     }
                 }
+                }
+                if matchesMultiPlatformFeedGroup {
                 multiPlatformFeedSection
-                DisclosureGroup("主页歌单展示") {
+                }
+                if matchesLibraryPlaylistsGroup {
+                DisclosureGroup("主页歌单展示", isExpanded: groupExpanded("libraryPlaylists")) {
                     Toggle("展示创建的歌单", isOn: $libraryShowsCreatedPlaylists)
                     Toggle("展示收藏的歌单", isOn: $libraryShowsCollectedPlaylists)
                     Toggle("我喜欢的音乐显示在创建的歌单", isOn: $settings.showLikedInCreated)
@@ -810,20 +952,30 @@ struct SettingsView: View {
                         }
                     }
                 }
+                }
+                if matchesRecommendedSectionsGroup {
                 recommendedSectionControls
+                }
+            }
             }
             #endif
 
+            if matchesAppearanceSection {
             Section("外观") {
                 #if os(iOS)
+                if matchesPortraitCoverRow {
                 Picker("竖屏歌单封面风格", selection: coverPreference.portraitSelection) {
                     collectionCoverOptions
                 }
+                }
+                if matchesLandscapeCoverRow {
                 Picker("横屏歌单封面风格", selection: coverPreference.landscapeSelection) {
                     Text("Cover Flow").tag("coverFlow")
                     collectionCoverOptions
                     Text("渐变封面流光").tag("gradientFlow")
                 }
+                }
+                if matchesMotionCoverRow {
                 Toggle(isOn: $settings.motionCoverEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("动态封面")
@@ -832,6 +984,18 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                }
+                if matchesAppleMusicPlayerRow {
+                Toggle(isOn: $settings.appleMusicPlayerEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Apple Music播放器")
+                        Text("开启后将播放页替换为 Apple Music 风格播放器，关闭则保留默认播放器")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                }
+                if matchesLibraryGlassRow {
                 // 只有一个开关：材质随设备自动选——iOS 26+ 液态玻璃，其余磨砂玻璃。
                 Toggle(isOn: $libraryGlassOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -841,7 +1005,8 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                if libraryGlassOn {
+                }
+                if libraryGlassOn && matchesWallpaperRow {
                     Button { wallpaperMenu = true } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -880,6 +1045,7 @@ struct SettingsView: View {
                     }
                 }
                 #endif
+                if matchesAmbientRow {
                 Toggle("主界面环境色", isOn: $settings.showMainWindowAmbientBackground)
                 if settings.showMainWindowAmbientBackground {
                     VStack(alignment: .leading, spacing: 6) {
@@ -903,12 +1069,20 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                     }
                 }
+                }
                 #if os(iOS)
+                if matchesBottomBarLyricsRow {
                 Toggle("底栏歌词", isOn: $bottomBarLyrics)
+                }
+                if matchesTabBarLabelsRow {
                 Toggle("底栏文字", isOn: $showsTabBarLabels)
+                }
+                if matchesLibrarySearchRow {
                 Toggle("我的页搜索按钮", isOn: $librarySearchButton)
+                }
                 #endif
                 #if os(macOS)
+                if matchesMacAppearanceRows {
                 Toggle("点击封面打开专辑", isOn: $settings.openAlbumOnArtworkClick)
                 Toggle("显示歌词翻译", isOn: $settings.showLyricsTranslation)
                 Toggle("逐字歌词（卡拉OK）", isOn: $settings.verbatimLyrics)
@@ -919,25 +1093,33 @@ struct SettingsView: View {
                 Text("在屏幕上悬浮显示当前歌词，可拖动调整位置")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                }
                 #endif
                 #if os(iOS)
+                if matchesStartTabRow {
                 Picker("冷启动板块", selection: $startTab) {
                     Text("自动（第一个板块）").tag("auto")
                     ForEach(orderedTabs, id: \.self) { tab in
                         Text(tabTitle(tab)).tag(tab)
                     }
                 }
+                }
+                if matchesBottomBarLyricsRow {
                 Picker("底栏歌词对齐", selection: $lyricBarAlignment) {
                     Text("居左").tag("left")
                     Text("居中").tag("center")
                     Text("居右").tag("right")
                 }
+                }
                 #endif
+                if matchesAppearanceThemeRow {
                 Picker("主题", selection: $settings.appearance) {
                     ForEach(AppAppearance.allCases) { appearance in
                         Text(appearance.displayName).tag(appearance)
                     }
                 }
+                }
+                if matchesAnnotationRow {
                 Picker("日文歌词读音", selection: $settings.lyricsAnnotation) {
                     ForEach(LyricsAnnotation.allCases) { annotation in
                         Text(annotation.displayName).tag(annotation)
@@ -946,6 +1128,8 @@ struct SettingsView: View {
                 Text("罗马音在歌词上方另起一行，汉字读音把假名标在汉字正上方；缺少官方罗马音时自动生成读音")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                }
+                if matchesFontScaleRow {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("全局字体大小")
@@ -970,25 +1154,34 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                }
+            }
             }
 
+            if matchesStorageSection {
             Section("存储") {
                 NavigationLink(value: SettingsPage.storage) {
                     Label("存储空间", systemImage: "internaldrive")
                 }
             }
+            }
 
             #if os(macOS)
+            if matchesGeneralSection {
             Section("通用") {
                 Toggle("在菜单栏显示", isOn: $showMenuBarPlayer)
                 NavigationLink(value: SettingsPage.shortcuts) {
                     Label("快捷键", systemImage: "keyboard")
                 }
             }
+            }
             #endif
 
+            if matchesSyncSection {
             SyncSettingsSection()
+            }
 
+            if matchesAccountSection {
             Section("账号") {
                 if extraAuth.isLoggedIn, let platform = extraAuth.activePlatform {
                     HStack(spacing: 10) {
@@ -1267,7 +1460,9 @@ struct SettingsView: View {
                 }
                 .disabled(switchingAccount != nil)
             }
+            }
 
+            if matchesAboutSection {
             Section {
                 NavigationLink(value: SettingsPage.about) {
                     HStack {
@@ -1279,9 +1474,15 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settingsAboutButton")
             }
+            }
 
         }
         .formStyle(.grouped)
+        #if os(iOS)
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索设置")
+        #else
+        .searchable(text: $searchText, prompt: "搜索设置")
+        #endif
         .sheet(isPresented: $showAddAccount) {
             LoginSheet()
                 .environmentObject(account)

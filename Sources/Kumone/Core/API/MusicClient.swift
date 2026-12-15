@@ -275,6 +275,34 @@ final class MusicClient: @unchecked Sendable {
     func eapi(_ path: String, _ payload: [String: Any] = [:],
               cookieOverrides: [String: String] = [:], absorbResponseCookies: Bool = true,
               requiringAuthentication binding: String? = nil) async throws -> Data {
+        let mediaPath = path.hasPrefix("/song/enhance/")
+        if mediaPath {
+            let iosOverrides: [String: String] = [
+                "os": "ios",
+                "appver": "9.0.90",
+                "osver": "16.2",
+                "channel": "distribution",
+            ]
+            let data = try await sendEAPI(path, payload, headerOverrides: iosOverrides,
+                                          cookieOverrides: cookieOverrides, absorbResponseCookies: absorbResponseCookies,
+                                          requiringAuthentication: binding)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let code = obj["code"] as? Int, code == -460 {
+                return try await sendEAPI(path, payload, headerOverrides: [:],
+                                              cookieOverrides: cookieOverrides, absorbResponseCookies: absorbResponseCookies,
+                                              requiringAuthentication: binding)
+            }
+            return data
+        }
+        return try await sendEAPI(path, payload, headerOverrides: [:],
+                                  cookieOverrides: cookieOverrides, absorbResponseCookies: absorbResponseCookies,
+                                  requiringAuthentication: binding)
+    }
+
+    private func sendEAPI(_ path: String, _ payload: [String: Any] = [:],
+                          headerOverrides: [String: String] = [:],
+                          cookieOverrides: [String: String] = [:], absorbResponseCookies: Bool = true,
+                          requiringAuthentication binding: String? = nil) async throws -> Data {
         let (authentication, cookieSnapshot) = requestCredentials()
         if let binding, authentication.binding != binding { throw CancellationError() }
         guard let webHost = Upstream.webHost, let interfaceHost = Upstream.interfaceHost,
@@ -286,15 +314,15 @@ final class MusicClient: @unchecked Sendable {
         let now = Date().timeIntervalSince1970
         let mediaPath = path.hasPrefix("/song/enhance/")
         var header: [String: String] = [
-            "osver": Self.eapiOSVersion,
+            "osver": headerOverrides["osver"] ?? Self.eapiOSVersion,
             "deviceId": Self.deviceID,
-            "os": "pc",
-            "appver": mediaPath ? Self.eapiMediaAppVersion : Self.eapiAppVersion,
-            "versioncode": mediaPath ? "100" : "140",
+            "os": headerOverrides["os"] ?? "pc",
+            "appver": headerOverrides["appver"] ?? (mediaPath ? Self.eapiMediaAppVersion : Self.eapiAppVersion),
+            "versioncode": mediaPath && headerOverrides["os"] != "ios" ? "100" : "140",
             "mobilename": "",
             "buildver": String(Int(now)),
             "resolution": "1920x1080",
-            "channel": Self.eapiChannel,
+            "channel": headerOverrides["channel"] ?? Self.eapiChannel,
             "requestId": String(format: "%lld_%04d", Int64(now * 1000), Int(now * 1_000_000) % 1000),
             "__csrf": cookieSnapshot["__csrf"] ?? "",
         ]

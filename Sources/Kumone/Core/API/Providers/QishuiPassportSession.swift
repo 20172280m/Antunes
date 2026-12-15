@@ -42,7 +42,29 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
 
     static func isOfficialVerificationURL(_ url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil, let host = url.host?.lowercased() else { return false }
-        return ["qishui.com", "zijieapi.com", "yhgfb-cn-static.com", "bytetos.com", "bytegoofy.com", "bytegecko.com"].contains { host == $0 || host.hasSuffix("." + $0) }
+        return [
+            "qishui.com", "zijieapi.com", "yhgfb-cn-static.com",
+            "bytetos.com", "bytegoofy.com", "bytegecko.com",
+            "snssdk.com", "bytedance.com", "bytescm.com", "bytedstatic.com", "douyin.com"
+        ].contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    static func unwrappedVerificationDecision(_ rawDecision: [String: Any]) -> [String: Any] {
+        var decision = rawDecision
+        for key in ["verify_decision", "verify_center_decision_conf", "decision_conf"] {
+            if let text = decision[key] as? String,
+               let data = text.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                decision.merge(parsed) { current, nested in
+                    (current as? String)?.isEmpty == false ? current : nested
+                }
+            } else if let obj = decision[key] as? [String: Any] {
+                decision.merge(obj) { current, nested in
+                    (current as? String)?.isEmpty == false ? current : nested
+                }
+            }
+        }
+        return decision
     }
 
     /// The 2046 decision's `url` is either an address string or `{host, path}`
@@ -69,7 +91,11 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
     static func isBridgeableVerificationURL(_ url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil, url.port == nil || url.port == 443,
               let host = url.host?.lowercased() else { return false }
-        return ["auth.zijieapi.com", "bff-pc.qishui.com"].contains(host)
+        return [
+            "auth.zijieapi.com", "bff-pc.qishui.com",
+            "verify.zijieapi.com", "verify.snssdk.com",
+            "rmc.bytedance.com", "mssdk.bytedance.com"
+        ].contains(host)
     }
 
     /// React 17.0.2 UMD builds shipped with the app (unpkg is often unreachable
@@ -205,13 +231,14 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
     /// component host/path, stage, error text). No token, cookie or query value.
     private(set) var verificationDiagnostic: [String: Any] = [:]
 
-    func verify(_ decision: [String: Any], generalParameters: [String: String]) async throws {
+    func verify(_ rawDecision: [String: Any], generalParameters: [String: String]) async throws {
+        var decision = Self.unwrappedVerificationDecision(rawDecision)
         verificationDiagnostic = Self.decisionDiagnostic(decision)
-        guard let url = Self.verificationURL(decision["url"]) else {
+        let urlCandidate = decision["url"] ?? decision["verify_url"] ?? decision["h5_url"]
+        guard let url = Self.verificationURL(urlCandidate) else {
             verificationDiagnostic["stage"] = "url"
             throw QishuiPassportError.verificationUnavailable
         }
-        var decision = decision
         decision["url"] = url.absoluteString
         verificationDiagnostic["stage"] = "prepare"
         do { try await prepare() } catch {
@@ -524,20 +551,29 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
         document.head.appendChild(style);
     }
     const resource = new URL(decision.url);
-    const allowed = ['qishui.com','zijieapi.com','yhgfb-cn-static.com','bytetos.com','bytegoofy.com','bytegecko.com'];
+    const allowed = [
+        'qishui.com','zijieapi.com','yhgfb-cn-static.com',
+        'bytetos.com','bytegoofy.com','bytegecko.com',
+        'snssdk.com','bytedance.com','bytescm.com','bytedstatic.com','douyin.com'
+    ];
     if (resource.protocol !== 'https:' || !allowed.some(h=>resource.hostname===h || resource.hostname.endsWith('.'+h))) throw new Error('verification origin');
     const load = address => new Promise((resolve,reject)=>{
-        const script = document.createElement('script');
-        // The host page has no declared encoding (Chinese systems decode it as
-        // GB18030) and the component is served without a charset: force UTF-8.
-        script.charset='utf-8';
-        // Served with Access-Control-Allow-Origin: *, so errors stay readable.
-        script.crossOrigin='anonymous';
-        script.src=address;
-        const timeout=setTimeout(()=>reject(new Error('component timeout')),15000);
-        script.onload=()=>{clearTimeout(timeout);resolve();};
-        script.onerror=()=>{clearTimeout(timeout);reject(new Error('component unavailable'));};
-        document.head.appendChild(script);
+        const tryLoad = (useCors) => {
+            const script = document.createElement('script');
+            script.charset='utf-8';
+            if (useCors) script.crossOrigin='anonymous';
+            script.src=address;
+            const timeout=setTimeout(()=>{ script.remove(); reject(new Error('component timeout')); },15000);
+            script.onload=()=>{clearTimeout(timeout);resolve();};
+            script.onerror=()=>{
+                clearTimeout(timeout);
+                script.remove();
+                if (useCors) { tryLoad(false); }
+                else { reject(new Error('component unavailable')); }
+            };
+            document.head.appendChild(script);
+        };
+        tryLoad(true);
     });
     window.codaVerifyStage='react';
     if (!window.React || !window.ReactDOM) throw new Error('react unavailable');

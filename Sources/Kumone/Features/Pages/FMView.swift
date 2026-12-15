@@ -9,6 +9,12 @@ struct FMView: View {
     @Environment(\.openLogin) private var openLogin
     @Environment(\.colorScheme) private var colorScheme
     #if os(iOS)
+    @AppStorage("libraryGlass") private var libraryGlassOn = false
+    @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = false
+    @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
+    @AppStorage("libraryWallpaperLandscape") private var libraryWallpaperLandscape = Data()
+    #endif
+    #if os(iOS)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var artwork: PlatformImage?
     @State private var previousArtwork: PlatformImage?
@@ -81,21 +87,40 @@ struct FMView: View {
     }
     #endif
 
+    #if os(iOS)
+    private var showsSharedWallpaper: Bool {
+        guard libraryGlassOn, libraryWallpaperAllTabs else { return false }
+        let active = isLandscape
+            ? (libraryWallpaperLandscape.isEmpty ? libraryWallpaper : libraryWallpaperLandscape)
+            : (libraryWallpaper.isEmpty ? libraryWallpaperLandscape : libraryWallpaper)
+        return !active.isEmpty
+    }
+    #endif
+
     // MARK: - Backdrop
 
     private var backdrop: some View {
         ZStack {
-            Platform.windowBackgroundColor
             #if os(iOS)
+            if !showsSharedWallpaper {
+                Platform.windowBackgroundColor
+            }
             GeometryReader { geo in
                 artworkLayers
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
                     .blur(radius: 80)
-                    .opacity(colorScheme == .dark ? 0.45 : 0.3)
+                    .opacity(showsSharedWallpaper ? (colorScheme == .dark ? 0.25 : 0.16) : (colorScheme == .dark ? 0.45 : 0.3))
                     .saturation(1.4)
             }
+            if !showsSharedWallpaper {
+                LinearGradient(
+                    colors: [.clear, Platform.windowBackgroundColor.opacity(0.6)],
+                    startPoint: .top, endPoint: .bottom
+                )
+            }
             #else
+            Platform.windowBackgroundColor
             if let cover = track?.album.picUrl?.resizedImageURL(384) {
                 CachedAsyncImage(url: cover)
                     .scaledToFill()
@@ -103,11 +128,11 @@ struct FMView: View {
                     .opacity(colorScheme == .dark ? 0.45 : 0.3)
                     .saturation(1.4)
             }
-            #endif
             LinearGradient(
                 colors: [.clear, Platform.windowBackgroundColor.opacity(0.6)],
                 startPoint: .top, endPoint: .bottom
             )
+            #endif
         }
         .ignoresSafeArea()
         #if os(macOS)

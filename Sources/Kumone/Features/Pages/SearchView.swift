@@ -20,7 +20,7 @@ final class SearchViewModel: ObservableObject {
 
     var query: String
     @Published var tab: Tab = .all
-    @Published var platform: MusicPlatform
+    @Published var scope: SearchScope
     @Published var hotSearchPlatform: MusicPlatform
     @Published var hotWordsByPlatform: [MusicPlatform: [String]] = [:]
     @Published var hotMetaByKey: [String: HotSearchMeta] = [:]
@@ -36,6 +36,9 @@ final class SearchViewModel: ObservableObject {
     @Published var qqArtists: [QQMusicAuth.ArtistSummary] = []
     @Published var qqAlbums: [QQMusicAuth.AlbumSummary] = []
     @Published var qqPlaylists: [QQMusicAuth.PlaylistSummary] = []
+    @Published var aggArtists: [AggregatedArtist] = []
+    @Published var aggAlbums: [AggregatedAlbum] = []
+    @Published var aggPlaylists: [AggregatedPlaylist] = []
     @Published var loadedTabs: Set<Tab> = []
     @Published private var loadingTabs: Set<Tab> = []
     @Published private(set) var failedTabs: Set<Tab> = []
@@ -48,7 +51,8 @@ final class SearchViewModel: ObservableObject {
 
     init(query: String, platform: MusicPlatform) {
         self.query = query
-        self.platform = platform
+        // 搜索默认聚合，热榜仍跟随账号。此状态不落盘，回滚时恢复按平台初始化。
+        self.scope = .aggregate
         self.hotSearchPlatform = platform
     }
 
@@ -218,6 +222,9 @@ final class SearchViewModel: ObservableObject {
         qqArtists = []
         qqAlbums = []
         qqPlaylists = []
+        aggArtists = []
+        aggAlbums = []
+        aggPlaylists = []
     }
 
     func setQuery(_ newQuery: String) {
@@ -226,21 +233,26 @@ final class SearchViewModel: ObservableObject {
         resetResults()
     }
 
-    func setPlatform(_ newPlatform: MusicPlatform) {
+    func setScope(_ newScope: SearchScope) {
         hasUserSelectedPlatform = true
-        guard newPlatform != platform else { return }
-        platform = newPlatform
-        hotSearchPlatform = newPlatform
+        guard newScope != scope else { return }
+        scope = newScope
+        if case .platform(let p) = newScope {
+            hotSearchPlatform = p
+        }
         resetResults()
+    }
+
+    func setPlatform(_ newPlatform: MusicPlatform) {
+        setScope(.platform(newPlatform))
     }
 
     func syncDefaultPlatform(_ activePlatform: MusicPlatform) {
         let isEmptyQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !hasUserSelectedPlatform || isEmptyQuery else { return }
         hasUserSelectedPlatform = false
-        guard activePlatform != platform else { return }
-        platform = activePlatform
         hotSearchPlatform = activePlatform
+        scope = .aggregate
         resetResults()
     }
 
@@ -250,12 +262,12 @@ final class SearchViewModel: ObservableObject {
         guard !loadedTabs.contains(tab), !Task.isCancelled else { return }
         failedTabs.remove(tab)
         let requestGeneration = generation
-        let targetPlatform = platform
+        let targetScope = scope
         let request = UUID()
         requests[tab] = request
         loadingTabs.insert(tab)
         func isCurrent() -> Bool {
-            generation == requestGeneration && platform == targetPlatform && requests[tab] == request && !Task.isCancelled
+            generation == requestGeneration && scope == targetScope && requests[tab] == request && !Task.isCancelled
         }
         defer {
             if requests[tab] == request {
@@ -263,6 +275,44 @@ final class SearchViewModel: ObservableObject {
                 loadingTabs.remove(tab)
             }
         }
+
+        if targetScope == .aggregate {
+            let active = await MainActor.run { AccountStore.shared.activePlatform }
+            let priority = [active] + MusicPlatform.allCases.filter { $0 != active }
+            switch tab {
+            case .all:
+                async let s = AggregateSearchEngine.search(query: trimmed, kind: .songs, limit: 10, priorityOrder: priority)
+                async let ar = AggregateSearchEngine.search(query: trimmed, kind: .artists, limit: 8, priorityOrder: priority)
+                async let al = AggregateSearchEngine.search(query: trimmed, kind: .albums, limit: 8, priorityOrder: priority)
+                async let p = AggregateSearchEngine.search(query: trimmed, kind: .playlists, limit: 8, priorityOrder: priority)
+                let (sr, arr, alr, pr) = await (s, ar, al, p)
+                guard isCurrent() else { return }
+                songs = sr.songs
+                aggArtists = arr.artists
+                aggAlbums = alr.albums
+                aggPlaylists = pr.playlists
+            case .songs:
+                let r = await AggregateSearchEngine.search(query: trimmed, kind: .songs, limit: 30, priorityOrder: priority)
+                guard isCurrent() else { return }
+                songs = r.songs
+            case .artists:
+                let r = await AggregateSearchEngine.search(query: trimmed, kind: .artists, limit: 20, priorityOrder: priority)
+                guard isCurrent() else { return }
+                aggArtists = r.artists
+            case .albums:
+                let r = await AggregateSearchEngine.search(query: trimmed, kind: .albums, limit: 20, priorityOrder: priority)
+                guard isCurrent() else { return }
+                aggAlbums = r.albums
+            case .playlists:
+                let r = await AggregateSearchEngine.search(query: trimmed, kind: .playlists, limit: 20, priorityOrder: priority)
+                guard isCurrent() else { return }
+                aggPlaylists = r.playlists
+            }
+            loadedTabs.insert(tab)
+            return
+        }
+
+        guard case .platform(let targetPlatform) = targetScope else { return }
 
         if targetPlatform == .qq {
             let qq = QQMusicAuth.shared
@@ -353,7 +403,7 @@ final class SearchViewModel: ObservableObject {
 struct SearchView: View {
     private struct LoadKey: Equatable {
         let tab: SearchViewModel.Tab
-        let platform: MusicPlatform
+        let scope: SearchScope
     }
 
     @StateObject private var model: SearchViewModel
@@ -414,7 +464,7 @@ struct SearchView: View {
         .onChange(of: account.activePlatform) { newPlatform in
             model.syncDefaultPlatform(newPlatform)
         }
-        .task(id: LoadKey(tab: model.tab, platform: model.platform)) {
+        .task(id: LoadKey(tab: model.tab, scope: model.scope)) {
             await model.load(tab: model.tab)
         }
         .task(id: model.hotSearchPlatform) {
@@ -483,22 +533,27 @@ struct SearchView: View {
     }
 
     private var platformPicker: some View {
-        HStack(spacing: 6) {
-            ForEach(MusicPlatform.allCases) { item in
-                let selected = model.platform == item
+        let scopes: [SearchScope] = [.aggregate] + MusicPlatform.allCases.map { .platform($0) }
+        return HStack(spacing: 5) {
+            ForEach(scopes) { scopeItem in
+                let selected = model.scope == scopeItem
+                let activeFill: Color = switch scopeItem {
+                case .aggregate: Theme.accent
+                case .platform(let p): Theme.brandCardColors(p)[1]
+                }
                 Button {
-                    model.setPlatform(item)
+                    model.setScope(scopeItem)
                 } label: {
-                    Text(item.shortBadge)
-                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    Text(scopeItem.title)
+                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.75)
                         .frame(maxWidth: .infinity)
                         .frame(height: 30)
                         .foregroundStyle(selected ? .white : .secondary)
                         .background(
                             Capsule()
-                                .fill(selected ? Theme.brandCardColors(item)[1] : Color.primary.opacity(0.06))
+                                .fill(selected ? activeFill : Color.primary.opacity(0.06))
                         )
                 }
                 .buttonStyle(.plain)
@@ -579,7 +634,6 @@ struct SearchView: View {
                         let displayTitle = (meta?.title?.isEmpty == false ? meta?.title : nil) ?? word
                         let displayArtist = meta?.artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         Button {
-                            model.setPlatform(model.hotSearchPlatform)
                             searchText = word
                             model.setQuery(word)
                             Task { await model.load(tab: model.tab) }
@@ -637,7 +691,17 @@ struct SearchView: View {
     }
 
     private var currentEmpty: Bool {
-        if model.platform == .qq {
+        if model.scope == .aggregate {
+            switch model.tab {
+            case .all: return model.songs.isEmpty && model.aggArtists.isEmpty
+                && model.aggAlbums.isEmpty && model.aggPlaylists.isEmpty
+            case .songs: return model.songs.isEmpty
+            case .artists: return model.aggArtists.isEmpty
+            case .albums: return model.aggAlbums.isEmpty
+            case .playlists: return model.aggPlaylists.isEmpty
+            }
+        }
+        if model.scope == .platform(.qq) {
             switch model.tab {
             case .all: return model.songs.isEmpty && model.qqArtists.isEmpty
                 && model.qqAlbums.isEmpty && model.qqPlaylists.isEmpty
@@ -675,7 +739,16 @@ struct SearchView: View {
 
     @ViewBuilder
     private var tabContent: some View {
-        if model.platform == .qq {
+        if model.scope == .aggregate {
+            renderTabContent(
+                artists: model.aggArtists,
+                albums: model.aggAlbums,
+                playlists: model.aggPlaylists,
+                artistView: aggArtistCards,
+                albumView: aggAlbumCards,
+                playlistView: aggPlaylistCards
+            )
+        } else if model.scope == .platform(.qq) {
             renderTabContent(
                 artists: model.qqArtists,
                 albums: model.qqAlbums,
@@ -788,6 +861,69 @@ struct SearchView: View {
                 CoverCardBody(
                     coverURL: URL(string: item.coverURL),
                     title: item.name
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func aggArtistCards(_ items: some Collection<AggregatedArtist>) -> some View {
+        ForEach(Array(items)) { artist in
+            NavigationLink {
+                switch artist {
+                case .qq(let q): QQArtistDetailView(artist: q)
+                case .standard(let s, _): ArtistDetailView(artistID: s.id)
+                }
+            } label: {
+                VStack(spacing: 8) {
+                    CachedAsyncImage(url: artist.coverURL)
+                        .frame(width: 128, height: 128)
+                        .clipShape(Circle())
+                    Text(artist.name)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(artist.platform.shortBadge)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(width: 140)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func aggAlbumCards(_ items: some Collection<AggregatedAlbum>) -> some View {
+        ForEach(Array(items)) { album in
+            NavigationLink {
+                switch album {
+                case .qq(let q): QQAlbumDetailView(album: q)
+                case .standard(let s, _): AlbumDetailView(albumID: s.id)
+                }
+            } label: {
+                CoverCardBody(
+                    coverURL: album.coverURL,
+                    title: album.name,
+                    subtitle: [album.artistName, album.platform.shortBadge].filter { !$0.isEmpty }.joined(separator: " · ")
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func aggPlaylistCards(_ items: some Collection<AggregatedPlaylist>) -> some View {
+        ForEach(Array(items)) { item in
+            NavigationLink {
+                switch item {
+                case .qq(let q): QQPlaylistDetailView(playlist: q)
+                case .standard(let s, _): PlaylistDetailView(playlistID: s.id)
+                }
+            } label: {
+                CoverCardBody(
+                    coverURL: item.coverURL,
+                    title: item.name,
+                    subtitle: item.platform.shortBadge,
+                    playCount: item.playCount
                 )
             }
             .buttonStyle(.plain)

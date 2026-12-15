@@ -562,24 +562,50 @@ enum Formatters {
 }
 
 extension String {
-    /// Image CDN resize convention: `<picUrl>?param=<W>y<H>`.
+    /// Image CDN resize convention: Netease uses `<picUrl>?param=<W>y<H>`,
+    /// while QQ / Kugou / Kuwo / Qishui CDNs encode size in path/suffix segments.
     /// Also upgrades `http:` to `https:`.
     func resizedImageURL(_ size: Int) -> URL? {
         guard var components = URLComponents(string: self) else { return nil }
         if components.scheme == "http" { components.scheme = "https" }
-        // Preserve the CDN's raw processing chain (including official artwork overlays).
-        if components.host?.hasSuffix(".music.126.net") == true,
-           let query = components.percentEncodedQuery,
-           query.range(of: "%7CimageView=1", options: .caseInsensitive) != nil,
-           let output = query.range(of: #"thumbnail=\d+y\d+(?!.*thumbnail=)"#, options: .regularExpression) {
-            components.percentEncodedQuery = query.replacingCharacters(in: output, with: "thumbnail=\(size)y\(size)")
+        let host = components.host?.lowercased() ?? ""
+        if host.hasSuffix(".music.126.net") {
+            if let query = components.percentEncodedQuery,
+               query.range(of: "%7CimageView=1", options: .caseInsensitive) != nil,
+               let output = query.range(of: #"thumbnail=\d+y\d+(?!.*thumbnail=)"#, options: .regularExpression) {
+                components.percentEncodedQuery = query.replacingCharacters(in: output, with: "thumbnail=\(size)y\(size)")
+                return components.url
+            }
+            var items = components.queryItems?.filter { $0.name != "param" } ?? []
+            items.append(URLQueryItem(name: "param", value: "\(size)y\(size)"))
+            components.queryItems = items
             return components.url
         }
-        // Replacing a previous size keeps the CDN and local decoder in sync;
-        // appending a second `param` can leave the original large size active.
-        var items = components.queryItems?.filter { $0.name != "param" } ?? []
-        items.append(URLQueryItem(name: "param", value: "\(size)y\(size)"))
-        components.queryItems = items
+        if host.contains("gtimg.cn") {
+            let target = size >= 600 ? 800 : (size >= 360 ? 500 : 300)
+            components.percentEncodedPath = components.percentEncodedPath.replacingOccurrences(
+                of: #"R\d{2,4}x\d{2,4}"#,
+                with: "R\(target)x\(target)",
+                options: .regularExpression
+            )
+            return components.url
+        }
+        if host.contains("kugou.com") || host.contains("kgimg.com") {
+            let target = size >= 600 ? "1000" : (size >= 360 ? "720" : "480")
+            var path = components.percentEncodedPath.replacingOccurrences(of: "{size}", with: target)
+            path = path.replacingOccurrences(of: #"/(?:100|120|150|200|240|300|400|480|720)/"#, with: "/\(target)/", options: .regularExpression)
+            components.percentEncodedPath = path
+            return components.url
+        }
+        if host.contains("douyinpic.com") {
+            let target = max(size, 960)
+            components.percentEncodedPath = components.percentEncodedPath.replacingOccurrences(
+                of: #"-resize:\d{2,3}:\d{2,3}"#,
+                with: "-resize:\(target):\(target)",
+                options: .regularExpression
+            )
+            return components.url
+        }
         return components.url
     }
 }

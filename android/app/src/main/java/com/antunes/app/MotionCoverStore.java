@@ -118,6 +118,10 @@ final class MotionCoverStore {
         return album + "|" + normalized(track.optString("name", ""));
     }
 
+    interface ProgressListener {
+        void onProgress(String phase, double progress);
+    }
+
     synchronized File cached(JSONObject track) {
         String key = albumKey(track);
         if (key.isEmpty()) return null;
@@ -130,6 +134,10 @@ final class MotionCoverStore {
     }
 
     File video(JSONObject track) {
+        return video(track, null);
+    }
+
+    File video(JSONObject track, ProgressListener listener) {
         String album = albumKey(track);
         if (album.isEmpty()) return null;
         File existing = cached(track);
@@ -144,6 +152,7 @@ final class MotionCoverStore {
             Long failed = failures.get(song);
             if (failed != null && (now - failed) < FAILURE_LIFETIME_MS) return null;
         }
+        if (listener != null) listener.onProgress("searching", 0);
         CompletableFuture<File> created = new CompletableFuture<>();
         CompletableFuture<File> prev = inflight.putIfAbsent(song, created);
         if (prev != null) {
@@ -154,7 +163,7 @@ final class MotionCoverStore {
             }
         }
         try {
-            File result = load(track, album, song);
+            File result = load(track, album, song, listener);
             created.complete(result);
             return result;
         } catch (Exception e) {
@@ -168,17 +177,18 @@ final class MotionCoverStore {
         }
     }
 
-    private File load(JSONObject track, String album, String song) throws Exception {
+    private File load(JSONObject track, String album, String song, ProgressListener listener) throws Exception {
         int started;
         synchronized (this) {
             started = generation;
         }
+        if (listener != null) listener.onProgress("searching", 0);
         MatchOutcome outcome = findMotionCover(track);
         if (outcome.kind == MatchOutcome.Kind.VIDEO) {
             String name = outcome.albumId + ".mp4";
             File file = new File(directory, name);
             if (!file.isFile()) {
-                downloadVideo(outcome.playlistUrl, file);
+                downloadVideo(outcome.playlistUrl, file, listener);
             }
             synchronized (this) {
                 if (generation != started) {
@@ -403,7 +413,7 @@ final class MotionCoverStore {
         return null;
     }
 
-    private static void downloadVideo(String masterUrl, File destination) throws Exception {
+    private static void downloadVideo(String masterUrl, File destination, ProgressListener listener) throws Exception {
         String masterText = fetchText(masterUrl);
         String variantUrl = pickVariant(masterText, masterUrl);
         if (variantUrl == null) throw new IOException("Unusable master playlist");
@@ -420,6 +430,8 @@ final class MotionCoverStore {
             int status = conn.getResponseCode();
             if (status != 200) throw new IOException("HTTP " + status);
             long written = 0;
+            double lastReported = -0.05;
+            if (listener != null) listener.onProgress("downloading", 0);
             byte[] buf = new byte[16384];
             try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
                 int n;
@@ -428,6 +440,13 @@ final class MotionCoverStore {
                     written += n;
                     if (written > MAXIMUM_FILE_BYTES) throw new IOException("Download exceeded limit");
                     out.write(buf, 0, n);
+                    if (listener != null && media.length > 0) {
+                        double fraction = Math.min(1.0, Math.max(0.0, (double) written / (double) media.length));
+                        if (fraction - lastReported >= 0.03 || fraction >= 1.0) {
+                            lastReported = fraction;
+                            listener.onProgress("downloading", fraction);
+                        }
+                    }
                 }
             }
             if (written != media.length) throw new IOException("Incomplete motion cover download");

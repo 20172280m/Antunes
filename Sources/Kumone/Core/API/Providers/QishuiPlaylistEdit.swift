@@ -11,8 +11,8 @@ extension QishuiMusicAPI {
         return body["status_info"] is [String: Any]
     }
 
-    private func mutate(_ path: String, payload: [String: Any]) async throws {
-        let body = try await signedPCPost(path: path, payload: payload)
+    private func mutate(_ path: String, payload: [String: Any], credentials explicitCredentials: [String: String]? = nil) async throws {
+        let body = try await signedPCPost(path: path, payload: payload, credentials: explicitCredentials)
         guard Self.mutationSucceeded(body) else { throw QishuiError.invalidResponse }
     }
 
@@ -41,9 +41,10 @@ extension QishuiMusicAPI {
         return returned.isEmpty ? name : returned
     }
 
-    func appendPlaylistTracks(playlistID: String, trackIDs: [String]) async throws {
+    func appendPlaylistTracks(playlistID: String, trackIDs: [String], credentials explicitCredentials: [String: String]? = nil) async throws {
         try await mutate("/luna/pc/me/playlist/media/append",
-                         payload: try Self.playlistMediaPayload(playlistID: playlistID, trackIDs: trackIDs))
+                         payload: try Self.playlistMediaPayload(playlistID: playlistID, trackIDs: trackIDs),
+                         credentials: explicitCredentials)
     }
 
     func deletePlaylistTracks(playlistID: String, trackIDs: [String]) async throws {

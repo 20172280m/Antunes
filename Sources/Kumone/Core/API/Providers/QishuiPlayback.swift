@@ -324,22 +324,25 @@ extension QishuiMusicAPI {
         return try web.get()
     }
 
-    func signedPCPost(path: String, payload: [String: Any]) async throws -> [String: Any] {
-        if let scoped = ProviderPlatformOverride.homeCredentials(for: .qishui) {
+    func signedPCPost(path: String, payload: [String: Any], credentials explicitCredentials: [String: String]? = nil) async throws -> [String: Any] {
+        if let explicitCredentials {
+            guard !explicitCredentials.isEmpty else { throw QishuiError.expiredLogin }
+        } else if let scoped = ProviderPlatformOverride.homeCredentials(for: .qishui) {
             guard !scoped.isEmpty else { throw QishuiError.expiredLogin }
         } else {
             guard isLoggedIn else { throw QishuiError.expiredLogin }
         }
-        return try await signedPCRequest(path: path, payload: payload)
+        return try await signedPCRequest(path: path, payload: payload, credentials: explicitCredentials)
     }
 
     /// Signed PC request. A nil payload sends a GET with `parameters` in the query;
     /// anonymous callers (search) use it too, since upstream now drops unsigned search
     /// requests with an empty 200 body.
-    func signedPCRequest(path: String, parameters: [String: String] = [:], payload: [String: Any]? = nil) async throws -> [String: Any] {
+    func signedPCRequest(path: String, parameters: [String: String] = [:], payload: [String: Any]? = nil, credentials explicitCredentials: [String: String]? = nil) async throws -> [String: Any] {
         let scoped = ProviderPlatformOverride.homeCredentials(for: .qishui)
-        let account = scoped ?? credentials
+        let account = explicitCredentials ?? scoped ?? credentials
         func sessionIsCurrent() -> Bool {
+            if explicitCredentials != nil { return true }
             if let scoped { return ProviderPlatformOverride.isCurrentHomeAccount(for: .qishui, credentials: scoped) }
             return isCurrentSession(account)
         }

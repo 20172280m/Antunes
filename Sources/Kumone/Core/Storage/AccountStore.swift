@@ -226,6 +226,39 @@ final class AccountStore: ObservableObject {
         return likedTrackIDs.contains(trackID)
     }
 
+    func toggleLike(track: Track) async {
+        let origin = CrossPlatformTrackMatcher.originPlatform(for: track)
+        let target = CrossPlatformTrackMatcher.activeTargetPlatform()
+        if origin == target {
+            await toggleLike(trackID: track.id)
+            return
+        }
+        if target == .netease && !hasAuthCookie {
+            ToastCenter.shared.show(String(localized: "登录后即可收藏歌曲"))
+            return
+        }
+        ToastCenter.shared.show("正在匹配\(target.shortBadge)音源…")
+        let outcome = await CrossPlatformTrackMatcher.match(track: track, targetPlatform: target)
+        switch outcome {
+        case .samePlatform(let resolved), .unique(let resolved):
+            ToastCenter.shared.show("已匹配\(target.shortBadge)版本：\(resolved.name)")
+            await toggleLike(trackID: resolved.id)
+        case .multiple(let candidates):
+            CrossPlatformLikePickerState.shared.pendingRequest = .init(
+                original: track,
+                targetPlatform: target,
+                candidates: candidates,
+                onSelect: { [weak self] picked in
+                    await self?.toggleLike(trackID: picked.id)
+                }
+            )
+        case .noCopyright(let platform):
+            ToastCenter.shared.show("\(platform.shortBadge)暂无《\(track.name)》版权，无法收藏")
+        case .notFound(let platform):
+            ToastCenter.shared.show("\(platform.shortBadge)未找到匹配歌曲，无法收藏")
+        }
+    }
+
     func toggleLike(trackID: Int) async {
         if !hasAuthCookie && QQMusicAuth.shared.isLoggedIn {
             do {

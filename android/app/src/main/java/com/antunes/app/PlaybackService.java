@@ -2,6 +2,8 @@ package com.antunes.app;
 
 import android.app.*;
 import android.content.*;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.*;
 import android.media.audiofx.Equalizer;
 import android.media.session.*;
@@ -10,6 +12,7 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.*;
+import android.util.LruCache;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -53,6 +56,7 @@ public class PlaybackService extends Service {
     AudioFocusRequest focus;
     /** 被系统「压低音量」时为 true；任何一次恢复都要重置，避免音量卡在 0.2。 */
     private volatile boolean ducked;
+    private boolean allowConcurrentPlayback;
     PowerManager.WakeLock transitionWakeLock;
     volatile JSONArray queue = new JSONArray();
     /** 上一次成功送进播放器的地址，冷启动续播时优先用它（网络差也能立刻出声）。 */
@@ -72,6 +76,11 @@ public class PlaybackService extends Service {
     long lastPersistAt = 0;
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService radioWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService artworkWorker = Executors.newSingleThreadExecutor();
+    private final LruCache<String, Bitmap> artworkCache = new LruCache<>(8);
+    private volatile String artworkUrl = "";
+    private volatile Bitmap artworkBitmap = null;
+    private String artworkRequestedUrl = "";
     private RadioStation radio;
     private boolean radioWaiting;
     private boolean radioPaused;
@@ -220,11 +229,14 @@ public class PlaybackService extends Service {
             transitionWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Antunes:TrackTransition");
             transitionWakeLock.setReferenceCounted(false);
         }
+        allowConcurrentPlayback = getSharedPreferences("player", MODE_PRIVATE)
+            .getBoolean("allowConcurrentPlayback", false);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             .setOnAudioFocusChangeListener(change -> {
+                if (allowConcurrentPlayback) return;
                 // 只有 GAIN 才把音量调回来是不够的：系统音、通知音经常发来
                 // CAN_DUCK 之后直接 LOSS/TRANSIENT，再也没有 GAIN，音量就永久停在 0.2，
                 // 表现就是「偶尔整首都听不到声音，但进度还在走」。
@@ -963,7 +975,7 @@ public class PlaybackService extends Service {
             player=exo;
             listenDeck(exo,token,initialSeekMs,alternate);
             exo.prepare();
-            if (audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            if (acquirePlaybackFocus()) {
                 exo.setPlayWhenReady(true);
             } else {
                 error = "其他应用正在使用音频";
@@ -1156,6 +1168,26 @@ public class PlaybackService extends Service {
         load();
     }
 
+    private boolean acquirePlaybackFocus() {
+        return allowConcurrentPlayback ||
+            audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+    }
+
+    void setConcurrentPlayback(boolean enabled) {
+        if (allowConcurrentPlayback == enabled) return;
+        allowConcurrentPlayback = enabled;
+        resumeAfterFocus = false;
+        ducked = false;
+        applyVolume();
+        if (enabled) {
+            audio.abandonAudioFocusRequest(focus);
+        } else if (player != null && player.getPlayWhenReady() && !acquirePlaybackFocus()) {
+            pause();
+            error = "其他应用正在使用音频";
+            changed();
+        }
+    }
+
     /** 统一出口：把当前音量状态应用到播放器（新建播放器 / 恢复播放 / 焦点变化都要走这里）。 */
     private void applyVolume() {
         ExoPlayer target = player;
@@ -1172,7 +1204,7 @@ public class PlaybackService extends Service {
             }
         }
         if(player==null) {if(queue.length()>0)load();return;}
-        if(audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED){error="其他应用正在使用音频";changed();return;}
+        if(!acquirePlaybackFocus()){error="其他应用正在使用音频";changed();return;}
         applyVolume();   // 用户点播放就说明要听，若之前被压低过，这里一并恢复
         player.setPlayWhenReady(true);
         error="";
@@ -1338,16 +1370,188 @@ public class PlaybackService extends Service {
         }
     };
 
+    private static String extractCoverUrl(JSONObject t) {
+        if (t == null) return "";
+        String[] candidates = {
+            t.optString("cover", ""),
+            t.optString("coverUrl", ""),
+            t.optJSONObject("album") != null ? t.optJSONObject("album").optString("picUrl", "") : "",
+            t.optJSONObject("al") != null ? t.optJSONObject("al").optString("picUrl", "") : "",
+            t.optString("picUrl", "")
+        };
+        for (String c : candidates) {
+            if (c != null) {
+                String trimmed = c.trim();
+                if (!trimmed.isEmpty()) return trimmed;
+            }
+        }
+        return "";
+    }
+
+    private static String extractAlbumName(JSONObject t) {
+        if (t == null) return "";
+        JSONObject album = t.optJSONObject("album");
+        if (album != null) {
+            String name = album.optString("name", "").trim();
+            if (!name.isEmpty()) return name;
+        }
+        JSONObject al = t.optJSONObject("al");
+        if (al != null) {
+            String name = al.optString("name", "").trim();
+            if (!name.isEmpty()) return name;
+        }
+        return t.optString("albumName", "").trim();
+    }
+
+    private static Bitmap decodeBoundedBitmap(byte[] data, String filePath, int maxDim) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        if (filePath != null) BitmapFactory.decodeFile(filePath, o);
+        else BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        int max = Math.max(o.outWidth, o.outHeight);
+        if (max <= 0) return null;
+        o.inJustDecodeBounds = false;
+        o.inSampleSize = 1;
+        while (max / o.inSampleSize > maxDim) o.inSampleSize *= 2;
+        Bitmap bmp = filePath != null
+            ? BitmapFactory.decodeFile(filePath, o)
+            : BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        if (bmp == null) return null;
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int curMax = Math.max(w, h);
+        if (curMax > maxDim) {
+            float ratio = (float) maxDim / (float) curMax;
+            int nw = Math.max(1, Math.round(w * ratio));
+            int nh = Math.max(1, Math.round(h * ratio));
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true);
+            if (scaled != bmp) bmp.recycle();
+            return scaled;
+        }
+        return bmp;
+    }
+
+    private static Bitmap fetchHttpArtwork(String targetUrl) throws IOException {
+        java.net.URL url = new java.net.URL(targetUrl);
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) url.openConnection();
+        c.setInstanceFollowRedirects(true);
+        c.setConnectTimeout(6000);
+        c.setReadTimeout(9000);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
+        String host = url.getHost() == null ? "" : url.getHost().toLowerCase();
+        if (host.contains("126.net") || host.contains("music.163.com")) {
+            c.setRequestProperty("Referer", "https://music.163.com/");
+        } else if (host.contains("gtimg.cn") || host.contains("qq.com")) {
+            c.setRequestProperty("Referer", "https://y.qq.com/");
+        }
+        try (InputStream in = c.getInputStream()) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = in.read(chunk)) != -1) {
+                total += n;
+                if (total > 10 * 1024 * 1024) return null;
+                buf.write(chunk, 0, n);
+            }
+            byte[] data = buf.toByteArray();
+            return decodeBoundedBitmap(data, null, 512);
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static Bitmap loadArtworkBitmap(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return null;
+        try {
+            if (rawUrl.startsWith("file://") || rawUrl.startsWith("/")) {
+                String path = rawUrl.startsWith("file://") ? Uri.parse(rawUrl).getPath() : rawUrl;
+                return path == null || path.isEmpty() ? null : decodeBoundedBitmap(null, path, 512);
+            }
+            if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+                String httpsUrl = rawUrl.replaceFirst("^http://", "https://");
+                try {
+                    Bitmap bmp = fetchHttpArtwork(httpsUrl);
+                    if (bmp != null) return bmp;
+                } catch (Exception ignored) {}
+                if (!httpsUrl.equals(rawUrl)) {
+                    try {
+                        return fetchHttpArtwork(rawUrl);
+                    } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private Bitmap currentTrackArtwork(JSONObject t) {
+        String url = extractCoverUrl(t);
+        if (url.isEmpty()) return null;
+        Bitmap cached;
+        synchronized (artworkCache) {
+            cached = artworkCache.get(url);
+        }
+        if (cached != null && !cached.isRecycled()) {
+            artworkUrl = url;
+            artworkBitmap = cached;
+            return cached;
+        }
+        if (url.equals(artworkUrl) && artworkBitmap != null && !artworkBitmap.isRecycled()) {
+            return artworkBitmap;
+        }
+        if (!url.equals(artworkRequestedUrl) && !artworkWorker.isShutdown()) {
+            artworkRequestedUrl = url;
+            try {
+                artworkWorker.submit(() -> {
+                    Bitmap loaded = loadArtworkBitmap(url);
+                    if (loaded == null) return;
+                    synchronized (artworkCache) {
+                        artworkCache.put(url, loaded);
+                    }
+                    handler.post(() -> {
+                        if (isDestroyedCurrent()) return;
+                        if (!url.equals(extractCoverUrl(queue.optJSONObject(index)))) return;
+                        artworkUrl = url;
+                        artworkBitmap = loaded;
+                        lastMetadataKey = "";
+                        showNotification();
+                    });
+                });
+            } catch (RejectedExecutionException ignored) {}
+        }
+        return null;
+    }
+
+    private boolean isDestroyedCurrent() {
+        return current == null;
+    }
+
     void updateSession() {
         long actions=PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE|PlaybackState.ACTION_SKIP_TO_NEXT|PlaybackState.ACTION_SKIP_TO_PREVIOUS|PlaybackState.ACTION_SEEK_TO;
         session.setPlaybackState(new PlaybackState.Builder().setActions(actions).setState(isPlaying()?PlaybackState.STATE_PLAYING:PlaybackState.STATE_PAUSED,currentPositionMs(),isPlaying()?1:0).build());
         JSONObject t=queue.optJSONObject(index);
         if(t!=null){
             long dur=currentDurationMs();
-            String metaKey=t.optString("id")+"|"+t.optString("name")+"|"+t.optString("artist")+"|"+dur;
+            String coverUrl=extractCoverUrl(t);
+            String albumName=extractAlbumName(t);
+            Bitmap art=currentTrackArtwork(t);
+            String metaKey=t.optString("id")+"|"+t.optString("name")+"|"+t.optString("artist")+"|"+albumName+"|"+dur+"|"+(art!=null?"1":"0")+"|"+coverUrl;
             if(!metaKey.equals(lastMetadataKey)){
                 lastMetadataKey=metaKey;
-                session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE,t.optString("name")).putString(MediaMetadata.METADATA_KEY_ARTIST,t.optString("artist")).putLong(MediaMetadata.METADATA_KEY_DURATION,dur).build());
+                MediaMetadata.Builder meta=new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE,t.optString("name"))
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST,t.optString("artist"))
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION,dur);
+                if(!albumName.isEmpty())meta.putString(MediaMetadata.METADATA_KEY_ALBUM,albumName);
+                if(art!=null){
+                    meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,art)
+                        .putBitmap(MediaMetadata.METADATA_KEY_ART,art)
+                        .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON,art);
+                }
+                if(coverUrl.startsWith("http://")||coverUrl.startsWith("https://")){
+                    meta.putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI,coverUrl)
+                        .putString(MediaMetadata.METADATA_KEY_ART_URI,coverUrl);
+                }
+                session.setMetadata(meta.build());
             }
         }
     }
@@ -1355,12 +1559,14 @@ public class PlaybackService extends Service {
     void showNotification() {
         if(session==null)return;
         updateSession(); JSONObject t=queue.optJSONObject(index);
-        Notification n=new Notification.Builder(this,"playback").setSmallIcon(R.drawable.ic_music).setContentTitle(t==null?"Antunes":t.optString("name")).setContentText(t==null?"Antunes":t.optString("artist")).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(isPlaying()).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT))
+        Bitmap art=t==null?null:currentTrackArtwork(t);
+        Notification.Builder nb=new Notification.Builder(this,"playback").setSmallIcon(R.drawable.ic_music).setContentTitle(t==null?"Antunes":t.optString("name")).setContentText(t==null?"Antunes":t.optString("artist")).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(isPlaying()).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT))
             .addAction(new Notification.Action.Builder(null,radio == null ? "上一首" : "不喜欢，换一首",pending(radio == null ? "previous" : "radioTrash",1)).build())
             .addAction(new Notification.Action.Builder(null,isPlaying()?"暂停":"播放",pending("toggle",2)).build())
             .addAction(new Notification.Action.Builder(null,"下一首",pending("next",3)).build())
-            .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0,1,2)).build();
-        startForeground(1,n);
+            .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0,1,2));
+        if(art!=null)nb.setLargeIcon(art);
+        startForeground(1,nb.build());
     }
 
     PendingIntent pending(String action,int id){return PendingIntent.getService(this,id,new Intent(this,PlaybackService.class).putExtra("action",action),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);}
@@ -1454,6 +1660,7 @@ public class PlaybackService extends Service {
         radio = null;
         radioWorker.shutdownNow();
         mixWorker.shutdownNow();
+        artworkWorker.shutdownNow();
         persist();
         generation++;
         handler.removeCallbacksAndMessages(null);
@@ -1479,6 +1686,9 @@ public class PlaybackService extends Service {
                     .setConnectTimeoutMs(15000)
                     .setReadTimeoutMs(30000);
                 Map<String, String> headers = new HashMap<>();
+                if (servedSourcePlatform != null && !servedSourcePlatform.isEmpty()) {
+                    headers.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                }
                 if (referer != null && !referer.isEmpty()) headers.put("Referer", referer);
                 if (cookie != null && !cookie.isEmpty()) headers.put("Cookie", cookie);
                 if (!headers.isEmpty()) httpFactory.setDefaultRequestProperties(headers);
@@ -1549,7 +1759,8 @@ public class PlaybackService extends Service {
                         load(Math.max(initialSeekMs,currentPositionMs()),true,false,null);
                         return;
                     }
-                    if (customPlaybackFile == null && (alternate || sources.mode().isAuto())) {
+                    boolean isCustomStream = servedSourcePlatform != null && !servedSourcePlatform.isEmpty();
+                    if (customPlaybackFile == null && (alternate || isCustomStream || sources.mode().isAuto())) {
                         load(Math.max(initialSeekMs,currentPositionMs()),true,true,null);
                         return;
                     }

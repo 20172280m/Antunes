@@ -196,6 +196,78 @@ final class MusicApi {
         throw new IOException("该网易云账号未登录");
     }
 
+    /** 读取每个已登录网易云账号的「我喜欢的音乐」，供「全平台收藏」只读聚合。 */
+    synchronized JSONArray allAccountLiked() throws Exception {
+        JSONArray out = new JSONArray();
+        JSONArray accounts = readAccounts();
+        for (int i = 0; i < accounts.length(); i++) {
+            JSONObject entry = accounts.optJSONObject(i);
+            if (entry == null) continue;
+            long uid = entry.optLong("id", 0);
+            JSONObject auth = entry.optJSONObject("auth");
+            if (uid <= 0 || auth == null || auth.optString("MUSIC_U").isEmpty()) continue;
+            JSONObject item = new JSONObject()
+                .put("platform", "netease")
+                .put("accountId", String.valueOf(uid))
+                .put("nickname", entry.optString("nickname", ""))
+                .put("avatarUrl", entry.optString("avatarUrl", ""));
+            try {
+                JSONObject playlistResp = requestAs(uid, "/user/playlist",
+                    new JSONObject().put("uid", uid).put("limit", 1000).put("offset", 0).put("total", true));
+                JSONArray playlists = playlistResp.optJSONArray("playlist");
+                JSONObject liked = null;
+                if (playlists != null) {
+                    for (int j = 0; j < playlists.length(); j++) {
+                        JSONObject pl = playlists.optJSONObject(j);
+                        if (pl == null) continue;
+                        String name = pl.optString("name", "");
+                        if (pl.optInt("specialType", 0) == 5 || "我喜欢的音乐".equals(name) || "我喜欢".equals(name)) {
+                            liked = pl;
+                            if (pl.optInt("specialType", 0) == 5) break;
+                        }
+                    }
+                }
+                if (liked == null) throw new IOException("未找到喜欢的音乐");
+                String playlistId = liked.optString("id", "");
+                item.put("playlistId", playlistId);
+                item.put("playlistName", liked.optString("name", "我喜欢的音乐"));
+                JSONObject detail = requestAs(uid, "/v6/playlist/detail",
+                    new JSONObject().put("id", playlistId).put("n", 100000).put("s", 8));
+                JSONObject info = detail.optJSONObject("playlist");
+                if (info == null) throw new IOException("喜欢歌单暂不可用");
+                JSONArray tracks = info.optJSONArray("tracks");
+                if (tracks == null) tracks = new JSONArray();
+                JSONArray ids = info.optJSONArray("trackIds");
+                if (ids != null && ids.length() > tracks.length()) {
+                    JSONArray all = new JSONArray();
+                    JSONArray chunk = new JSONArray();
+                    for (int j = 0; j < ids.length(); j++) {
+                        JSONObject ref = ids.optJSONObject(j);
+                        long sid = ref != null ? ref.optLong("id", 0) : ids.optLong(j, 0);
+                        if (sid <= 0) continue;
+                        chunk.put(new JSONObject().put("id", sid));
+                        if (chunk.length() < 400 && j + 1 < ids.length()) continue;
+                        JSONObject songResp = requestAs(uid, "/v3/song/detail",
+                            new JSONObject().put("c", chunk.toString()));
+                        JSONArray songs = songResp.optJSONArray("songs");
+                        if (songs != null) {
+                            for (int k = 0; k < songs.length(); k++) all.put(songs.get(k));
+                        }
+                        chunk = new JSONArray();
+                        if (all.length() >= ids.length()) break;
+                    }
+                    if (all.length() > 0) tracks = all;
+                }
+                item.put("tracks", tracks);
+            } catch (Exception error) {
+                String message = error.getMessage();
+                item.put("error", message == null || message.isEmpty() ? "网易云收藏同步失败" : message);
+            }
+            out.put(item);
+        }
+        return out;
+    }
+
     /** @param exclude 形如 netease:599449991 的账号作用域，命中的账号直接不发请求。 */
     synchronized JSONArray otherAccountPlaylists(long skipUid, JSONArray exclude) {
         java.util.Set<String> skip = new java.util.HashSet<>();

@@ -100,6 +100,7 @@ final class PlaybackClock: ObservableObject {
 /// only on a change turns that into one re-render per lyric line.
 @MainActor
 final class LyricsCursor: ObservableObject {
+    @Published var seekRevision: UInt = 0
     @Published var activeIndex: Int?
 }
 
@@ -627,6 +628,7 @@ final class PlayerService: ObservableObject {
     }
 
     func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
+        lyricsCursor.seekRevision &+= 1
         cancelMix()
         #if os(iOS)
         // Use the requested position, not the old player clock during an asynchronous seek.

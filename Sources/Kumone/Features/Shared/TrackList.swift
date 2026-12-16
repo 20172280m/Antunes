@@ -1037,10 +1037,10 @@ struct AddToPlaylistSheet: View {
                     .onTapGesture { if !isBusy { dismiss() } }
                     .accessibilityHidden(true)
 
-                let listHeight = min(280, max(0, geometry.size.height - 200))
+                let listHeight = min(380, max(0, geometry.size.height - 200))
                 let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
                 let content = panel(listHeight: listHeight, centered: true)
-                    .frame(width: min(380, max(0, geometry.size.width - 32)))
+                    .frame(width: min(420, max(0, geometry.size.width - 20)))
                     .accessibilityElement(children: .contain)
                 if #available(iOS 26.0, *) {
                     content.glassEffect(.regular, in: shape)

@@ -369,7 +369,7 @@ struct PlaylistDetailView: View {
 
     private func gradientContent(_ detail: PlaylistDetail, width: CGFloat, style: CollectionGradientStyle, landscapeLeftWidth: CGFloat?, search: (() -> Void)?) -> some View {
         GradientCollectionPage(
-            width: width, landscapeLeftWidth: landscapeLeftWidth, coverURL: detail.coverImgUrl?.resizedImageURL(1200),
+            width: width, rowsProvideClearance: true, landscapeLeftWidth: landscapeLeftWidth, coverURL: detail.coverImgUrl?.resizedImageURL(1200),
             style: style,
             portraitSquareCover: true,
             coverFlowItems: style == .coverFlow ? playable.enumerated().map { index, track in

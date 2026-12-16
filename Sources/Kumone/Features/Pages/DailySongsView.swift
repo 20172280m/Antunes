@@ -64,6 +64,7 @@ struct DailySongsView: View {
         }
         .navigationTitle(title)
         .task { await load() }
+        .refreshable { await load(force: true) }
     }
 
     @ViewBuilder
@@ -165,19 +166,23 @@ struct DailySongsView: View {
         return fmt.string(from: .now)
     }
 
-    private func load() async {
+    @State private var loadingRequest = UUID()
+
+    private func load(force: Bool = false) async {
+        let request = UUID()
+        loadingRequest = request
         let target = platform
         isLoading = tracks.isEmpty
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if loadingRequest == request { isLoading = false } }
 
         do {
-            let result = try await RecommendationSongLists.load(target, roaming: roaming)
-            guard !Task.isCancelled, platform == target else { return }
+            let result = try await RecommendationSongLists.load(target, roaming: roaming, force: force)
+            guard !Task.isCancelled, loadingRequest == request, platform == target else { return }
             tracks = result.tracks
             publicList = result.publicList
         } catch {
-            if !Task.isCancelled { errorMessage = "暂未取得该平台歌曲" }
+            if !Task.isCancelled, loadingRequest == request, tracks.isEmpty { errorMessage = "暂未取得该平台歌曲" }
         }
     }
 }
@@ -210,14 +215,14 @@ enum RecommendationSongLists {
         }
     }
 
-    static func load(_ platform: MusicPlatform, roaming: Bool) async throws -> Result {
+    static func load(_ platform: MusicPlatform, roaming: Bool, force: Bool = false) async throws -> Result {
         if roaming { return try await fetch(platform, roaming: true) }
         let scope = scope(for: platform)
-        if let existing = daily[platform], existing.scope == scope, existing.day == day, existing.expires > .now {
+        if !force, let existing = daily[platform], existing.scope == scope, existing.day == day, existing.expires > .now {
             return try await existing.result.value
         }
         let entry = Entry(id: UUID(), scope: scope, day: day, result: Task {
-            let result = try await fetch(platform, roaming: false)
+            let result = try await fetch(platform, roaming: false, force: force)
             guard scope == Self.scope(for: platform) else { throw CancellationError() }
             return result
         })
@@ -235,7 +240,7 @@ enum RecommendationSongLists {
         }
     }
 
-    private static func fetch(_ target: MusicPlatform, roaming: Bool) async throws -> Result {
+    private static func fetch(_ target: MusicPlatform, roaming: Bool, force: Bool = false) async throws -> Result {
         let preferred: [Track]
         switch target {
         case .netease:
@@ -244,14 +249,14 @@ enum RecommendationSongLists {
                 return try await MusicAPI.dailyRecommendSongs(provider: .netease)
             }) ?? []
         case .qq:
-            preferred = roaming ? await QQMusicAuth.shared.fetchFMTracks() : await QQMusicAuth.shared.fetchDailyTracks()
+            preferred = roaming ? await QQMusicAuth.shared.fetchFMTracks() : await QQMusicAuth.shared.fetchDailyTracks(force: force)
         case .qishui:
             if roaming {
                 preferred = (try? await ProviderPlatformOverride.runHome(as: .qishui) {
                     try await ExtraPlatformRouter.shared.qishuiSceneTracks(.defaultRecommendation)
                 }) ?? []
             } else {
-                preferred = (try? await qishuiDailyTracks(scope: ProviderPlatformOverride.homeScope(for: .qishui))) ?? []
+                preferred = (try? await qishuiDailyTracks(scope: ProviderPlatformOverride.homeScope(for: .qishui), force: force)) ?? []
             }
         case .kugou, .bodian:
             preferred = (try? await ProviderPlatformOverride.runHome(as: target) {
@@ -282,11 +287,11 @@ enum RecommendationSongLists {
         let tracks: [Track]
     }
 
-    private static func qishuiDailyTracks(scope: String) async throws -> [Track] {
+    private static func qishuiDailyTracks(scope: String, force: Bool) async throws -> [Track] {
         let day = Self.day
         let key = "home.qishui.daily.\(scope)"
         let defaults = UserDefaults.standard
-        if let data = defaults.data(forKey: key),
+        if !force, let data = defaults.data(forKey: key),
            let cached = try? JSONDecoder().decode(DailySnapshot.self, from: data), cached.day == day {
             cached.tracks.forEach { ExtraPlatformRouter.shared.restore($0) }
             return cached.tracks

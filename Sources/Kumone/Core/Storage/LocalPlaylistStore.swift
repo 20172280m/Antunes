@@ -168,6 +168,14 @@ final class LocalPlaylistStore: ObservableObject {
         syncChanges.send(())
     }
 
+    func setInCreated(id: String, inCreated: Bool) {
+        guard let index = allPlaylists.firstIndex(where: { $0.id == id && !$0.deleted }) else { return }
+        guard allPlaylists[index].inCreated != inCreated else { return }
+        allPlaylists[index].inCreated = inCreated
+        allPlaylists[index].updatedAt = Date()
+        persist()
+    }
+
     func deletePlaylist(id: String) {
         guard let idx = allPlaylists.firstIndex(where: { $0.id == id && !$0.deleted }) else { return }
         allPlaylists[idx].deleted = true

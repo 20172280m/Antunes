@@ -2805,12 +2805,132 @@ final class ExtraPlatformAuth {
             long dur = row.optLong("Duration", row.optLong("timelength", 0));
             t.put("duration", dur > 1000 ? dur : dur * 1000L);
             t.put("kugouHash", hash);
+            t.put("kugouMixSongId", firstNonEmpty(row.optString("MixSongID"), row.optString("mixsongid"), row.optString("mix_song_id")));
             t.put("kugouAlbumAudioId", firstNonEmpty(row.optString("MixSongID"), row.optString("album_audio_id"), "0"));
             t.put("kugouAlbumId", firstNonEmpty(row.optString("AlbumID"), row.optString("album_id"), "0"));
             return t;
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** 找到某个酷狗/汽水/波点账号自己的「我喜欢的音乐」，只使用该账号的凭证。 */
+    private JSONObject likedPlaylistForRecord(JSONObject rec) throws Exception {
+        String p = rec.optString("platform", "");
+        JSONObject creds = rec.optJSONObject("credentials");
+        if (creds == null) throw new IOException("账号登录已失效，请重新登录");
+        if ("kugou".equals(p)) {
+            String uidStr = creds.optString("userid", "");
+            String tokenStr = creds.optString("token", "");
+            Map<String, String> pr = new LinkedHashMap<>();
+            pr.put("total_ver", "979");
+            pr.put("type", "2");
+            pr.put("page", "1");
+            pr.put("pagesize", "200");
+            pr.put("userid", uidStr);
+            pr.put("token", tokenStr);
+            JSONObject body = new JSONObject();
+            body.put("total_ver", 979);
+            body.put("type", 2);
+            body.put("page", 1);
+            body.put("pagesize", 200);
+            try { body.put("userid", Long.parseLong(uidStr)); } catch (Exception e) { body.put("userid", 0); }
+            body.put("token", tokenStr);
+            JSONObject resp = kugouRequest(KG_GATEWAY, "/v7/get_all_list", pr, false, creds, body, "cloudlist.service.kugou.com");
+            int errorCode = resp.optInt("error_code", 0);
+            if (errorCode == 20017 || errorCode == 20018) throw new IOException("酷狗登录已失效，请重新登录");
+            JSONArray lists = parseKugouPlaylists(resp, uidStr);
+            for (int i = 0; i < lists.length(); i++) {
+                JSONObject pl = lists.optJSONObject(i);
+                if (pl == null) continue;
+                String name = pl.optString("name", "");
+                if ("我喜欢".equals(name) || "我喜欢的音乐".equals(name)) return pl;
+            }
+            throw new IOException("未找到酷狗喜欢歌单");
+        }
+        if ("bodian".equals(p)) {
+            String uid = creds.optString("userid", "");
+            Map<String, String> userPr = new LinkedHashMap<>();
+            userPr.put("userId", uid);
+            userPr.put("fromUid", uid);
+            JSONObject fondResp = bodianCall("/api/service/playlist/fond", userPr, null, "GET", false, creds);
+            JSONObject fondData = fondResp.optJSONObject("data");
+            String fid = fondData == null ? "" : firstNonEmpty(fondData.optString("id"), fondData.optString("playlistId"));
+            if (fid.isEmpty()) throw new IOException("未找到波点喜欢歌单");
+            return new JSONObject().put("id", fid).put("name", "我喜欢的音乐").put("sourceType", 5);
+        }
+        if ("qishui".equals(p)) {
+            String cookie = creds.optString("cookie", "");
+            String cursor = "";
+            Set<String> cursors = new HashSet<>();
+            for (int page = 0; page < 30; page++) {
+                Map<String, String> qpr = new LinkedHashMap<>();
+                qpr.put("aid", "386088");
+                qpr.put("iid", "27960026095955");
+                qpr.put("version_code", "30020100");
+                qpr.put("cursor", cursor);
+                qpr.put("count", "50");
+                JSONObject resp = qishuiAccountGet("/luna/pc/me/playlist", qpr, cookie);
+                JSONObject data = resp.optJSONObject("data");
+                JSONObject pageBody = resp.has("playlists") || resp.has("has_more") || data == null ? resp : data;
+                JSONArray lists = parseQishuiPlaylists(pageBody);
+                for (int i = 0; i < lists.length(); i++) {
+                    JSONObject pl = lists.optJSONObject(i);
+                    if (pl == null) continue;
+                    String name = pl.optString("name", "");
+                    if ("我喜欢的音乐".equals(name) || pl.optBoolean("isLiked", false)) return pl;
+                }
+                boolean hasMore = pageBody.optBoolean("has_more", pageBody.optInt("has_more", 0) == 1);
+                if (!hasMore) break;
+                cursor = pageBody.optString("next_cursor", "");
+                if (cursor.isEmpty() || !cursors.add(cursor) || cursors.size() >= 200) throw new IOException("汽水音乐自建歌单游标异常");
+            }
+            throw new IOException("未找到汽水喜欢歌单");
+        }
+        throw new IOException("该平台暂不支持收藏聚合");
+    }
+
+    /** 所有已保存酷狗/汽水/波点账号的喜欢歌曲；逐账号独立读取，不改变当前账号。 */
+    JSONArray allAccountLiked() throws Exception {
+        JSONArray records = new JSONArray();
+        synchronized (this) {
+            for (int i = 0; i < savedAccounts.length(); i++) {
+                JSONObject rec = savedAccounts.optJSONObject(i);
+                if (rec != null) records.put(new JSONObject(rec.toString()));
+            }
+        }
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < records.length(); i++) {
+            JSONObject rec = records.optJSONObject(i);
+            if (rec == null) continue;
+            String p = rec.optString("platform", "");
+            if (!"kugou".equals(p) && !"qishui".equals(p) && !"bodian".equals(p)) continue;
+            String id = rec.optString("id", "");
+            JSONObject item = new JSONObject()
+                .put("platform", p)
+                .put("accountId", id)
+                .put("nickname", rec.optString("nickname", ""))
+                .put("avatarUrl", rec.optString("avatarUrl", ""));
+            try {
+                JSONObject creds = rec.optJSONObject("credentials");
+                if (creds == null || creds.length() == 0 || AccountSessionHealth.isExpired(appContext, p, id))
+                    throw new IOException("账号登录已失效，请重新登录");
+                JSONObject meta = likedPlaylistForRecord(rec);
+                String pid = meta.optString("id", "");
+                if (pid.isEmpty()) throw new IOException("未找到喜欢歌单");
+                JSONObject detail = fetchPlaylistDetailForRecord(pid, false, meta.optString("listId", ""), "",
+                    meta.optInt("sourceType", 0), p, rec);
+                JSONArray tracks = detail.optJSONArray("tracks");
+                item.put("playlistId", pid);
+                item.put("playlistName", meta.optString("name", "我喜欢的音乐"));
+                item.put("tracks", tracks == null ? new JSONArray() : tracks);
+            } catch (Exception error) {
+                String message = error.getMessage();
+                item.put("error", message == null || message.isEmpty() ? "收藏同步失败" : message);
+            }
+            out.put(item);
+        }
+        return out;
     }
 
     JSONObject fetchLibrary() throws Exception {
@@ -3573,13 +3693,17 @@ final class ExtraPlatformAuth {
 
     JSONObject fetchPlaylistDetail(String id, boolean isToplist, String listId, String specialId, int sourceType, String platformOverride) throws Exception {
         String p = (platformOverride != null && !platformOverride.isEmpty()) ? platformOverride : activePlatform();
+        return fetchPlaylistDetailForRecord(id, isToplist, listId, specialId, sourceType, p, recordForPlatform(p));
+    }
+
+    /** 用指定账号的记录读取歌单，不改变当前激活的账号。 */
+    private synchronized JSONObject fetchPlaylistDetailForRecord(String id, boolean isToplist, String listId, String specialId, int sourceType, String p, JSONObject rec) throws Exception {
         JSONObject out = new JSONObject();
         out.put("id", id);
         out.put("name", "歌单");
         out.put("coverUrl", "");
         out.put("description", "");
         out.put("tracks", new JSONArray());
-        JSONObject rec = recordForPlatform(p);
         JSONObject creds = rec != null ? rec.optJSONObject("credentials") : null;
 
         if ("kugou".equals(p)) {
@@ -4269,7 +4393,10 @@ final class ExtraPlatformAuth {
         if ("kugou".equals(p)) {
             // 酷狗仅提供默认/热门评论流，无独立最新评论接口
             out.put("supportsLatest", false);
-            String mixId = firstNonEmpty(track.optString("kugouAlbumAudioId"), track.optString("kugouMixSongId"), track.optString("kugouMixSongID"), "");
+            String mixId = "";
+            for (String field : new String[]{"kugouMixSongId","kugouMixSongID","mixsongid","mixSongId","kugouAlbumAudioId","album_audio_id"}) {
+                if (track.optLong(field, 0) > 0) { mixId = track.optString(field); break; }
+            }
             String hash = track.optString("kugouHash", "");
             if ((mixId.isEmpty() || "0".equals(mixId)) && !hash.isEmpty()) {
                 try {
@@ -4288,7 +4415,7 @@ final class ExtraPlatformAuth {
             JSONObject creds = rec != null ? rec.optJSONObject("credentials") : null;
             Map<String, String> pr = new LinkedHashMap<>();
             pr.put("mixsongid", mixId);
-            pr.put("special_id", mixId);
+            pr.put("ver", "6");
             pr.put("need_show_image", "1");
             pr.put("p", "1");
             pr.put("pagesize", "30");
@@ -4302,6 +4429,11 @@ final class ExtraPlatformAuth {
             if (resp == null || parseKugouComments(resp).length() == 0) {
                 try {
                     resp = kugouRequest(KG_GATEWAY, "/r/v1/getCommentWithLike", pr, false, creds, "mcomment.service.kugou.com", "GET");
+                } catch (Exception ignored) {}
+            }
+            if (resp == null || parseKugouComments(resp).length() == 0) {
+                try {
+                    resp = kugouRequest(KG_GATEWAY, "/mcomment/v1/cmtlist", pr, false, creds, "mcomment.service.kugou.com", "GET");
                 } catch (Exception ignored) {}
             }
             if (resp == null || parseKugouComments(resp).length() == 0) {
@@ -4437,16 +4569,33 @@ final class ExtraPlatformAuth {
         return out;
     }
 
+    private static void collectCommentRows(JSONObject node, JSONArray rows, int depth) {
+        if (depth > 5) return;
+        for (String key : new String[]{"data","info","weightlist","commentlist","comments","list","comment",
+                "hot_comment","hot_comments","result","comment_list","commentList","items"}) {
+            Object value = node.opt(key);
+            if (value instanceof JSONObject child) collectCommentRows(child, rows, depth+1);
+            if (!(value instanceof JSONArray items)) continue;
+            for (int i=0;i<items.length();i++) {
+                JSONObject item=items.optJSONObject(i);
+                if (item==null) continue;
+                if (item.has("content") || item.has("comment_content") || item.has("commentContent") || item.has("text")) rows.put(item);
+                else collectCommentRows(item,rows,depth+1);
+            }
+        }
+    }
+
     private static JSONArray parseKugouComments(JSONObject root) {
         JSONArray out = new JSONArray();
         if (root == null) return out;
-        JSONArray arr = findFirstArray(root, "weightlist", "list", "commentlist", "comments");
-        if (arr == null) return out;
+        JSONArray arr = new JSONArray();
+        collectCommentRows(root, arr, 0);
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
         for (int i = 0; i < arr.length(); i++) {
             JSONObject row = arr.optJSONObject(i);
             if (row == null) continue;
-            String content = firstNonEmpty(row.optString("content"), row.optString("comment_content"), row.optString("text"));
-            if (content.isEmpty()) continue;
+            String content = firstNonEmpty(row.optString("content"), row.optString("comment_content"), row.optString("commentContent"), row.optString("text"));
+            if (content.isEmpty() || !seen.add(firstNonEmpty(row.optString("commentid"), row.optString("comment_id"), row.optString("id"), content))) continue;
             try {
                 String nick = firstNonEmpty(row.optString("user_name"), row.optString("username"), row.optString("nickname"), row.optString("nick"), "酷狗用户");
                 String avatar = firstNonEmpty(row.optString("user_pic"), row.optString("avatarurl"), row.optString("avatar"), row.optString("headurl"));
@@ -4748,7 +4897,8 @@ final class ExtraPlatformAuth {
                 long durationMs = row.optLong("timelen", row.optLong("time_length", 0));
                 t.put("duration", durationMs > 0 ? durationMs : (dur > 1000 ? dur : dur * 1000L));
                 t.put("kugouHash", hash);
-                t.put("kugouAlbumAudioId", firstNonEmpty(row.optString("MixSongID"), row.optString("album_audio_id"), row.optString("encode_album_audio_id"), "0"));
+                t.put("kugouMixSongId", firstNonEmpty(row.optString("MixSongID"), row.optString("mixsongid"), row.optString("mix_song_id")));
+            t.put("kugouAlbumAudioId", firstNonEmpty(row.optString("MixSongID"), row.optString("album_audio_id"), row.optString("encode_album_audio_id"), "0"));
                 t.put("kugouAlbumId", firstNonEmpty(row.optString("AlbumID"), row.optString("album_id"), "0"));
                 out.put(t);
             } catch (Exception ignored) {}

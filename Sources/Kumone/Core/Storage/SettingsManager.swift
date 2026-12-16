@@ -360,6 +360,7 @@ final class SettingsManager: ObservableObject {
         static let landscapeNowPlayingStyle = "settings.landscapeNowPlayingStyle"
         static let motionCoverEnabled = "player.motionCoverEnabled"
         static let appleMusicPlayerEnabled = "player.appleMusicPlayerEnabled"
+        static let playerBottomActions = "player.bottomActions"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
         static let showTranslation = "settings.showLyricsTranslation"
         static let showRomaji = "settings.showLyricsRomaji"  // migrated to `annotation`
@@ -676,6 +677,16 @@ final class SettingsManager: ObservableObject {
     @Published var appleMusicPlayerEnabled: Bool {
         didSet { UserDefaults.standard.set(appleMusicPlayerEnabled, forKey: Keys.appleMusicPlayerEnabled) }
     }
+    @Published var playerBottomActions: [PlayerBottomAction] {
+        didSet {
+            let normalized = PlayerBottomAction.normalize(playerBottomActions.map(\.rawValue))
+            if normalized != playerBottomActions {
+                playerBottomActions = normalized
+                return
+            }
+            UserDefaults.standard.set(normalized.map(\.rawValue), forKey: Keys.playerBottomActions)
+        }
+    }
 
     /// 歌词字号倍率。1 是设计基准，拖动条在 `lyricsScaleRange` 内无级调整。
     static let lyricsScaleRange: ClosedRange<Double> = 0.7...1.6
@@ -722,6 +733,10 @@ final class SettingsManager: ObservableObject {
 
     /// 冷启动后自动接着播上一次被终止时的曲目与进度。默认关闭：
     /// 一打开 App 就出声是会影响别人的行为，得用户自己在设置里打开。
+    @Published var platformColors = UserDefaults.standard.object(forKey: "settings.platformColors") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(platformColors, forKey: "settings.platformColors") }
+    }
+
     @Published var autoResumeOnLaunch: Bool {
         didSet { UserDefaults.standard.set(autoResumeOnLaunch, forKey: Keys.autoResumeOnLaunch) }
     }
@@ -1319,6 +1334,7 @@ final class SettingsManager: ObservableObject {
         )
         motionCoverEnabled = defaults.object(forKey: Keys.motionCoverEnabled) as? Bool ?? false
         appleMusicPlayerEnabled = defaults.object(forKey: Keys.appleMusicPlayerEnabled) as? Bool ?? false
+        playerBottomActions = PlayerBottomAction.normalize(defaults.stringArray(forKey: Keys.playerBottomActions) ?? [])
         lyricsScale = min(
             max(defaults.object(forKey: Keys.lyricsScale) as? Double ?? 1, Self.lyricsScaleRange.lowerBound),
             Self.lyricsScaleRange.upperBound
@@ -1442,6 +1458,30 @@ final class PlaybackSources: ObservableObject {
             default: self = Mode(rawValue: raw) ?? .pathPriority
             }
         }
+
+        /// 弹窗中展示的来源说明（不含适用人群）。
+        var summary: String {
+            switch self {
+            case .pathPriority: "路径优先 · 先在当前平台从目标音质逐档降低。全部不可用时，再依次尝试其他已登录平台、自定义音源，每条路径都从目标音质开始。"
+            case .qualityPriority: "音质优先 · 先在所有可用来源查找目标音质，命中即播放。都不可用时再降低一档。"
+            case .official: "官方 · 仅使用当前平台的官方音源，目标音质不可用时逐档降低。"
+            case .accounts: "其他已登录平台 · 只使用其他已登录平台的音源。"
+            case .custom: "自定义音源 · 仅使用已启用的第三方音源，跳过官方和其他平台的查找，通常比路径优先更快。"
+            }
+        }
+
+        /// 适用人群文案；在来源说明弹窗内高亮展示。
+        var audienceHint: String {
+            switch self {
+            case .pathPriority: "适合当前平台会员，其他来源可补充缺少版权的歌曲。"
+            case .qualityPriority: "适合同时有会员和自定义音源的用户。"
+            case .official: "适合以当前平台官方音源为主、希望稳定获得官方音质的用户。"
+            case .accounts: "适合在其他平台有会员、希望保留当前歌单的用户。"
+            case .custom: "适合只使用第三方音源的用户。"
+            }
+        }
+
+        var usageHint: String { "\(summary) \(audienceHint)" }
 
         var title: String {
             switch self {

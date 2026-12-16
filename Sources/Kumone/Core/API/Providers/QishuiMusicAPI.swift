@@ -861,27 +861,32 @@ final class QishuiMusicAPI: ObservableObject {
         }
     }
 
-    func playlistSongs(_ reference: QishuiPlaylistReference) async throws -> [ProviderSong] {
+    func playlistSongs(_ reference: QishuiPlaylistReference,
+                       credentials explicitCredentials: [String: String]? = nil) async throws -> [ProviderSong] {
         if let radio = reference.radio {
+            guard explicitCredentials == nil else { throw QishuiError.invalidResponse }
             return try await feedPage(feedState(.radio(id: reference.playlistID, radio))).songs
         }
-        return try await playlistDetail(reference).songs
+        return try await playlistDetail(reference, credentials: explicitCredentials).songs
     }
 
-    func playlistDetail(_ reference: QishuiPlaylistReference) async throws -> (playlist: ProviderPlaylist?, songs: [ProviderSong]) {
+    func playlistDetail(_ reference: QishuiPlaylistReference,
+                        credentials explicitCredentials: [String: String]? = nil) async throws
+        -> (playlist: ProviderPlaylist?, songs: [ProviderSong]) {
         do {
-            return try await loadPlaylist(reference, host: .pc)
+            return try await loadPlaylist(reference, host: .pc, explicitCredentials: explicitCredentials)
         } catch QishuiError.invalidResponse {
             // The app route also accepts the playlist's type. Restart from its
             // first page because cursors are specific to the original route.
             try Task.checkCancellation()
-            return try await loadPlaylist(reference, host: .app)
+            return try await loadPlaylist(reference, host: .app, explicitCredentials: explicitCredentials)
         }
     }
 
-    private func loadPlaylist(_ reference: QishuiPlaylistReference, host: Host) async throws
+    private func loadPlaylist(_ reference: QishuiPlaylistReference, host: Host,
+                              explicitCredentials: [String: String]? = nil) async throws
         -> (playlist: ProviderPlaylist?, songs: [ProviderSong]) {
-        let scoped = ProviderPlatformOverride.homeCredentials(for: .qishui)
+        let scoped = explicitCredentials ?? ProviderPlatformOverride.homeCredentials(for: .qishui)
         let account = scoped ?? credentials
         let cookie = scoped.map(Self.accountCookie) ?? (isLoggedIn ? Self.accountCookie(account) : "")
         var cursor = "", visited = Set<String>(), songs: [ProviderSong] = [], seen = Set<String>()
@@ -902,10 +907,12 @@ final class QishuiMusicAPI: ObservableObject {
                 ], cookie: cookie, protectsAccount: true).0
             }
             try Task.checkCancellation()
-            let current = scoped.map {
-                ProviderPlatformOverride.isCurrentHomeAccount(for: .qishui, credentials: $0)
-            } ?? isCurrentSession(account)
-            guard current else { throw CancellationError() }
+            if explicitCredentials == nil {
+                let current = scoped.map {
+                    ProviderPlatformOverride.isCurrentHomeAccount(for: .qishui, credentials: $0)
+                } ?? isCurrentSession(account)
+                guard current else { throw CancellationError() }
+            }
             let body = response["data"] as? [String: Any] ?? response
             if let metadata = body["playlist"] as? [String: Any] {
                 trackCount = Int(Self.string(metadata["count_tracks"] ?? metadata["track_count"])) ?? trackCount

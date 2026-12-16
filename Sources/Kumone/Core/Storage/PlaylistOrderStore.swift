@@ -22,6 +22,12 @@ enum PlaylistOrderStore {
         UserDefaults.standard.removeObject(forKey: defaultsKey(platform))
     }
 
+    /// 将指定条目移到最前，其余已保存的手工顺序保持不变。
+    static func moveToFront(_ key: String, for platform: String) {
+        let remaining = order(for: platform).filter { $0 != key }
+        setOrder([key] + remaining, for: platform)
+    }
+
     /// 按已保存的顺序重排；不在顺序表里的条目保持原有相对顺序排在后面。
     static func ordered<T>(_ items: [T], platform: String, key: (T) -> String) -> [T] {
         let order = order(for: platform)

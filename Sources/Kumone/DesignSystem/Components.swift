@@ -227,13 +227,17 @@ struct MarqueeText: View {
     let text: String
     var fontSize: CGFloat = 13
     var fontWeight: PlatformFont.Weight = .medium
+    /// Optional explicit color for light text on dark player art. When nil,
+    /// the view keeps the system label color and follows appearance changes.
+    var tint: PlatformColor? = nil
     /// Takes only the width the text needs, up to what it is offered, so a
     /// view placed after it follows the text instead of the far edge.
     var hugsText = false
 
     var body: some View {
         MarqueeTextView.Representable(
-            text: text, fontSize: fontSize, weight: fontWeight, hugsText: hugsText
+            text: text, fontSize: fontSize, weight: fontWeight,
+            hugsText: hugsText, tint: tint
         )
     }
 }
@@ -255,6 +259,7 @@ final class MarqueeTextView: PlatformView {
     private var text: String
     private var fontSize: CGFloat
     private var weight: PlatformFont.Weight
+    private var tint: PlatformColor?
     private var textWidth: CGFloat = 0
     /// Guards against re-running layout on every display cycle: the host view
     /// calls layout() each frame while an animation is in flight, and tearing
@@ -267,10 +272,11 @@ final class MarqueeTextView: PlatformView {
     /// A single optional accessor lets the shared setup code work on both.
     private var hostLayer: CALayer? { layer }
 
-    init(text: String, fontSize: CGFloat, weight: PlatformFont.Weight) {
+    init(text: String, fontSize: CGFloat, weight: PlatformFont.Weight, tint: PlatformColor? = nil) {
         self.text = text
         self.fontSize = fontSize
         self.weight = weight
+        self.tint = tint
         super.init(frame: .zero)
         #if os(macOS)
         wantsLayer = true
@@ -292,11 +298,13 @@ final class MarqueeTextView: PlatformView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func update(text: String, fontSize: CGFloat, weight: PlatformFont.Weight) {
-        guard text != self.text || fontSize != self.fontSize || weight != self.weight else { return }
+    func update(text: String, fontSize: CGFloat, weight: PlatformFont.Weight, tint: PlatformColor? = nil) {
+        guard text != self.text || fontSize != self.fontSize || weight != self.weight
+                || tint != self.tint else { return }
         self.text = text
         self.fontSize = fontSize
         self.weight = weight
+        self.tint = tint
         applyText()
         relayout()
     }
@@ -304,6 +312,7 @@ final class MarqueeTextView: PlatformView {
     private var font: PlatformFont { .systemFont(ofSize: fontSize, weight: weight) }
 
     private var labelColor: CGColor {
+        if let tint { return tint.cgColor }
         #if os(macOS)
         return NSColor.labelColor.cgColor
         #else
@@ -428,6 +437,7 @@ final class MarqueeTextView: PlatformView {
         let fontSize: CGFloat
         let weight: PlatformFont.Weight
         let hugsText: Bool
+        let tint: PlatformColor?
 
         #if os(macOS)
         func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarqueeTextView, context: Context) -> CGSize? {
@@ -448,19 +458,133 @@ final class MarqueeTextView: PlatformView {
 
         #if os(macOS)
         func makeNSView(context: Context) -> MarqueeTextView {
-            MarqueeTextView(text: text, fontSize: fontSize, weight: weight)
+            MarqueeTextView(text: text, fontSize: fontSize, weight: weight, tint: tint)
         }
         func updateNSView(_ view: MarqueeTextView, context: Context) {
-            view.update(text: text, fontSize: fontSize, weight: weight)
+            view.update(text: text, fontSize: fontSize, weight: weight, tint: tint)
         }
         #else
         func makeUIView(context: Context) -> MarqueeTextView {
-            MarqueeTextView(text: text, fontSize: fontSize, weight: weight)
+            MarqueeTextView(text: text, fontSize: fontSize, weight: weight, tint: tint)
         }
         func updateUIView(_ view: MarqueeTextView, context: Context) {
-            view.update(text: text, fontSize: fontSize, weight: weight)
+            view.update(text: text, fontSize: fontSize, weight: weight, tint: tint)
         }
         #endif
+    }
+}
+
+// MARK: - Marquee row
+
+private struct MarqueeRowContentWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct MarqueeRowContainerWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Wraps arbitrary single-line content (for example linked artist and album
+/// buttons) and loops it horizontally when it is wider than the available
+/// space. Short content keeps the original layout, optionally centered.
+struct MarqueeRow<Content: View>: View {
+    var centered: Bool
+    var gap: CGFloat
+    var speed: CGFloat
+    var delay: Double
+    let content: () -> Content
+
+    @State private var contentWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
+    @State private var animate = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        centered: Bool = false,
+        gap: CGFloat = 32,
+        speed: CGFloat = 24,
+        delay: Double = 1.6,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.centered = centered
+        self.gap = gap
+        self.speed = speed
+        self.delay = delay
+        self.content = content
+    }
+
+    private var overflows: Bool {
+        containerWidth > 0 && contentWidth > containerWidth + 1
+    }
+
+    var body: some View {
+        HStack(spacing: gap) {
+            content()
+                .fixedSize(horizontal: true, vertical: false)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: MarqueeRowContentWidthKey.self,
+                            value: proxy.size.width
+                        )
+                    }
+                )
+            if overflows {
+                content()
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .offset(x: overflows && animate ? -(contentWidth + gap) : 0)
+        .frame(
+            maxWidth: .infinity,
+            alignment: overflows ? .leading : (centered ? .center : .leading)
+        )
+        .clipped()
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: MarqueeRowContainerWidthKey.self,
+                    value: proxy.size.width
+                )
+            }
+        )
+        .onPreferenceChange(MarqueeRowContentWidthKey.self) { width in
+            guard abs(width - contentWidth) > 0.5 else { return }
+            contentWidth = width
+            restart()
+        }
+        .onPreferenceChange(MarqueeRowContainerWidthKey.self) { width in
+            guard abs(width - containerWidth) > 0.5 else { return }
+            containerWidth = width
+            restart()
+        }
+        .onChange(of: overflows) { _ in restart() }
+        .onAppear { restart() }
+    }
+
+    private func restart() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { animate = false }
+        guard overflows, !reduceMotion, speed > 0 else { return }
+        let distance = contentWidth + gap
+        let duration = Double(distance / speed)
+        DispatchQueue.main.async {
+            withAnimation(
+                .linear(duration: duration)
+                    .delay(delay)
+                    .repeatForever(autoreverses: false)
+            ) {
+                animate = true
+            }
+        }
     }
 }
 

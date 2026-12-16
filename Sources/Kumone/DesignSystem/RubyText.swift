@@ -11,6 +11,7 @@ enum RubyAttributedString {
         var rubyScale: CGFloat
         var alignment: NSTextAlignment
         var rounded: Bool
+        var systemOnly = false
     }
 
     /// `alphas` carries one opacity per character of the base text, for the
@@ -19,8 +20,8 @@ enum RubyAttributedString {
     static func make(
         _ segments: [RubySegment], style: Style, alphas: [Double]? = nil
     ) -> NSAttributedString {
-        let baseFont = font(style.size, style.weight, style.rounded)
-        let rubyFont = font(style.size * style.rubyScale, .medium, style.rounded)
+        let baseFont = font(style.size, style.weight, style.rounded, style.systemOnly)
+        let rubyFont = font(style.size * style.rubyScale, .medium, style.rounded, style.systemOnly)
 
         // The framesetter measures the ruby: an annotated line reports a
         // taller box than the same text without it, and a wrapped line leaves
@@ -99,9 +100,9 @@ enum RubyAttributedString {
     }
 
     private static func font(
-        _ size: CGFloat, _ weight: PlatformFont.Weight, _ rounded: Bool
+        _ size: CGFloat, _ weight: PlatformFont.Weight, _ rounded: Bool, _ systemOnly: Bool
     ) -> PlatformFont {
-        if let custom = LyricFont.customPlatformFont(size: size, systemWeight: weight) { return custom }
+        if !systemOnly, let custom = LyricFont.customPlatformFont(size: size, systemWeight: weight) { return custom }
         let base = PlatformFont.systemFont(ofSize: size, weight: weight)
         guard rounded, let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
         #if os(macOS)
@@ -149,6 +150,7 @@ enum RubyAttributedString {
 /// asks the framesetter how tall the line will be at the proposed width, which
 /// keeps the view participating in normal SwiftUI sizing and wrapping.
 struct RubyText: View, Animatable {
+    @Environment(\.applePlayerSystemFont) private var systemOnly
     private var segments: [RubySegment]
     private var size: CGFloat
     private var weight: Font.Weight
@@ -202,7 +204,7 @@ struct RubyText: View, Animatable {
             rubyColor: PlatformColor(rubyColor),
             rubyScale: rubyScale,
             alignment: alignment,
-            rounded: rounded
+            rounded: rounded, systemOnly: systemOnly
         )
         let attributed = RubyAttributedString.make(segments, style: style, alphas: alphas)
 

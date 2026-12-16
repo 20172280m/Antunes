@@ -1191,10 +1191,15 @@ struct NowPlayingView: View {
     private var trackMetaView: some View {
         VStack(spacing: 5) {
             HStack(spacing: 8) {
-                Text(player.currentTrack?.name ?? "")
-                    .font(.system(size: 21, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+                MarqueeText(
+                    text: player.currentTrack?.name ?? "",
+                    fontSize: 21,
+                    fontWeight: .bold,
+                    tint: PlatformColor.white,
+                    hugsText: true
+                )
+                .frame(height: 25)
+                .layoutPriority(1)
                 if player.currentTrack?.fee == 1 {
                     VIPBadge()
                 }
@@ -1239,6 +1244,8 @@ struct NowPlayingView: View {
                     track: track,
                     font: .system(size: 13.5),
                     color: .white.opacity(0.65),
+                    scrolls: true,
+                    centerWhenFitting: true,
                     onOpenDestination: onOpenDestination
                 )
             }
@@ -1839,7 +1846,8 @@ private struct IOSImmersiveLyricsColumn: View {
                 LyricMainText(
                     line: line,
                     isActive: isActive,
-                    size: 22,
+                    // 以高亮时的实际宽度换行，非当前行只缩小，避免长句放大后超出边界。
+                    size: 22 * 1.12,
                     weight: isActive ? .bold : .semibold,
                     verbatim: isVisible && settings.verbatimLyrics,
                     alignment: settings.lyricsAlignment.nsTextAlignment,
@@ -1856,7 +1864,8 @@ private struct IOSImmersiveLyricsColumn: View {
             .frame(maxWidth: .infinity, alignment: settings.lyricsAlignment.frameAlignment)
             .contentShape(Rectangle())
             .opacity(settings.playerFlowInk && !isActive && !isUserScrolling ? 0.78 : 1)
-            .scaleEffect(isActive ? 1.12 : 1.0, anchor: settings.lyricsAlignment.scaleAnchor)
+            .fixedSize(horizontal: false, vertical: true)
+            .scaleEffect(isActive ? 1.0 : 1.0 / 1.12, anchor: settings.lyricsAlignment.scaleAnchor)
         }
         .buttonStyle(.plain)
         .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.36), value: isActive)
@@ -1946,10 +1955,15 @@ private struct CompactTrackHeader: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(player.currentTrack?.name ?? "")
-                        .font(.headline.weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                    MarqueeText(
+                        text: player.currentTrack?.name ?? "",
+                        fontSize: 17,
+                        fontWeight: .bold,
+                        tint: PlatformColor.white,
+                        hugsText: true
+                    )
+                    .frame(height: 21)
+                    .layoutPriority(1)
                     if player.currentTrack?.fee == 1 {
                         VIPBadge()
                     }
@@ -1959,6 +1973,7 @@ private struct CompactTrackHeader: View {
                         track: track,
                         font: .subheadline,
                         color: .white.opacity(0.62),
+                        scrolls: true,
                         onOpenDestination: onOpenDestination
                     )
                 }
@@ -2241,6 +2256,7 @@ private struct CompactVolumeButtonAnchorKey: PreferenceKey {
 private struct CompactSecondaryControls: View {
     @Environment(\.playerBackdropInk) private var backdropInk
     @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var settings: SettingsManager
 
     // 与歌词共用封面明暗判定，选中时保留平台强调色。
     private var lightBackdrop: Bool { backdropInk == Color.black }
@@ -2253,28 +2269,135 @@ private struct CompactSecondaryControls: View {
     let onToggleQueue: () -> Void
     let onOpenComments: () -> Void
     let onOpenSoundEffects: () -> Void
+    @State private var showAddToPlaylist = false
+
+    private var actions: [PlayerBottomAction] { settings.playerBottomActions }
 
     var body: some View {
-        // 底部只留三个：歌词 / 评论区 / 播放队列。
-        // 其余入口（音效、播放模式、音量、睡眠定时、AirPlay）在右上角「⋯」菜单里。
+        // 底部常用按钮由“设置 → 播放器 → 底部常用功能管理”定制，2...5 个。
         HStack(spacing: 0) {
+            ForEach(actions) { action in
+                control(for: action)
+            }
+        }
+        .addToPlaylistPicker(isPresented: $showAddToPlaylist) {
+            player.currentTrack.map { AddToPlaylistSheet(track: $0) }
+        }
+    }
+
+    @ViewBuilder
+    private func control(for action: PlayerBottomAction) -> some View {
+        switch action {
+        case .lyrics:
             secondaryButton(
                 icon: showsLyrics && !showsQueue ? "quote.bubble.fill" : "quote.bubble",
                 label: showsLyrics ? "显示封面" : "显示歌词",
-                isActive: showsLyrics && !showsQueue
+                isActive: showsLyrics && !showsQueue,
+                identifier: "lyrics"
             ) { onToggleLyrics() }
 
-            secondaryButton(
-                icon: "text.bubble",
-                label: "评论区"
-            ) { onOpenComments() }
+        case .comments:
+            secondaryButton(icon: "text.bubble", label: "查看评论", identifier: "comments") {
+                onOpenComments()
+            }
 
+        case .queue:
             secondaryButton(
                 icon: "list.bullet",
-                label: showsQueue ? "关闭播放队列" : "显示播放队列",
-                isActive: showsQueue
+                label: showsQueue ? "关闭播放列表" : "播放列表",
+                isActive: showsQueue,
+                identifier: "queue"
             ) { onToggleQueue() }
+
+        case .source:
+            glassMenuLabel {
+                PlaybackSourceMenu()
+            }
+            .accessibilityIdentifier("nowPlayingBottom-source")
+
+        case .playNext:
+            secondaryButton(
+                icon: "text.line.first.and.arrowtriangle.forward",
+                label: "下一首播放",
+                identifier: "playNext"
+            ) {
+                guard let track = player.currentTrack else { return }
+                player.addToPlayNext(track)
+            }
+            .disabled(player.currentTrack == nil)
+
+        case .addToPlaylist:
+            secondaryButton(icon: "music.note.list", label: "加入歌单", identifier: "addToPlaylist") {
+                guard player.currentTrack != nil else { return }
+                showAddToPlaylist = true
+            }
+            .disabled(player.currentTrack == nil)
+
+        case .soundEffects:
+            secondaryButton(icon: "waveform", label: "音效", identifier: "soundEffects") {
+                onOpenSoundEffects()
+            }
+
+        case .playMode:
+            secondaryMenu(
+                icon: currentPlayModeIcon,
+                label: "播放方式",
+                identifier: "playMode"
+            ) {
+                Button {
+                    player.applyPlaybackMode(.shuffle)
+                } label: {
+                    if player.repeatMode != .one && player.shuffleEnabled {
+                        Label("随机播放", systemImage: "checkmark")
+                    } else {
+                        Label("随机播放", systemImage: "shuffle")
+                    }
+                }
+                Button {
+                    player.applyPlaybackMode(.loopAll)
+                } label: {
+                    if player.repeatMode != .one && !player.shuffleEnabled {
+                        Label("列表循环", systemImage: "checkmark")
+                    } else {
+                        Label("列表循环", systemImage: "repeat")
+                    }
+                }
+                Button {
+                    player.applyPlaybackMode(.loopOne)
+                } label: {
+                    if player.repeatMode == .one {
+                        Label("单曲循环", systemImage: "checkmark")
+                    } else {
+                        Label("单曲循环", systemImage: "repeat.1")
+                    }
+                }
+            }
+
+        case .sleep:
+            glassMenuLabel {
+                SleepTimerMenu(player: player)
+            }
+            .accessibilityIdentifier("nowPlayingBottom-sleep")
+
+        case .download:
+            if let track = player.currentTrack {
+                secondaryMenu(
+                    icon: "arrow.down.circle",
+                    label: "下载",
+                    identifier: "download"
+                ) {
+                    TrackDownloadActions(track: track, showsIcons: true)
+                }
+            } else {
+                secondaryButton(icon: "arrow.down.circle", label: "下载", identifier: "download") {}
+                    .disabled(true)
+            }
         }
+    }
+
+    private var currentPlayModeIcon: String {
+        if player.repeatMode == .one { return "repeat.1" }
+        return player.shuffleEnabled ? "shuffle" : "repeat"
     }
 
     private var volumeIcon: String {
@@ -2286,8 +2409,9 @@ private struct CompactSecondaryControls: View {
 
     private func secondaryButton(
         icon: String,
-        label: LocalizedStringKey,
+        label: String,
         isActive: Bool = false,
+        identifier: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -2300,8 +2424,41 @@ private struct CompactSecondaryControls: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.pressable)
-        .accessibilityLabel(label)
+        .accessibilityLabel(Text(label))
         .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityIdentifier("nowPlayingBottom-\(identifier)")
+    }
+
+    private func secondaryMenu<Content: View>(
+        icon: String,
+        label: String,
+        identifier: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Menu {
+            content()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(buttonInk)
+                .frame(width: 50, height: 50)
+                .compatGlass(interactive: true, in: Circle())
+                .environment(\.colorScheme, lightBackdrop ? .light : .dark)
+                .frame(maxWidth: .infinity)
+        }
+        .accessibilityLabel(Text(label))
+        .accessibilityIdentifier("nowPlayingBottom-\(identifier)")
+    }
+
+    private func glassMenuLabel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .labelStyle(.iconOnly)
+            .font(.system(size: 20, weight: .medium))
+            .foregroundStyle(buttonInk)
+            .frame(width: 50, height: 50)
+            .compatGlass(interactive: true, in: Circle())
+            .environment(\.colorScheme, lightBackdrop ? .light : .dark)
+            .frame(maxWidth: .infinity)
     }
 }
 
@@ -2769,10 +2926,15 @@ private struct MinimalTrackInfoRow: View {
     ) -> some View {
         VStack(alignment: alignment, spacing: 4) {
             HStack(spacing: 6) {
-                Text(player.currentTrack?.name ?? "")
-                    .font(.body.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+                MarqueeText(
+                    text: player.currentTrack?.name ?? "",
+                    fontSize: 17,
+                    fontWeight: .bold,
+                    tint: PlatformColor.white,
+                    hugsText: true
+                )
+                .frame(height: 21)
+                .layoutPriority(1)
                 if player.currentTrack?.fee == 1 {
                     VIPBadge()
                 }
@@ -2782,6 +2944,8 @@ private struct MinimalTrackInfoRow: View {
                     track: track,
                     font: .footnote,
                     color: .white.opacity(0.62),
+                    scrolls: true,
+                    centerWhenFitting: textAlignment == .center,
                     onOpenDestination: onOpenDestination
                 )
             }
@@ -3393,7 +3557,7 @@ private struct NowPlayingSeekControl: View {
                     .frame(height: trackHeight)
                 Capsule()
                     .fill(.white)
-                    .frame(width: max(trackHeight, width * fraction), height: trackHeight)
+                    .frame(width: fraction > 0 ? max(trackHeight, width * fraction) : 0, height: trackHeight)
                 Circle()
                     .fill(.white)
                     .frame(width: thumbDiameter, height: thumbDiameter)

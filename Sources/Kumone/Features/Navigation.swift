@@ -163,6 +163,7 @@ enum Destination: Hashable {
     case daily
     case localPlaylists
     case localPlaylist(String)
+    case allPlatformLiked
     case toplists
     case recents
     case collections
@@ -234,6 +235,8 @@ struct DestinationsModifier: ViewModifier {
                     LocalPlaylistsListView()
                 case .localPlaylist(let id):
                     LocalPlaylistDetailView(playlistID: id)
+                case .allPlatformLiked:
+                    AllPlatformLikedView()
                 case .recommendationSongs(let platform, let roaming):
                     DailySongsView(platform: platform, roaming: roaming)
                 case .toplists:

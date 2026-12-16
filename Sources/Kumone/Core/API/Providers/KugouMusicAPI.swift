@@ -2067,7 +2067,7 @@ final class KugouMusicAPI {
         }
         let params = [
             "mixsongid": commentID,
-            "special_id": commentID,
+            "ver": "6",
             "need_show_image": "1",
             "p": "\(max(page, 1))",
             "pagesize": "\(min(max(limit, 1), 30))",
@@ -2091,6 +2091,10 @@ final class KugouMusicAPI {
         }
         if parsed.comments.isEmpty, let legacy = try? await legacyCommentJSON(childrenID: commentID, page: page, limit: limit) {
             parsed = Self.parseComments(json: legacy, page: page, songName: commentID)
+        }
+        if parsed.comments.isEmpty, let hash, !hash.isEmpty, !mixSongID.isEmpty,
+           let alternate = try? await commentAudioID(hash: hash), alternate != commentID {
+            return try await comments(mixSongID: alternate, hash: nil, page: page, limit: limit)
         }
         return parsed
     }
@@ -2161,15 +2165,38 @@ final class KugouMusicAPI {
         guard let url = components.url else { return nil }
         let mid = KugouMusicAuth.shared.mid
         let json = try await getJSON(url, ua: Self.browserUA, headers: ["Cookie": "kg_mid=\(mid)"])
-        let value = Self.deepString(json, names: ["album_audio_id", "audio_id", "mixsongid", "songid", "id"])
+        let data = json["data"] as? [String: Any] ?? json
+        var value = ""
+        for key in ["mixsongid", "album_audio_id", "audio_id", "songid"] {
+            let candidate = Self.string(data[key])
+            if (Int64(candidate) ?? 0) > 0 {
+                value = candidate
+                break
+            }
+        }
         return value.isEmpty || value == "0" ? nil : value
     }
 
     private static func parseComments(json: [String: Any], page: Int, songName: String) -> KugouCommentPage {
-        let rows = Self.deepArrays(
-            json,
-            names: ["weightlist", "commentlist", "comments", "list", "comment", "hot_comment", "hot_comments"]
-        )
+        // 只解析评论列表，避免把更长的分类或热词数组当成评论。
+        var rows: [[String: Any]] = []
+        func collect(_ value: Any, depth: Int = 0) {
+            guard depth < 7 else { return }
+            if let object = value as? [String: Any] {
+                if object["content"] != nil || object["comment_content"] != nil || object["commentContent"] != nil ||
+                    (object["text"] != nil && object["commentid"] != nil) {
+                    rows.append(object)
+                    return
+                }
+                for name in ["data", "info", "weightlist", "commentlist", "comments", "list", "comment",
+                             "hot_comment", "hot_comments", "result", "comment_list", "commentList", "items"] {
+                    if let child = object[name] { collect(child, depth: depth + 1) }
+                }
+            } else if let array = value as? [Any] {
+                for child in array { collect(child, depth: depth + 1) }
+            }
+        }
+        collect(json)
         var seen = Set<Int>()
         let comments = rows.compactMap { raw -> ProviderSongComment? in
             let rawID = Self.string(raw["commentid"] ?? raw["comment_id"] ?? raw["id"] ?? raw["cid"])

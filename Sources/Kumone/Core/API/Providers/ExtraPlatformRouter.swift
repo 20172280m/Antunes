@@ -992,9 +992,9 @@ final class ExtraPlatformRouter {
             }
         case .kugou:
             let pageNum = offset / max(1, limit) + 1
-            let commentTargetID = [item.kugouAlbumAudioId, item.kugouMixSongID]
+            let commentTargetID = [item.kugouMixSongID, item.kugouAlbumAudioId]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { !$0.isEmpty && $0 != "0" } ?? ""
+                .first { (Int64($0) ?? 0) > 0 } ?? ""
             let page = try await KugouMusicAPI.shared.comments(mixSongID: commentTargetID, hash: item.kugouHash, page: pageNum, limit: limit)
             try MusicProviderContext.shared.check(ticket)
             let mapped: [[String: Any]] = page.comments.map { c in

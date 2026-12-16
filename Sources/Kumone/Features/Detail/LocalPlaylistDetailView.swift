@@ -2,7 +2,12 @@ import SwiftUI
 
 struct LocalPlaylistsListView: View {
     @ObservedObject private var store = LocalPlaylistStore.shared
+    @ObservedObject private var allLikedModel = AllPlatformLikedModel.shared
+    @EnvironmentObject private var account: AccountStore
+    @ObservedObject private var qqAuth = QQMusicAuth.shared
+    @ObservedObject private var extraAuth = ExtraPlatformAuthStore.shared
     @AppStorage("libraryShowsCreatedPlaylists") private var showsCreated = true
+    @AppStorage("allLikedInCreated") private var allLikedInCreated = false
     private var visiblePlaylists: [LocalPlaylist] {
         #if os(iOS)
         store.playlists.filter { !showsCreated || $0.inCreated != true }
@@ -10,11 +15,76 @@ struct LocalPlaylistsListView: View {
         store.playlists
         #endif
     }
+    private var showAllLikedInLocal: Bool {
+        #if os(iOS)
+        !allLikedInCreated || !showsCreated
+        #else
+        true
+        #endif
+    }
     @State private var showNewAlert = false
     @State private var newName = ""
 
     var body: some View {
         List {
+            if showAllLikedInLocal {
+                Section {
+                    HStack(spacing: 8) {
+                        NavigationLink(value: Destination.allPlatformLiked) {
+                            HStack(spacing: 12) {
+                                Group {
+                                    if let url = allLikedModel.rowCoverURL {
+                                        CachedAsyncImage(url: url, animated: false) {
+                                            ZStack {
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .fill(Color.pink.opacity(0.14))
+                                                Image(systemName: "heart.fill")
+                                                    .font(.system(size: 18))
+                                                    .foregroundStyle(.pink)
+                                            }
+                                        }
+                                    } else {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(Color.pink.opacity(0.14))
+                                            Image(systemName: "heart.fill")
+                                                .font(.system(size: 18))
+                                                .foregroundStyle(.pink)
+                                        }
+                                    }
+                                }
+                                .frame(width: 44, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("全平台收藏")
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Text("本地聚合 · 自动汇总各平台收藏")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            toggleAllLikedCreated()
+                        } label: {
+                            Text(allLikedInCreated ? "移回本地" : "移到创建")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Theme.accent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Theme.accent.opacity(0.12), in: Capsule())
+                                .fixedSize()
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(allLikedInCreated ? "将全平台收藏移回本地聚合" : "将全平台收藏移到创建的歌单")
+                    }
+                }
+            }
             if visiblePlaylists.isEmpty {
                 Section {
                     Button {
@@ -28,32 +98,50 @@ struct LocalPlaylistsListView: View {
                 }
             } else {
                 ForEach(visiblePlaylists) { lp in
-                    NavigationLink(value: Destination.localPlaylist(lp.id)) {
-                        HStack(spacing: 12) {
-                            Group {
-                                if let url = lp.coverURL {
-                                    CachedAsyncImage(url: url.absoluteString.resizedImageURL(120), animated: false)
-                                } else {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(Theme.accent.opacity(0.14))
-                                        Image(systemName: "square.stack.3d.up.fill")
-                                            .font(.system(size: 16))
-                                            .foregroundStyle(Theme.accent)
+                    HStack(spacing: 8) {
+                        NavigationLink(value: Destination.localPlaylist(lp.id)) {
+                            HStack(spacing: 12) {
+                                Group {
+                                    if let url = lp.coverURL {
+                                        CachedAsyncImage(url: url.absoluteString.resizedImageURL(120), animated: false)
+                                    } else {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(Theme.accent.opacity(0.14))
+                                            Image(systemName: "square.stack.3d.up.fill")
+                                                .font(.system(size: 16))
+                                                .foregroundStyle(Theme.accent)
+                                        }
                                     }
                                 }
+                                .frame(width: 44, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(lp.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    Text("本地聚合 · \(lp.entries.count) 首")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
                             }
-                            .frame(width: 44, height: 44)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(lp.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .lineLimit(1)
-                                Text("本地聚合 · \(lp.entries.count) 首")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        Button {
+                            toggleCreated(lp)
+                        } label: {
+                            Text(lp.inCreated == true ? "移回本地" : "移到创建")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Theme.accent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Theme.accent.opacity(0.12), in: Capsule())
+                                .fixedSize()
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(lp.inCreated == true ? "将歌单移回本地聚合" : "将歌单移到创建的歌单")
                     }
                 }
             }
@@ -62,6 +150,7 @@ struct LocalPlaylistsListView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .task { allLikedModel.load() }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -84,6 +173,35 @@ struct LocalPlaylistsListView: View {
                 ToastCenter.shared.show("已创建本地聚合歌单「\(created.name)」")
             }
         }
+    }
+
+    private func toggleCreated(_ lp: LocalPlaylist) {
+        let target = lp.inCreated != true
+        store.setInCreated(id: lp.id, inCreated: target)
+        if target {
+            PlaylistOrderStore.moveToFront("local:\(lp.id)", for: createdOrderPlatform)
+            ToastCenter.shared.show(showsCreated ? "已移到创建的歌单，可在该分组排序" : "已移动，请在设置中展示创建的歌单")
+        } else {
+            ToastCenter.shared.show("已移回本地聚合")
+        }
+    }
+
+    private func toggleAllLikedCreated() {
+        allLikedInCreated.toggle()
+        if allLikedInCreated {
+            PlaylistOrderStore.moveToFront("local:all-platform-liked", for: createdOrderPlatform)
+            ToastCenter.shared.show(showsCreated ? "已移到创建的歌单，可在该分组排序" : "已移动，请在设置中展示创建的歌单")
+        } else {
+            ToastCenter.shared.show("已移回本地聚合")
+        }
+    }
+
+    /// 与「我的」页创建分组和排序面板使用的平台键保持一致。
+    private var createdOrderPlatform: String {
+        if account.hasAuthCookie { return "netease" }
+        if qqAuth.isLoggedIn { return "qq" }
+        if extraAuth.isLoggedIn { return "netease" }
+        return "guest"
     }
 }
 
@@ -386,6 +504,7 @@ struct LocalPlaylistDetailView: View {
                 actionTools(playlist: playlist, tracks: tracks)
                     .padding(.horizontal, 16)
                 trackRows(tracks: tracks, filtered: filtered)
+                PlayerClearanceSpacer()
             }
             .padding(.bottom, 24)
         }

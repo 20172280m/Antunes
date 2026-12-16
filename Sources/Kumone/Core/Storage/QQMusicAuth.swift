@@ -1557,8 +1557,8 @@ final class QQMusicAuth: ObservableObject {
         return []
     }
 
-    func fetchDailyTracks() async -> [Track] {
-        if let cached = cachedDailyTracks(), !cached.isEmpty {
+    func fetchDailyTracks(force: Bool = false) async -> [Track] {
+        if !force, let cached = cachedDailyTracks(), !cached.isEmpty {
             return cached
         }
         let scope = homeAccountUin
@@ -4168,6 +4168,33 @@ extension QQMusicAuth {
               let cd = cdlist.first,
               let songs = cd["songlist"] as? [[String: Any]] else { return [] }
         return songs.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset, register: false) }
+    }
+
+    /// 用该账号自己的票据读取「我喜欢」歌单，供全平台收藏聚合使用。
+    /// Web 创建列表不一定带出「我喜欢」；优先从 App 的 PlaylistBaseRead 查 dirid=201，
+    /// 与 Android 的 allAccountLiked 保持一致，找不到时再回退到约定的 201。
+    func likedPlaylistTracks(credentials: [String: String], uin: String) async -> [Track]? {
+        guard !uin.isEmpty, !credentials.isEmpty else { return nil }
+        let likedNames: Set<String> = ["我喜欢", "我的喜欢", "我喜欢的音乐", "喜欢的音乐"]
+        var likedID = "201"
+        if let base = await Self.postAppMusicu(
+            module: "music.musicasset.PlaylistBaseRead",
+            method: "GetPlaylistByUin",
+            param: ["uin": uin],
+            uin: uin,
+            cookies: credentials
+        ), let rawRows = base["v_playlist"] as? [[String: Any]] {
+            let rows = Self.playlistRows(from: rawRows)
+            if let liked = rows.first(where: { $0.dirid == 201 || likedNames.contains($0.name) }) {
+                likedID = liked.id
+            }
+        }
+        let tracks = await playlistTracks(dissid: likedID, credentials: credentials, uin: uin)
+        if !tracks.isEmpty { return tracks }
+        let header = Self.playlistCookieHeader(credentials)
+        return await fetchPlaylistDetailViaMusicu(
+            dissid: likedID, uin: uin, cookies: credentials, header: header
+        ).tracks
     }
 
     /// Web 端个人主页的「我创建的歌单」，只要 cookie 就能读，不看激活会话。

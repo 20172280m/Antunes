@@ -258,6 +258,23 @@ public class MainActivity extends Activity {
             return empty(404);
         }
     }
+    /** 汇总所有已登录账号的「我喜欢的音乐」；单个平台异常时保留其他平台结果。 */
+    private JSONArray allPlatformLiked(){
+        JSONArray out=new JSONArray();
+        try{
+            JSONArray rows=api.allAccountLiked();
+            if(rows!=null)for(int i=0;i<rows.length();i++)out.put(rows.get(i));
+        }catch(Throwable e){try{out.put(new JSONObject().put("platform","netease").put("accountId","").put("error",e.getMessage()==null?"网易云收藏同步失败":e.getMessage()));}catch(JSONException ignored){}}
+        try{
+            JSONArray rows=qqAuth.allAccountLiked();
+            if(rows!=null)for(int i=0;i<rows.length();i++)out.put(rows.get(i));
+        }catch(Throwable e){try{out.put(new JSONObject().put("platform","qq").put("accountId","").put("error",e.getMessage()==null?"QQ 音乐收藏同步失败":e.getMessage()));}catch(JSONException ignored){}}
+        try{
+            JSONArray rows=extraAuth.allAccountLiked();
+            if(rows!=null)for(int i=0;i<rows.length();i++)out.put(rows.get(i));
+        }catch(Throwable e){try{out.put(new JSONObject().put("platform","extra").put("accountId","").put("error",e.getMessage()==null?"其他平台收藏同步失败":e.getMessage()));}catch(JSONException ignored){}}
+        return out;
+    }
     private void reply(String id,Object data,String error){
         try{JSONObject result=new JSONObject().put("id",id).put("data",data==null?JSONObject.NULL:data).put("error",error==null?JSONObject.NULL:error);evaluate("window.dispatchEvent(new CustomEvent('native-reply',{detail:"+result+"}));");}catch(JSONException ignored){}
     }
@@ -608,6 +625,7 @@ public class MainActivity extends Activity {
                     case "extraRecordRecent":{final JSONObject rt=a.optJSONObject("track");if(rt!=null)new Thread(()->extraAuth.reportRecentPlay(rt)).start();result=new JSONObject().put("ok",true);break;}
                     case "extraCloud":result=extraAuth.fetchCloud();break;
                     case "extraLibrary":result=extraAuth.fetchLibrary();break;
+                    case "allPlatformLiked":result=allPlatformLiked();break;
                     case "extraEntityTracks":result=extraAuth.entityTracks(a.getString("platform"),a.getString("kind"),a.getString("id"));break;
                     case "extraSearch":result=extraAuth.search(a.getString("query"),a.optInt("type",1),a.optInt("limit",30),a.optString("platform",""));break;
                     case "hotSearch":{

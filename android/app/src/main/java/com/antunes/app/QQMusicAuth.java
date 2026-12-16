@@ -1392,6 +1392,59 @@ final class QQMusicAuth {
             .put("collectedPlaylists", buckets.collected);
     }
 
+    /** 所有已保存 QQ 账号的「我喜欢的音乐」，逐个使用账号自己的凭证读取。 */
+    JSONArray allAccountLiked() throws Exception {
+        JSONArray records = new JSONArray();
+        synchronized (this) {
+            for (int i = 0; i < savedAccounts.length(); i++) {
+                JSONObject rec = savedAccounts.optJSONObject(i);
+                if (rec != null) records.put(new JSONObject(rec.toString()));
+            }
+        }
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < records.length(); i++) {
+            JSONObject rec = records.optJSONObject(i);
+            if (rec == null) continue;
+            String uin = rec.optString("uin", "");
+            if (uin.isEmpty()) continue;
+            JSONObject item = new JSONObject()
+                .put("platform", "qq")
+                .put("accountId", uin)
+                .put("nickname", rec.optString("nickname", ""))
+                .put("avatarUrl", rec.optString("avatarUrl", ""));
+            try {
+                JSONObject cookies = rec.optJSONObject("cookies");
+                if (cookies == null || !hasCredential(cookies)) throw new IOException("账号登录已失效，请重新登录");
+                String likedId = "";
+                if (uin.matches("[0-9]+")) {
+                    JSONObject baseData = postAppMusicu(
+                        "music.musicasset.PlaylistBaseRead", "GetPlaylistByUin",
+                        new JSONObject().put("uin", uin), uin, cookies);
+                    JSONArray baseRows = baseData != null ? baseData.optJSONArray("v_playlist") : null;
+                    if (baseRows != null) {
+                        LibraryBuckets buckets = new LibraryBuckets(uin);
+                        for (int j = 0; j < baseRows.length(); j++) {
+                            appendLibraryItem(buckets, baseRows.optJSONObject(j), true);
+                        }
+                        if (buckets.likedPlaylist != null) likedId = buckets.likedPlaylist.optString("id", "");
+                    }
+                }
+                if (likedId.isEmpty()) likedId = "201";
+                JSONObject detail = fetchPlaylistDetail(likedId, uin, false);
+                JSONObject playlist = detail.optJSONObject("playlist");
+                JSONArray tracks = playlist != null ? playlist.optJSONArray("tracks") : null;
+                item.put("playlistId", likedId);
+                item.put("playlistName", "我喜欢的音乐");
+                item.put("tracks", tracks == null ? new JSONArray() : tracks);
+            } catch (Exception error) {
+                String message = error.getMessage();
+                item.put("error", message == null || message.isEmpty() ? "QQ 音乐收藏同步失败" : message);
+            }
+            out.put(item);
+        }
+        return out;
+    }
+
     /** 可参与「展示其他已登录账号的歌单」的 QQ 账号清单（不含当前激活 uin）。 */
     synchronized JSONArray otherAccountScopes() throws Exception {
         JSONArray out = new JSONArray();
@@ -2649,7 +2702,11 @@ final class QQMusicAuth {
         String url = "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg?format=json&cid=205360772&reqtype=2&biztype=1&topid="
             + songId + "&cmd=8&needmusiccrit=0&pagenum=" + page + "&pagesize=" + pageSize;
         JSONObject res = httpGetJson(url, cookieHeader, "https://y.qq.com/");
-        if (res == null) throw new IOException("QQ 音乐评论加载失败");
+        if (res == null || res.optInt("code", 0) != 0 || (!res.has("comment") && !res.has("hot_comment"))) {
+            res = httpGetJson(url, "", "https://y.qq.com/");
+        }
+        if (res == null || res.optInt("code", 0) != 0) throw new IOException("QQ 音乐评论加载失败");
+        if (res.optJSONObject("data") != null && !res.has("comment")) res = res.optJSONObject("data");
         JSONObject hotObj = res.optJSONObject("hot_comment");
         JSONObject comObj = res.optJSONObject("comment");
         JSONArray hot = page == 0 ? normalizeCommentList(hotObj != null ? hotObj.optJSONArray("commentlist") : null) : new JSONArray();
@@ -2669,7 +2726,7 @@ final class QQMusicAuth {
         for (int i = 0; i < list.length(); i++) {
             JSONObject c = list.optJSONObject(i);
             if (c == null) continue;
-            String content = unescapeHtml(c.optString("rootcommentcontent", "")).replaceAll("\\[em\\]e\\d+\\[/em\\]", "").trim();
+            String content = unescapeHtml(c.optString("rootcommentcontent", c.optString("commentcontent", c.optString("content", "")))).replaceAll("\\[em\\]e\\d+\\[/em\\]", "").trim();
             if (content.isEmpty()) continue;
             long sec = c.optLong("time", 0L);
             out.put(new JSONObject()

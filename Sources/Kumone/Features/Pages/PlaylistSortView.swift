@@ -29,7 +29,7 @@ struct PlaylistSortView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(playlist.name).font(.system(size: 14)).lineLimit(1)
-                                Text("\(playlist.trackCount) 首 · \(playlist.source ?? "自建")").font(.caption).foregroundStyle(.secondary)
+                                Text(playlist.subtitle ?? "\(playlist.trackCount) 首 · \(playlist.source ?? "自建")").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
                             Button { move(index, index - 1) } label: {
@@ -111,6 +111,7 @@ struct NamedPlaylist: Identifiable, Hashable {
     let name: String
     let trackCount: Int
     var source: String? = nil
+    var subtitle: String? = nil
     /// 同「我的」页一致的已处理封面地址；无封面时由两处的图片组件使用同一个占位。
     var coverURL: URL? = nil
 }

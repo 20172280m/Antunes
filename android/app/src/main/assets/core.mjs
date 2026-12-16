@@ -71,6 +71,8 @@ export function track(raw) {
   if (t.preferActiveOfficial === true) out.preferActiveOfficial = true;
   if (t.mid) out.mid = t.mid;
   if (t.mediaMid) out.mediaMid = t.mediaMid;
+  const mixID=t.kugouMixSongId||t.kugouMixSongID||t.MixSongID||t.mixsongid||t.mixSongId;
+  if(mixID)out.kugouMixSongId=String(mixID);
   if (t.kugouHash) out.kugouHash = t.kugouHash;
   if (t.kugouAlbumAudioId) out.kugouAlbumAudioId = t.kugouAlbumAudioId;
   if (t.kugouAlbumId) out.kugouAlbumId = t.kugouAlbumId;

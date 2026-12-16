@@ -6,6 +6,9 @@ struct NowPlayingTrackDestinationLinks: View {
     let track: Track
     let font: Font
     let color: Color
+    var showsAlbum: Bool = true
+    var scrolls: Bool = false
+    var centerWhenFitting: Bool = false
     let onOpenDestination: (Destination) -> Void
 
     private var artists: [ArtistRef] {
@@ -13,6 +16,14 @@ struct NowPlayingTrackDestinationLinks: View {
     }
 
     var body: some View {
+        if scrolls {
+            MarqueeRow(centered: centerWhenFitting) { links }
+        } else {
+            links
+        }
+    }
+
+    private var links: some View {
         HStack(spacing: 0) {
             if artists.isEmpty {
                 Text(track.artistNames)
@@ -33,7 +44,7 @@ struct NowPlayingTrackDestinationLinks: View {
                 }
             }
 
-            if track.album.id > 0 || track.qqAlbumMID != nil, !track.album.name.isEmpty {
+            if showsAlbum, track.album.id > 0 || track.qqAlbumMID != nil, !track.album.name.isEmpty {
                 if !track.artistNames.isEmpty {
                     Text(" — ")
                 }

@@ -9,6 +9,7 @@ import SwiftUI
 /// display frame while the song played. Lines with neither furigana nor a
 /// wipe stay a plain `Text`.
 struct LyricText: View {
+    @Environment(\.applePlayerSystemFont) private var systemOnly
     let line: LyricLine
     let size: CGFloat
     var weight: Font.Weight = .regular
@@ -89,7 +90,7 @@ struct LyricText: View {
             .accessibilityRepresentation { Text(line.text.isEmpty ? "♪" : line.text) }
         } else {
             Text(line.text.isEmpty ? "♪" : line.text)
-                .font(LyricFont.swiftUIFont(size: size, weight: weight, rounded: rounded))
+                .font(systemOnly ? .system(size: size, weight: weight) : LyricFont.swiftUIFont(size: size, weight: weight, rounded: rounded))
                 .foregroundStyle(resolvedColor)
         }
     }
@@ -104,5 +105,16 @@ private extension View {
         } else {
             self
         }
+    }
+}
+
+private struct ApplePlayerSystemFontKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var applePlayerSystemFont: Bool {
+        get { self[ApplePlayerSystemFontKey.self] }
+        set { self[ApplePlayerSystemFontKey.self] = newValue }
     }
 }

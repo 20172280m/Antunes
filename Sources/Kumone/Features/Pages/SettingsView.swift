@@ -44,6 +44,7 @@ struct SettingsSheet: View {
 struct SettingsView: View {
     @State private var searchText = ""
     @State private var expandedGroups: Set<String> = []
+    @State private var playbackSourcesInfoPresented = false
     #if os(iOS)
     @State private var wallpaperMenu = false
     @State private var wallpaperTarget: WallpaperTarget?
@@ -73,7 +74,6 @@ struct SettingsView: View {
     private var coverPreference = CollectionCoverPreference()
     #endif
     @AppStorage("tabBarShowsLabels") private var showsTabBarLabels = false
-    @AppStorage("librarySearchButton") private var librarySearchButton = true
     @AppStorage("bottomBarLyrics") private var bottomBarLyrics = true
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     #if os(iOS)
@@ -218,11 +218,17 @@ struct SettingsView: View {
             .overlay(alignment: .top) { SettingsToastOverlay() }
             .filePickerHost(fileImporter)
             .modifier(CustomSourcesPresenter(presentation: customSourcesPresentation))
+            .sheet(isPresented: $playbackSourcesInfoPresented) {
+                PlaybackSourcesInfoSheet(currentMode: playbackSources.mode)
+            }
         #else
         // Navigation lives in `SettingsSheet`, which observes no settings.
         settingsForm
             .filePickerHost(fileImporter)
             .modifier(CustomSourcesPresenter(presentation: customSourcesPresentation))
+            .sheet(isPresented: $playbackSourcesInfoPresented) {
+                PlaybackSourcesInfoSheet(currentMode: playbackSources.mode)
+            }
         #endif
     }
 
@@ -260,7 +266,7 @@ struct SettingsView: View {
     }
 
     private var matchesCustomSourcesSection: Bool { matchesSearch("自定义音源", "音源", "脚本", "导入") }
-    private var matchesHomeTabsGroup: Bool { matchesSearch("主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
+    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏歌词", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
     private var matchesLibraryRowsGroup: Bool { matchesSearch("我的音乐板块", "我喜欢的音乐", "每日推荐", "最近播放", "我的收藏", "我的下载", "音乐云盘", "听歌排行", "板块管理") }
     private var matchesLibraryPlaylistsGroup: Bool { matchesSearch("主页歌单展示", "展示创建的歌单", "展示收藏的歌单", "我喜欢的音乐显示在创建的歌单", "展示其他已登录账号的歌单", "板块管理") }
     private var matchesRecommendedSectionsGroup: Bool { matchesSearch("推荐页板块", "推荐歌单", "新碟上架", "排行榜", "推荐歌手", "听歌模式", "精选电台", "热播", "板块管理") }
@@ -272,23 +278,26 @@ struct SettingsView: View {
 
     private var matchesPortraitCoverRow: Bool { matchesSearch("竖屏歌单封面风格", "经典歌单封面", "渐变封面柔和", "渐变封面压暗", "外观") }
     private var matchesLandscapeCoverRow: Bool { matchesSearch("横屏歌单封面风格", "Cover Flow", "渐变封面流光", "外观") }
-    private var matchesMotionCoverRow: Bool { matchesSearch("动态封面", "Apple Music 网页", "外观") }
-    private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music", "播放器", "外观") }
+    private var matchesMotionCoverRow: Bool { matchesSearch("动态封面", "Apple Music 网页") }
+    private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
+    private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局") }
+    private var matchesPlayerSection: Bool {
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesAppleMusicPlayerRow || matchesBottomActionsRow
+    }
     private var matchesLibraryGlassRow: Bool { matchesSearch("我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
     private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
-    private var matchesAmbientRow: Bool { matchesSearch("主界面环境色", "背景色强度", "环境色", "外观") }
+    private var matchesAmbientRow: Bool { matchesSearch("平台主题色", "主界面环境色", "背景色强度", "环境色", "外观") }
     private var matchesBottomBarLyricsRow: Bool { matchesSearch("底栏歌词", "底栏歌词对齐", "外观") }
     private var matchesTabBarLabelsRow: Bool { matchesSearch("底栏文字", "外观") }
-    private var matchesLibrarySearchRow: Bool { matchesSearch("我的页搜索按钮", "外观") }
     private var matchesStartTabRow: Bool { matchesSearch("冷启动板块", "启动页", "外观") }
     private var matchesAppearanceThemeRow: Bool { matchesSearch("主题", "浅色", "深色", "跟随系统", "外观") }
     private var matchesAnnotationRow: Bool { matchesSearch("日文歌词读音", "罗马音", "假名", "外观") }
     private var matchesFontScaleRow: Bool { matchesSearch("全局字体大小", "字体大小", "缩放", "外观") }
     private var matchesMacAppearanceRows: Bool { matchesSearch("点击封面打开专辑", "显示歌词翻译", "逐字歌词", "卡拉OK", "桌面歌词", "外观") }
     private var matchesAppearanceSection: Bool {
-        matchesPortraitCoverRow || matchesLandscapeCoverRow || matchesMotionCoverRow || matchesAppleMusicPlayerRow
+        matchesPortraitCoverRow || matchesLandscapeCoverRow
             || matchesLibraryGlassRow || matchesWallpaperRow || matchesAmbientRow || matchesBottomBarLyricsRow
-            || matchesTabBarLabelsRow || matchesLibrarySearchRow || matchesStartTabRow || matchesAppearanceThemeRow
+            || matchesTabBarLabelsRow || matchesStartTabRow || matchesAppearanceThemeRow
             || matchesAnnotationRow || matchesFontScaleRow || matchesMacAppearanceRows
     }
 
@@ -304,7 +313,7 @@ struct SettingsView: View {
         #else
         let generalMatch = false
         #endif
-        return matchesPlaybackSection || matchesCustomSourcesSection || matchesSectionManagement
+        return matchesPlaybackSection || matchesCustomSourcesSection || matchesSectionManagement || matchesPlayerSection
             || matchesAppearanceSection || matchesStorageSection || generalMatch
             || matchesSyncSection || matchesAccountSection || matchesAboutSection
     }
@@ -761,10 +770,30 @@ struct SettingsView: View {
             if matchesPlaybackSection {
             Section {
                 if matchesSearch("播放与音效", "播放") || matchesPlaybackSourceRow {
-                Picker("播放来源", selection: playbackSourceMode) {
-                    ForEach(PlaybackSources.Mode.allCases, id: \.rawValue) { mode in
-                        Text(mode.title).tag(mode.rawValue)
+                HStack(spacing: 4) {
+                    Text("播放来源")
+                    Button {
+                        playbackSourcesInfoPresented = true
+                    } label: {
+                        Text("!")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 18, height: 18)
+                            .background(Circle().fill(Color.accentColor.opacity(0.14)))
+                            .padding(.horizontal, 4)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看全部播放来源说明")
+                    .accessibilityIdentifier("settingsPlaybackSourcesInfoButton")
+                    Spacer(minLength: 8)
+                    Picker("播放来源", selection: playbackSourceMode) {
+                        ForEach(PlaybackSources.Mode.allCases, id: \.rawValue) { mode in
+                            Text(mode.title).tag(mode.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
                 }
                 }
                 if matchesSearch("播放与音效", "播放") || matchesQualityRows {
@@ -834,13 +863,8 @@ struct SettingsView: View {
                 Text("播放")
                 #endif
             } footer: {
-                if playbackSources.mode == .custom {
-                    Text("选项来自已启用音源。所选档位不可用时逐档降低；播放与下载显示已确认的实际音质。")
-                } else if !qualityPlatforms.isEmpty {
-                    Text("音质选项：\(qualityPlatforms.compactMap { $0?.displayName }.joined(separator: "、"))。所选档位不可用时逐档降低。")
-                } else {
-                    Text("所选档位不可用时逐档降低。")
-                }
+                Text(playbackSources.mode.usageHint)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             #if os(iOS)
             .task(id: "\(account.activePlatform.rawValue)|\(playbackSources.mode.rawValue)") {
@@ -860,6 +884,9 @@ struct SettingsView: View {
             Section("板块管理") {
                 if matchesHomeTabsGroup {
                 DisclosureGroup("主页板块", isExpanded: groupExpanded("homeTabs")) {
+                    Toggle("底栏歌词", isOn: $bottomBarLyrics)
+                        .moveDisabled(true)
+                    Divider()
                     ForEach(orderedTabs, id: \.self) { tab in
                         sectionRow(tab)
                     }
@@ -960,6 +987,49 @@ struct SettingsView: View {
             }
             #endif
 
+            if matchesPlayerSection {
+            Section("播放器") {
+                if matchesSearch("播放器") || matchesMotionCoverRow {
+                Toggle(isOn: $settings.motionCoverEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("动态封面")
+                        Text("用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                }
+                if matchesSearch("播放器") || matchesAppleMusicPlayerRow {
+                Toggle(isOn: $settings.appleMusicPlayerEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Apple Music播放器")
+                        Text("开启后将播放页替换为 Apple Music 风格播放器，关闭则保留默认播放器")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                }
+                if matchesSearch("播放器") || matchesBottomActionsRow {
+                NavigationLink {
+                    PlayerBottomActionsSettingsView()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("底部常用功能管理")
+                            Text("仅作用于默认播放器，Apple Music播放器保持原生布局")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("\(settings.playerBottomActions.count) 个")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("playerBottomActionsSettingsLink")
+                }
+            }
+            }
+
             if matchesAppearanceSection {
             Section("外观") {
                 #if os(iOS)
@@ -973,26 +1043,6 @@ struct SettingsView: View {
                     Text("Cover Flow").tag("coverFlow")
                     collectionCoverOptions
                     Text("渐变封面流光").tag("gradientFlow")
-                }
-                }
-                if matchesMotionCoverRow {
-                Toggle(isOn: $settings.motionCoverEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("动态封面")
-                        Text("用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                }
-                if matchesAppleMusicPlayerRow {
-                Toggle(isOn: $settings.appleMusicPlayerEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Apple Music播放器")
-                        Text("开启后将播放页替换为 Apple Music 风格播放器，关闭则保留默认播放器")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
                 }
                 }
                 if matchesLibraryGlassRow {
@@ -1046,6 +1096,7 @@ struct SettingsView: View {
                 }
                 #endif
                 if matchesAmbientRow {
+                Toggle("平台主题色", isOn: $settings.platformColors)
                 Toggle("主界面环境色", isOn: $settings.showMainWindowAmbientBackground)
                 if settings.showMainWindowAmbientBackground {
                     VStack(alignment: .leading, spacing: 6) {
@@ -1071,14 +1122,8 @@ struct SettingsView: View {
                 }
                 }
                 #if os(iOS)
-                if matchesBottomBarLyricsRow {
-                Toggle("底栏歌词", isOn: $bottomBarLyrics)
-                }
                 if matchesTabBarLabelsRow {
                 Toggle("底栏文字", isOn: $showsTabBarLabels)
-                }
-                if matchesLibrarySearchRow {
-                Toggle("我的页搜索按钮", isOn: $librarySearchButton)
                 }
                 #endif
                 #if os(macOS)
@@ -1627,3 +1672,70 @@ struct SettingsWindowToolbar: NSViewRepresentable {
     }
 }
 #endif
+
+
+private struct PlaybackSourcesInfoSheet: View {
+    let currentMode: PlaybackSources.Mode
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    ForEach(PlaybackSources.Mode.allCases, id: \.rawValue) { mode in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text(mode.title)
+                                    .font(.headline)
+                                Spacer(minLength: 8)
+                                if mode == currentMode {
+                                    Text("当前使用")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                }
+                            }
+                            Text(mode.summary)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(alignment: .top, spacing: 8) {
+                                Text("适用人群")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(Color.orange)
+                                Text(mode.audienceHint)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("播放来源说明")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        #if os(iOS)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        #else
+        .frame(width: 520, height: 640)
+        #endif
+    }
+}

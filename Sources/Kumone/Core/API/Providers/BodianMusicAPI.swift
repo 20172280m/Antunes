@@ -374,11 +374,11 @@ final class BodianMusicAPI {
     /// Server pages may omit unavailable songs, so paging follows the requested
     /// page boundaries and stops on the reported total, not the row count.
     func allPages(_ path: String, extra: [(String, String)] = [], field: String, firstPage: Int,
-                          maxItems: Int = 2000) async throws -> [[String: Any]] {
+                          maxItems: Int = 2000, account: [String: String]? = nil) async throws -> [[String: Any]] {
         var rows: [[String: Any]] = []
         var page = firstPage
         while rows.count < maxItems {
-            let data = try await data(path, extra + [("pn", String(page)), ("rn", "100")])
+            let data = try await data(path, extra + [("pn", String(page)), ("rn", "100")], account: account)
             let batch = data["resultList"] as? [[String: Any]] ?? data[field] as? [[String: Any]] ?? []
             rows += batch
             let total = Self.int(data["total"])
@@ -389,11 +389,13 @@ final class BodianMusicAPI {
         return rows
     }
 
-    func playlistDetail(_ reference: BodianPlaylistReference) async throws -> (playlist: ProviderPlaylist?, songs: [ProviderSong]) {
+    func playlistDetail(_ reference: BodianPlaylistReference,
+                        account: [String: String]? = nil) async throws
+        -> (playlist: ProviderPlaylist?, songs: [ProviderSong]) {
         let id = reference.playlistID
-        async let info = data("service/playlist/info/\(id)", [("source", String(reference.source))])
+        async let info = data("service/playlist/info/\(id)", [("source", String(reference.source))], account: account)
         async let rows = allPages("service/playlist/\(id)/musicList", extra: [("source", String(reference.source))],
-                                  field: "list", firstPage: 1)
+                                  field: "list", firstPage: 1, account: account)
         let (metadata, tracks) = try await (try? info, rows)
         return (metadata.flatMap { Self.playlist($0, source: reference.source) }, tracks.compactMap(Self.song))
     }

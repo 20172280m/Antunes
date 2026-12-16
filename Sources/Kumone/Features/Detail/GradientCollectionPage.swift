@@ -40,6 +40,7 @@ struct CoverFlowSurfacePreference: PreferenceKey {
 /// Shared composition for playlist and album detail pages.
 struct GradientCollectionPage<Tools: View, Rows: View>: View {
     let width: CGFloat
+    let rowsProvideClearance: Bool
     let landscapeLeftWidth: CGFloat?
     let coverURL: URL?
     let style: CollectionGradientStyle
@@ -84,6 +85,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
     @MainActor
     init(
         width: CGFloat,
+        rowsProvideClearance: Bool = false,
         landscapeLeftWidth: CGFloat?,
         coverURL: URL?,
         style: CollectionGradientStyle,
@@ -108,6 +110,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         @ViewBuilder tools: @escaping () -> Tools,
         @ViewBuilder rows: @escaping () -> Rows
     ) {
+        self.rowsProvideClearance = rowsProvideClearance
         self.width = width
         self.landscapeLeftWidth = landscapeLeftWidth
         self.coverURL = coverURL
@@ -284,6 +287,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                         hero
                     }
                     collectionSongs
+                    if !rowsProvideClearance { PlayerClearanceSpacer() }
                 }
                 .ignoresSafeArea(.container, edges: .top)
             }

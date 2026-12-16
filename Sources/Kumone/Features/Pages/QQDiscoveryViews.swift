@@ -459,6 +459,7 @@ struct QQAlbumDetailView: View {
         if let gradientStyle = CollectionGradientStyle(rawValue: styleKey) {
             GradientCollectionPage(
                 width: size.width,
+                rowsProvideClearance: true,
                 landscapeLeftWidth: isLandscape ? heroWidth : nil,
                 coverURL: URL(string: album.coverURL),
                 style: gradientStyle,

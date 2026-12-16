@@ -24,7 +24,7 @@ enum Theme {
 
     /// Heart / favorite color: pink-red (#FF4D6D) in non-NetEase modes, Theme.accent in NetEase mode.
     static var heartColor: Color {
-        activePlatform == .netease ? accent : Color(red: 1.0, green: 77 / 255, blue: 109 / 255)
+        monochrome ? .primary : activePlatform == .netease ? accent : Color(red: 1.0, green: 77 / 255, blue: 109 / 255)
     }
 
     private static let neteaseAccent = Color(red: 0.925, green: 0.286, blue: 0.286) // #EC4949
@@ -136,7 +136,11 @@ enum Theme {
     private static let qqAccentLight = Color(red: 52 / 255, green: 211 / 255, blue: 130 / 255) // #34D382
 
     /// Platform accent per active signed-in platform.
+    private static var monochrome: Bool {
+        (UserDefaults.standard.object(forKey: "settings.platformColors") as? Bool) == false
+    }
     static var accent: Color {
+        if monochrome { return .primary }
         switch activePlatform {
         case .netease: return neteaseAccent
         case .qq: return qqAccent
@@ -147,6 +151,7 @@ enum Theme {
     }
 
     static var accentDeep: Color {
+        if monochrome { return .primary }
         switch activePlatform {
         case .netease: return neteaseAccentDeep
         case .qq: return qqAccentDeep
@@ -159,6 +164,7 @@ enum Theme {
     /// 某个平台自己的主题色（浅 → 深），用于「多平台推荐」板块标题的渐变。
     /// 与安卓 `app.css` 里 `:root[data-platform=…]` 的 `--accent-light/--accent-deep` 同源。
     static func brandColors(_ platform: MusicPlatform) -> [Color] {
+        if monochrome { return Array(repeating: Color.black, count: 2) }
         switch platform {
         case .netease: return [neteaseAccent, neteaseAccentDeep]
         case .qq: return [qqAccentLight, qqAccentDeep]
@@ -171,6 +177,7 @@ enum Theme {
     /// 折叠板块标题卡片的三段渐变（浅 → 主题色 → 收尾第二色相）。
     /// 与安卓 `app.css` 里 `.home-feed-head[data-platform=…]` 的 `--c1/--c2/--c3` 同一套值。
     static func brandCardColors(_ platform: MusicPlatform) -> [Color] {
+        if monochrome { return Array(repeating: Color.black, count: 3) }
         switch platform {
         case .netease: return [hex(0xFF7A6A), hex(0xEC4949), hex(0xC21F2A)]
         case .qq: return [hex(0x5BE08A), hex(0x2FB86A), hex(0xBFDC4F)]
@@ -191,6 +198,7 @@ enum Theme {
     }
 
     static var accentGradient: LinearGradient {
+        if monochrome { return LinearGradient(colors: [.black, .black], startPoint: .leading, endPoint: .trailing) }
         switch activePlatform {
         case .qq:
             return LinearGradient(colors: [qqAccentLight, qqAccentDeep], startPoint: .topLeading, endPoint: .bottomTrailing)

@@ -139,6 +139,7 @@ struct AppleMusicNowPlayingView: View {
         }
         .preferredColorScheme(.dark)
         .environment(\.playerBackdropInk, backdropInk)
+        .environment(\.applePlayerSystemFont, true)
         .soundEffectsPresentation(isPresented: $showSoundEffects, settings: settings)
         .addToPlaylistPicker(isPresented: $showAddToPlaylist) {
             player.currentTrack.map { AddToPlaylistSheet(track: $0) }
@@ -275,8 +276,10 @@ struct AppleMusicNowPlayingView: View {
                     .animation(AppleMusicMotion.header(presented: !showsArtwork, reduced: reduceMotion), value: showsArtwork)
 
                 inlinePanelContent(controlsCollapsed: controlsCollapsed, controlsHeight: controlsHeight)
-                    .environment(\.appleMusicLyricsInterface, usesLyricsInterface ? AppleMusicLyricsInterface(
+                    .environment(\.nowPlayingLyricsPresented, !showsArtwork)
+                    .environment(\.nowPlayingLyricsInterface, usesLyricsInterface ? NowPlayingLyricsInterface(
                         isVisible: !controlsCollapsed,
+                        bottomOverlayHeight: controlsHeight,
                         onVisibilityChange: { setControlsVisible($0) },
                         onInteraction: toggleControlsFromTap
                     ) : nil)
@@ -296,13 +299,16 @@ struct AppleMusicNowPlayingView: View {
                 let maxCover = max(0, min(width, available.size.height - controlsHeight - metadataHeight - 32))
                 VStack(spacing: 0) {
                     Button {
-                        if let album = player.currentTrack?.album,
-                           album.id != 0 || player.currentTrack?.qqAlbumMID != nil {
-                            openDestinationAndDismiss(player.currentTrack!.albumDestination)
+                        withAnimation(AppleMusicMotion.artwork(reduced: reduceMotion)) {
+                            activePanel = .lyrics
+                            showsLyrics = true
+                            controlsCollapsed = false
                         }
+                        restartIdleTimer()
                     } label: {
                         Color.clear
                             .frame(width: maxCover, height: maxCover)
+                            .contentShape(Rectangle())
                             .background {
                                 GeometryReader { g in
                                     Color.clear.preference(
@@ -450,22 +456,27 @@ struct AppleMusicNowPlayingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("返回封面")
 
-            trackMetadataRow(width: max(0, width - thumbSize - 12))
+            trackMetadataRow(width: max(0, width - thumbSize - 12), showsAlbum: activePanel != .lyrics)
         }
         .frame(width: width)
         .frame(minHeight: max(72, 56))
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func trackMetadataRow(width: CGFloat) -> some View {
+    private func trackMetadataRow(width: CGFloat, showsAlbum: Bool = true) -> some View {
         let actionsWidth: CGFloat = player.currentTrack == nil ? 0 : 88 + 16
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(player.currentTrack?.name ?? "")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                    MarqueeText(
+                        text: player.currentTrack?.name ?? "",
+                        fontSize: 20,
+                        fontWeight: .semibold,
+                        tint: PlatformColor.white,
+                        hugsText: true
+                    )
+                    .frame(height: 24)
+                    .layoutPriority(1)
                     if player.currentTrack?.fee == 1 {
                         VIPBadge()
                     }
@@ -475,6 +486,8 @@ struct AppleMusicNowPlayingView: View {
                         track: track,
                         font: .title3,
                         color: .white.opacity(0.62),
+                        showsAlbum: showsAlbum,
+                        scrolls: true,
                         onOpenDestination: openDestinationAndDismiss
                     )
                 }
@@ -517,22 +530,7 @@ struct AppleMusicNowPlayingView: View {
                 suppressLyricsTapUntil: $suppressLyricsTapUntil
             ) {
                 if let lyrics = player.lyrics, !lyrics.isEmpty {
-                    PlayerLyricsList(
-                        topInset: 96,
-                        bottomInset: max(180, controlsHeight + 32),
-                        horizontalPadding: 4,
-                        primaryColor: .white,
-                        secondaryColor: .white,
-                        activeSize: 25,
-                        idleSize: 21,
-                        annotationSize: 14,
-                        highlightColor: .white,
-                        inactiveOpacity: 0.45,
-                        idleRowOpacity: 0.78,
-                        isPlayerPage: true,
-                        activeAnchor: UnitPoint(x: 0.5, y: 0.30),
-                        bottomMaskOverlayHeight: controlsCollapsed ? 0 : controlsHeight
-                    )
+                    AppleMusicLyricsColumn(lyrics: lyrics).id(player.currentTrack?.id)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "quote.bubble")
@@ -620,8 +618,9 @@ struct AppleMusicNowPlayingView: View {
         HStack(spacing: 0) {
             AppleMusicPlaybackDeviceButton(showsName: true)
                 .layoutPriority(-1)
-            Spacer(minLength: 12)
+            Spacer(minLength: 8)
             HStack(spacing: 6) {
+                playbackModeButton
                 panelToggleButton(
                     icon: "text.bubble",
                     label: "歌曲评论",
@@ -666,6 +665,50 @@ struct AppleMusicNowPlayingView: View {
         }
     }
 
+    private var playbackModeButton: some View {
+        Menu {
+            Button {
+                player.applyPlaybackMode(.shuffle)
+                registerActivity()
+            } label: {
+                if player.repeatMode != .one && player.shuffleEnabled {
+                    Label("随机播放", systemImage: "checkmark")
+                } else {
+                    Label("随机播放", systemImage: "shuffle")
+                }
+            }
+            Button {
+                player.applyPlaybackMode(.loopAll)
+                registerActivity()
+            } label: {
+                if player.repeatMode != .one && !player.shuffleEnabled {
+                    Label("列表循环", systemImage: "checkmark")
+                } else {
+                    Label("列表循环", systemImage: "repeat")
+                }
+            }
+            Button {
+                player.applyPlaybackMode(.loopOne)
+                registerActivity()
+            } label: {
+                if player.repeatMode == .one {
+                    Label("单曲循环", systemImage: "checkmark")
+                } else {
+                    Label("单曲循环", systemImage: "repeat.1")
+                }
+            }
+        } label: {
+            Image(systemName: currentPlayModeIcon)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .tint(.white)
+        .accessibilityLabel("播放方式：\(currentPlayModeTitle)")
+    }
+
     private func panelToggleButton(
         icon: String,
         label: String,
@@ -698,10 +741,12 @@ struct AppleMusicNowPlayingView: View {
         return HStack(spacing: 28) {
             VStack(spacing: 14) {
                 Button {
-                    if let album = player.currentTrack?.album,
-                       album.id != 0 || player.currentTrack?.qqAlbumMID != nil {
-                        openDestinationAndDismiss(player.currentTrack!.albumDestination)
-                    }
+                    withAnimation(AppleMusicMotion.artwork(reduced: reduceMotion)) {
+                            activePanel = .lyrics
+                            showsLyrics = true
+                            controlsCollapsed = false
+                        }
+                        restartIdleTimer()
                 } label: {
                     AppleMusicPortraitArtwork(image: artworkImage, isArtworkPage: true, isPlaying: player.isPlaying)
                         .frame(width: coverSize, height: coverSize)
@@ -737,20 +782,7 @@ struct AppleMusicNowPlayingView: View {
                     switch activePanel {
                     case .lyrics:
                         if let lyrics = player.lyrics, !lyrics.isEmpty {
-                            PlayerLyricsList(
-                                topInset: 64,
-                                bottomInset: 100,
-                                horizontalPadding: 12,
-                                primaryColor: .white,
-                                secondaryColor: .white,
-                                activeSize: 25,
-                                idleSize: 20,
-                                annotationSize: 14,
-                                highlightColor: .white,
-                                inactiveOpacity: 0.45,
-                                idleRowOpacity: 0.78,
-                                isPlayerPage: true
-                            )
+                            AppleMusicLyricsColumn(lyrics: lyrics).id(player.currentTrack?.id)
                         } else {
                             Text("暂无歌词")
                                 .foregroundStyle(.white.opacity(0.5))
@@ -1384,7 +1416,7 @@ private struct AppleMusicSystemVolumeSlider: View {
         private func updateRail() {
             let value = CGFloat(trackedSlider?.value ?? AVAudioSession.sharedInstance().outputVolume)
             let clamped = min(max(value, 0), 1)
-            let w = max(rail.bounds.height, rail.bounds.width * clamped)
+            let w = clamped > 0 ? max(rail.bounds.height, rail.bounds.width * clamped) : 0
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             fillLayer.frame = CGRect(x: 0, y: 0, width: w, height: rail.bounds.height)

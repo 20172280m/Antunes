@@ -172,7 +172,6 @@ struct MobileUpdateSheet: View {
         .disabled(handingOff)
         .padding(24)
         .presentationDetents([.medium, .large])
-        .background(.regularMaterial)
         .task {
             guard release == nil else { return }
             do {

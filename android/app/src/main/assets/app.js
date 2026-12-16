@@ -3288,10 +3288,11 @@ function normalizeLibraryOrder(rawOrder,base){
 }
 function platformLibraryRows(){
   const ap=activePlatform();
-  if(ap==='netease'||ap==='kugou')return LIBRARY_ROWS;
+  if(ap==='netease')return LIBRARY_ROWS;
   if(ap==='qq')return LIBRARY_ROWS.filter(r=>r[0]!=='cloud');
-  if(ap==='bodian')return LIBRARY_ROWS.filter(r=>r[0]!=='cloud');
-  if(ap==='qishui')return LIBRARY_ROWS.filter(r=>r[0]!=='daily'&&r[0]!=='cloud');
+  if(ap==='kugou')return LIBRARY_ROWS.filter(r=>r[0]!=='collections');
+  if(ap==='bodian')return LIBRARY_ROWS.filter(r=>r[0]!=='collections'&&r[0]!=='cloud');
+  if(ap==='qishui')return LIBRARY_ROWS.filter(r=>r[0]!=='collections'&&r[0]!=='daily'&&r[0]!=='cloud');
   return LIBRARY_ROWS;
 }
 function libraryOrderedRows(){
@@ -3873,7 +3874,7 @@ async function collectionsPage(){
     if(!qqLibrary)await loadQQLibrary();
     const type=route.section||'playlists';
     const col=await cached('qq-collections',()=>native('qqCollections')).catch(()=>({albums:[],artists:[]}));
-    const chips=`<div class="chips">${button('歌单',()=>{route.section='playlists';render();},`chip ${type==='playlists'?'active':''}`)}${extra?'':button('专辑',()=>{route.section='albums';render();},`chip ${type==='albums'?'active':''}`)}${button('歌手',()=>{route.section='artists';render();},`chip ${type==='artists'?'active':''}`)}</div>`;
+    const chips=`<div class="chips">${button('歌单',()=>{route.section='playlists';render();},`chip ${type==='playlists'?'active':''}`)}${button('专辑',()=>{route.section='albums';render();},`chip ${type==='albums'?'active':''}`)}${button('歌手',()=>{route.section='artists';render();},`chip ${type==='artists'?'active':''}`)}</div>`;
     if(type==='albums'){
       const items=col?.albums||[];
       return header('我的收藏')+chips+(items.length?`<div class="grid">${items.map(x=>card({...x,platform:'qq'},'album')).join('')}</div>`:empty('还没有收藏专辑'));
@@ -3885,7 +3886,8 @@ async function collectionsPage(){
     const sub=qqLibrary?.collectedPlaylists||[];
     return header('我的收藏')+chips+(sub.length?`<div class="grid">${sub.map(x=>card({...x,platform:'qq'},'playlist')).join('')}</div>`:empty('还没有收藏歌单'));
   }
-  if(!loggedIn)return header('我的收藏')+loginPrompt();const type=route.section||'albums';const r=await api(type==='albums'?'/album/sublist':'/artist/sublist',{limit:500,offset:0,total:true});return header('我的收藏')+`<div class="chips">${extra?'':button('专辑',()=>{route.section='albums';render();},`chip ${type==='albums'?'active':''}`)}${button('歌手',()=>{route.section='artists';render();},`chip ${type==='artists'?'active':''}`)}</div>`+((r.data||[]).length?`<div class="grid">${r.data.map(x=>card(x,type==='albums'?'album':'artist')).join('')}</div>`:empty(type==='albums'?'还没有收藏专辑':'还没有关注歌手'));
+  if(isExtraMode())return header('我的收藏')+empty('当前平台暂不支持我的收藏','收藏的歌单可在“我的”页查看','star');
+  if(!loggedIn)return header('我的收藏')+loginPrompt();const type=route.section||'albums';const r=await api(type==='albums'?'/album/sublist':'/artist/sublist',{limit:500,offset:0,total:true});return header('我的收藏')+`<div class="chips">${button('专辑',()=>{route.section='albums';render();},`chip ${type==='albums'?'active':''}`)}${button('歌手',()=>{route.section='artists';render();},`chip ${type==='artists'?'active':''}`)}</div>`+((r.data||[]).length?`<div class="grid">${r.data.map(x=>card(x,type==='albums'?'album':'artist')).join('')}</div>`:empty(type==='albums'?'还没有收藏专辑':'还没有关注歌手'));
 }
 function searchPage(){
   const q=searchQuery.trim();

@@ -1955,15 +1955,10 @@ private struct CompactTrackHeader: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    MarqueeText(
-                        text: player.currentTrack?.name ?? "",
-                        fontSize: 17,
-                        fontWeight: .bold,
-                        tint: PlatformColor.white,
-                        hugsText: true
-                    )
-                    .frame(height: 21)
-                    .layoutPriority(1)
+                    Text(player.currentTrack?.name ?? "")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
                     if player.currentTrack?.fee == 1 {
                         VIPBadge()
                     }
@@ -1973,7 +1968,6 @@ private struct CompactTrackHeader: View {
                         track: track,
                         font: .subheadline,
                         color: .white.opacity(0.62),
-                        scrolls: true,
                         onOpenDestination: onOpenDestination
                     )
                 }

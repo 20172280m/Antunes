@@ -476,10 +476,14 @@ final class MarqueeTextView: PlatformView {
 
 // MARK: - Marquee row
 
-private struct MarqueeRowContentWidthKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+private struct MarqueeRowContentSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        value = CGSize(
+            width: max(value.width, next.width),
+            height: max(value.height, next.height)
+        )
     }
 }
 
@@ -501,6 +505,7 @@ struct MarqueeRow<Content: View>: View {
     let content: () -> Content
 
     @State private var contentWidth: CGFloat = 0
+    @State private var contentHeight: CGFloat = 20
     @State private var containerWidth: CGFloat = 0
     @State private var animate = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -524,49 +529,58 @@ struct MarqueeRow<Content: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: gap) {
-            content()
-                .fixedSize(horizontal: true, vertical: false)
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: MarqueeRowContentWidthKey.self,
-                            value: proxy.size.width
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: contentHeight)
+            .overlay(alignment: .leading) {
+                HStack(spacing: gap) {
+                    content()
+                        .fixedSize(horizontal: true, vertical: true)
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: MarqueeRowContentSizeKey.self,
+                                    value: proxy.size
+                                )
+                            }
                         )
+                    if overflows {
+                        content()
+                            .fixedSize(horizontal: true, vertical: true)
+                            .accessibilityHidden(true)
                     }
+                }
+                .fixedSize(horizontal: true, vertical: true)
+                .offset(x: overflows && animate ? -(contentWidth + gap) : 0)
+                .frame(
+                    width: max(containerWidth, 1),
+                    alignment: overflows ? .leading : (centered ? .center : .leading)
                 )
-            if overflows {
-                content()
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityHidden(true)
+                .clipped()
             }
-        }
-        .offset(x: overflows && animate ? -(contentWidth + gap) : 0)
-        .frame(
-            maxWidth: .infinity,
-            alignment: overflows ? .leading : (centered ? .center : .leading)
-        )
-        .clipped()
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: MarqueeRowContainerWidthKey.self,
-                    value: proxy.size.width
-                )
+            .clipped()
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: MarqueeRowContainerWidthKey.self,
+                        value: proxy.size.width
+                    )
+                }
+            )
+            .onPreferenceChange(MarqueeRowContentSizeKey.self) { size in
+                guard abs(size.width - contentWidth) > 0.5
+                        || abs(size.height - contentHeight) > 0.5 else { return }
+                contentWidth = size.width
+                contentHeight = max(size.height, 1)
+                restart()
             }
-        )
-        .onPreferenceChange(MarqueeRowContentWidthKey.self) { width in
-            guard abs(width - contentWidth) > 0.5 else { return }
-            contentWidth = width
-            restart()
-        }
-        .onPreferenceChange(MarqueeRowContainerWidthKey.self) { width in
-            guard abs(width - containerWidth) > 0.5 else { return }
-            containerWidth = width
-            restart()
-        }
-        .onChange(of: overflows) { _ in restart() }
-        .onAppear { restart() }
+            .onPreferenceChange(MarqueeRowContainerWidthKey.self) { width in
+                guard abs(width - containerWidth) > 0.5 else { return }
+                containerWidth = width
+                restart()
+            }
+            .onChange(of: overflows) { _ in restart() }
+            .onAppear { restart() }
     }
 
     private func restart() {

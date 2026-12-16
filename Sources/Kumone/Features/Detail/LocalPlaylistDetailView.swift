@@ -169,7 +169,7 @@ struct LocalPlaylistsListView: View {
                 let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
                 newName = ""
                 guard !name.isEmpty else { return }
-                let created = store.createPlaylist(name: name)
+                guard let created = store.createPlaylist(name: name) else { return }
                 ToastCenter.shared.show("已创建本地聚合歌单「\(created.name)」")
             }
         }
@@ -177,7 +177,7 @@ struct LocalPlaylistsListView: View {
 
     private func toggleCreated(_ lp: LocalPlaylist) {
         let target = lp.inCreated != true
-        store.setInCreated(id: lp.id, inCreated: target)
+        guard store.setInCreated(id: lp.id, inCreated: target) else { return }
         if target {
             PlaylistOrderStore.moveToFront("local:\(lp.id)", for: createdOrderPlatform)
             ToastCenter.shared.show(showsCreated ? "已移到创建的歌单，可在该分组排序" : "已移动，请在设置中展示创建的歌单")
@@ -266,7 +266,7 @@ struct LocalPlaylistDetailView: View {
         #endif
         .confirmationDialog("删除此本地聚合歌单？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("删除歌单", role: .destructive) {
-                store.deletePlaylist(id: playlistID)
+                guard store.deletePlaylist(id: playlistID) else { return }
                 dismiss()
             }
             Button("取消", role: .cancel) {}

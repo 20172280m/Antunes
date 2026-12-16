@@ -293,7 +293,10 @@ final class QishuiMusicAPI: ObservableObject {
         cookieHeader: String,
         checkStillActive: () throws -> Void
     ) async throws -> [String: String] {
-        var decision = body.merging(body["data"] as? [String: Any] ?? [:]) { _, data in data }
+        // verify_from may be inside a serialized decision. Resolve it before
+        // deciding whether the official verification-center request is needed.
+        let data = QishuiPassportSession.verificationObject(body["data"]) ?? [:]
+        var decision = QishuiPassportSession.unwrappedVerificationDecision(body.merging(data) { _, value in value })
         decision["data"] = nil
         decision["verify_portrait_id"] = decision["verify_portrait_id"] ?? passportPortraitID
         let general = [
@@ -313,7 +316,9 @@ final class QishuiMusicAPI: ObservableObject {
                 form: try Self.verificationParameters(payload, protectingIdentity: false),
                 cookie: cookieHeader
             )
-            decision.merge(expanded.0["data"] as? [String: Any] ?? expanded.0) { _, value in value }
+            try checkStillActive()
+            let details = QishuiPassportSession.verificationObject(expanded.0["data"]) ?? expanded.0
+            decision.merge(QishuiPassportSession.unwrappedVerificationDecision(details)) { _, value in value }
         }
         try checkStillActive()
         let business = try Self.verificationParameters(decision["biz_params"])

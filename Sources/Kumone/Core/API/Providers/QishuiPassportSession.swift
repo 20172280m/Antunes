@@ -49,37 +49,50 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
         ].contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    static func unwrappedVerificationDecision(_ rawDecision: [String: Any]) -> [String: Any] {
+    static func verificationObject(_ value: Any?) -> [String: Any]? {
+        if let object = value as? [String: Any] { return object }
+        guard let text = value as? String else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+    }
+
+    static func unwrappedVerificationDecision(_ rawDecision: [String: Any], depth: Int = 0) -> [String: Any] {
+        guard depth < 4 else { return rawDecision }
         var decision = rawDecision
         for key in ["verify_decision", "verify_center_decision_conf", "decision_conf"] {
-            if let text = decision[key] as? String,
-               let data = text.data(using: .utf8),
-               let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                decision.merge(parsed) { current, nested in
-                    (current as? String)?.isEmpty == false ? current : nested
+            guard let object = verificationObject(rawDecision[key]) else { continue }
+            let nested = unwrappedVerificationDecision(object, depth: depth + 1)
+            decision.merge(nested) { current, fallback in
+                if current is NSNull { return fallback }
+                if let text = current as? String, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return fallback
                 }
-            } else if let obj = decision[key] as? [String: Any] {
-                decision.merge(obj) { current, nested in
-                    (current as? String)?.isEmpty == false ? current : nested
-                }
+                return current
             }
         }
         return decision
+    }
+
+    static func componentURL(in decision: [String: Any]) -> URL? {
+        for key in ["url", "verify_url", "h5_url"] {
+            if let url = verificationURL(decision[key]) { return url }
+        }
+        return nil
     }
 
     /// The 2046 decision's `url` is either an address string or `{host, path}`
     /// (the reference client accepts both). Only official HTTPS origins pass.
     static func verificationURL(_ value: Any?) -> URL? {
         var address: String
-        if let text = value as? String {
-            address = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else if let object = value as? [String: Any] {
+        if let object = verificationObject(value) {
             var host = (object["host"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if host.lowercased().hasPrefix("https://") { host = String(host.dropFirst(8)) }
             guard !host.isEmpty, !host.contains("/"), !host.contains("@"), !host.contains("?"), !host.contains("#") else { return nil }
             var path = (object["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !path.hasPrefix("/") { path = "/" + path }
             address = "https://" + host + path
+        } else if let text = value as? String {
+            address = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !address.hasPrefix("{"), !address.hasPrefix("[") else { return nil }
         } else { return nil }
         guard !address.isEmpty, let url = URL(string: address, relativeTo: URL(string: "https://api.qishui.com/"))?.absoluteURL,
               isOfficialVerificationURL(url) else { return nil }
@@ -234,8 +247,7 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
     func verify(_ rawDecision: [String: Any], generalParameters: [String: String]) async throws {
         var decision = Self.unwrappedVerificationDecision(rawDecision)
         verificationDiagnostic = Self.decisionDiagnostic(decision)
-        let urlCandidate = decision["url"] ?? decision["verify_url"] ?? decision["h5_url"]
-        guard let url = Self.verificationURL(urlCandidate) else {
+        guard let url = Self.componentURL(in: decision) else {
             verificationDiagnostic["stage"] = "url"
             throw QishuiPassportError.verificationUnavailable
         }
@@ -289,7 +301,7 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
         default: result["urlType"] = String(describing: type(of: raw!))
         }
         if let from = decision["verify_from"] as? String { result["verifyFrom"] = String(from.prefix(40)) }
-        result["urlAccepted"] = verificationURL(raw) != nil
+        result["urlAccepted"] = componentURL(in: decision) != nil
         return result
     }
 
@@ -580,7 +592,7 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
     window.ucSecondVerifyReact=window.React;
     window.ucSecondVerifyReactDom=window.ReactDOM;
     let event={};
-    if (typeof decision.event_params==='string') {try{event=JSON.parse(decision.event_params);}catch(_){}}
+    if (typeof decision.event_params==='string') {try{event=JSON.parse(decision.event_params)||{};}catch(_){}}
     else if (decision.event_params && typeof decision.event_params==='object') event=decision.event_params;
     resource.searchParams.set('aid','386088');
     resource.searchParams.set('verify_reason',String(event.verify_reason||''));

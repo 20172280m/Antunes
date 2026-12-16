@@ -41,9 +41,9 @@ struct MenuBarPlayer: View {
                 if let track = player.currentTrack {
                     LikeButton(trackID: track.id, size: 14, showsActiveBackground: false)
                         .disabled(!account.isLoggedIn)
-                        .accessibilityLabel(account.isLiked(track.id) ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+                        .accessibilityLabel(account.isLiked(track) ? String(localized: "取消喜欢") : String(localized: "喜欢"))
                         .help(account.isLoggedIn
-                              ? (account.isLiked(track.id) ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+                              ? (account.isLiked(track) ? String(localized: "取消喜欢") : String(localized: "喜欢"))
                               : String(localized: "登录后即可收藏歌曲"))
                 }
             }

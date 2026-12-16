@@ -151,6 +151,10 @@ final class MobileUpdater {
     }
 
     private void download(Offer offer) {
+        if (!offer.digest.matches("(?i)sha256:[0-9a-f]{64}")) {
+            error("新版本缺少有效的 SHA-256 校验信息，请稍后重试。");
+            return;
+        }
         downloading = true;
         int id = ++downloadID;
         ProgressBar bar = new ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal);
@@ -181,7 +185,7 @@ final class MobileUpdater {
                 } finally { c.disconnect(); }
                 StringBuilder hash = new StringBuilder("sha256:");
                 for (byte b : sha.digest()) hash.append(String.format("%02x", b & 255));
-                if (count != offer.size || (!offer.digest.isEmpty() && !offer.digest.equalsIgnoreCase(hash.toString())))
+                if (count != offer.size || !offer.digest.equalsIgnoreCase(hash.toString()))
                     throw new IOException();
                 PackageManager pm = host.getPackageManager();
                 PackageInfo apk = pm.getPackageArchiveInfo(file.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);

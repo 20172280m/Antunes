@@ -51,20 +51,6 @@ final class QQMusicAuth: ObservableObject {
         let avatarURL: String
     }
 
-    struct PlaylistSummary: Identifiable, Equatable, Hashable, Codable {
-        let id: String
-        let name: String
-        let coverURL: String
-        var trackCount: Int
-        var isToplist: Bool = false
-        var dirid: Int = 0
-    }
-
-    struct TrackMeta: Sendable, Equatable, Codable {
-        let mid: String
-        let mediaMid: String
-    }
-
     private struct SavedRecord: Codable, Equatable {
         let uin: String
         var nickname: String
@@ -800,12 +786,6 @@ final class QQMusicAuth: ObservableObject {
         } catch {
             return nil
         }
-    }
-
-    struct PlaylistDetail: Sendable {
-        let tracks: [Track]
-        let playCount: Int
-        let description: String
     }
 
     private struct CachedTrackEntry: Codable {
@@ -1767,7 +1747,7 @@ final class QQMusicAuth: ObservableObject {
         return Array(detail.tracks.shuffled().prefix(20))
     }
 
-    private func searchSongRows(query: String, limit: Int, cookieOverride: String? = nil) async -> [[String: Any]] {
+    private func searchSongRows(query: String, limit: Int, cookieOverride: String? = nil) async -> [[String: Any]]? {
         let res = await postMusicu([
             "comm": ["ct": 19, "cv": 1859, "uin": 0],
             "req": [
@@ -1781,12 +1761,16 @@ final class QQMusicAuth: ObservableObject {
               let body = data["body"] as? [String: Any],
               let songObj = body["song"] as? [String: Any],
               let list = songObj["list"] as? [[String: Any]]
-        else { return [] }
+        else { return nil }
         return list
     }
 
     func searchSongs(query: String, limit: Int = 30) async -> [Track] {
-        let rows = await searchSongRows(query: query, limit: limit)
+        (try? await matchingSongs(query: query, limit: limit)) ?? []
+    }
+
+    func matchingSongs(query: String, limit: Int) async throws -> [Track] {
+        guard let rows = await searchSongRows(query: query, limit: limit) else { throw URLError(.badServerResponse) }
         return rows.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
     }
 
@@ -1860,7 +1844,7 @@ final class QQMusicAuth: ObservableObject {
         let tiers = Self.tierPrefixes(for: quality)
         let cookie = Self.buildCookieHeader(account.credentials)
         guard !cookie.isEmpty else { return nil }
-        let rows = await searchSongRows(query: query, limit: 10, cookieOverride: cookie)
+        let rows = await searchSongRows(query: query, limit: 10, cookieOverride: cookie) ?? []
         for (index, song) in rows.enumerated() {
             guard let candidate = decodeQQTrack(song, fallbackIndex: index, register: false),
                   PlaybackTrackMatch.matches(track, candidate),
@@ -1906,33 +1890,6 @@ final class QQMusicAuth: ObservableObject {
                 trackCount: item["song_count"] as? Int ?? 0
             )
         }
-    }
-
-    struct AlbumSummary: Identifiable, Hashable, Sendable, Codable {
-        let id: String
-        let mid: String
-        let name: String
-        let artistName: String
-        let coverURL: String
-    }
-
-    struct ArtistSummary: Identifiable, Hashable, Sendable, Codable {
-        let id: String
-        let mid: String
-        let name: String
-        let coverURL: String
-    }
-
-    struct AlbumDetail: Sendable {
-        let album: AlbumSummary
-        let description: String
-        let songs: [Track]
-    }
-
-    struct ArtistDetail: Sendable {
-        let artist: ArtistSummary
-        let hotSongs: [Track]
-        let albums: [AlbumSummary]
     }
 
     func searchArtists(query: String, limit: Int = 20) async -> [ArtistSummary] {

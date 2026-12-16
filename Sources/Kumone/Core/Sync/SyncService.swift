@@ -435,9 +435,9 @@ final class SyncService: ObservableObject {
                         let remoteRecords = try await repository.read(.localPlaylists, as: [LocalPlaylist].self, connectionID: connectionID)
                         try Task.checkCancellation()
                         for record in remoteRecords { clock.observe(record.revision.counter) }
-                        LocalPlaylistStore.shared.mergeRemote(remoteRecords.compactMap(\.payload))
+                        try LocalPlaylistStore.shared.mergeRemote(remoteRecords.compactMap(\.payload))
                     }
-                    let snapshot = LocalPlaylistStore.shared.exportForSync()
+                    let snapshot = try LocalPlaylistStore.shared.exportForSync()
                     let record = try clock.makeRecord(snapshot)
                     try await repository.write(record, domain: .localPlaylists, connectionID: connectionID)
                     try Task.checkCancellation()

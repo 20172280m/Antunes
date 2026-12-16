@@ -778,7 +778,7 @@ final class QQMusicAuth {
     private static ProfileResult fetchProfile(String uin, String cookieHeader, JSONObject cookiesObj, boolean usesFallback) {
         String ptNick = decodedPtNickname(cookiesObj);
         String fallbackNick = usesFallback ? (ptNick.isEmpty() ? defaultNickname(uin) : ptNick) : ptNick;
-        String fallbackAvatar = cookiesObj != null ? httpsUrl(cookiesObj.optString("logo", "")) : "";
+        String fallbackAvatar = cookiesObj != null ? QQMusicCatalog.httpsUrl(cookiesObj.optString("logo", "")) : "";
 
         String resolvedNick = "";
         String resolvedAvatar = fallbackAvatar;
@@ -802,7 +802,7 @@ final class QQMusicAuth {
                 JSONObject base = info != null ? info.optJSONObject("BaseInfo") : null;
                 if (base != null) {
                     String n = usableNickname(firstNonEmptyString(base, "Name", "Nick", "Nickname"));
-                    String a = httpsUrl(firstNonEmptyString(base, "BigAvatar", "Avatar", "HeadPic", "Logo"));
+                    String a = QQMusicCatalog.httpsUrl(firstNonEmptyString(base, "BigAvatar", "Avatar", "HeadPic", "Logo"));
                     if (resolvedNick.isEmpty() && !n.isEmpty()) resolvedNick = n;
                     if (resolvedAvatar.isEmpty() && !a.isEmpty()) resolvedAvatar = a;
                     if (!resolvedNick.isEmpty() && !resolvedAvatar.isEmpty()) break;
@@ -841,7 +841,7 @@ final class QQMusicAuth {
                 JSONObject info = infoData != null ? infoData.optJSONObject("info") : null;
                 if (info != null) {
                     String n = usableNickname(firstNonEmptyString(info, "nick", "nickname"));
-                    String a = httpsUrl(firstNonEmptyString(info, "logo", "headpic", "headurl", "avatar", "avatarUrl", "pic"));
+                    String a = QQMusicCatalog.httpsUrl(firstNonEmptyString(info, "logo", "headpic", "headurl", "avatar", "avatarUrl", "pic"));
                     if (resolvedNick.isEmpty() && !n.isEmpty()) resolvedNick = n;
                     if (resolvedAvatar.isEmpty() && !a.isEmpty()) resolvedAvatar = a;
                 }
@@ -870,7 +870,7 @@ final class QQMusicAuth {
                     JSONObject creator = data != null ? data.optJSONObject("creator") : null;
                     if (creator != null) {
                         String n = usableNickname(firstNonEmptyString(creator, "nick", "nickname"));
-                        String a = httpsUrl(firstNonEmptyString(creator, "headpic", "logo", "headurl"));
+                        String a = QQMusicCatalog.httpsUrl(firstNonEmptyString(creator, "headpic", "logo", "headurl"));
                         String v = parseVipBadgeFromCreator(creator);
                         if (resolvedNick.isEmpty() && !n.isEmpty()) resolvedNick = n;
                         if (resolvedAvatar.isEmpty() && !a.isEmpty()) resolvedAvatar = a;
@@ -1004,14 +1004,6 @@ final class QQMusicAuth {
         return hash & 0x7fffffff;
     }
 
-    private static String httpsUrl(String raw) {
-        if (raw == null) return "";
-        String s = raw.trim();
-        if (s.startsWith("//")) return "https:" + s;
-        if (s.startsWith("http://")) return "https://" + s.substring(7);
-        return s;
-    }
-
     private static JSONObject httpGetJson(String url, String cookieHeader, String referer) {
         HttpURLConnection con = null;
         try {
@@ -1091,7 +1083,7 @@ final class QQMusicAuth {
         if (dissidStr.isEmpty() && tidStr.isEmpty() && dirid > 0) return;
         String id = !dissidStr.isEmpty() ? dissidStr : (!tidStr.isEmpty() ? tidStr : fallbackIdStr);
         if (id.isEmpty() || "0".equals(id)) return;
-        String remoteCover = httpsUrl(firstNonEmptyString(
+        String remoteCover = QQMusicCatalog.httpsUrl(firstNonEmptyString(
             item, "diss_cover", "dir_pic_url", "logo", "albumPicUrl", "bigpicUrl", "picUrl", "picurl", "pic_url", "cover", "cover_url", "headurl", "imgurl"
         ));
         int count = parseIntFlexible(item, 0, "songNum", "song_cnt", "songnum", "total_song_num", "song_count");
@@ -1264,7 +1256,7 @@ final class QQMusicAuth {
                     JSONObject creator = data.optJSONObject("creator");
                     if (creator != null) {
                         String nick = usableNickname(firstNonEmptyString(creator, "nick", "nickname"));
-                        String head = httpsUrl(firstNonEmptyString(creator, "headpic", "logo"));
+                        String head = QQMusicCatalog.httpsUrl(firstNonEmptyString(creator, "headpic", "logo"));
                         String vip = parseVipBadgeFromCreator(creator);
                         if (vip.isEmpty()) vip = fetchVipBadge(currentUin, cookieHeader, currentCookies);
                         if (!nick.isEmpty()) currentStatus.put("nickname", nick);
@@ -1576,7 +1568,7 @@ final class QQMusicAuth {
                     row.optString("dissname",
                     row.optString("dir_name",
                     row.optString("dirName", row.optString("name", row.optString("title", ""))))));
-                name = unescapeHtml(name).trim();
+                name = QQMusicCatalog.unescapeHtml(name).trim();
                 // QZone 背景音乐不是歌单，web 端也会给一条 dirid=205、tid=0 的空条目。
                 if (dirid == 205 || name.contains("QZone") || name.contains("空间背景音乐") || name.contains("背景音乐")) continue;
                 if (name.isEmpty()) continue;
@@ -1651,7 +1643,7 @@ final class QQMusicAuth {
             for (int i = 0; i < songs.length(); i++) {
                 JSONObject s = songs.optJSONObject(i);
                 if (s == null) continue;
-                tracks.put(normalizeQQSong(s, i));
+                tracks.put(QQMusicCatalog.normalizeQQSong(s, i));
             }
         }
         if (tracks.length() == 0) {
@@ -1673,13 +1665,13 @@ final class QQMusicAuth {
             .put("isOwn", isOwn)
             .put("name", cd.optString("dissname", "QQ 音乐歌单"))
             .put("coverImgUrl", resolvePlaylistCover(dissid, dirid == 201 ? "" : cd.optString("logo", "")))
-            .put("description", unescapeHtml(cd.optString("desc", "")))
+            .put("description", QQMusicCatalog.unescapeHtml(cd.optString("desc", "")))
             .put("trackCount", cd.optInt("total_song_num", tracks.length()))
             .put("playCount", playCount)
             .put("creator", new JSONObject()
                 .put("userId", creatorUin)
                 .put("nickname", cd.optString("nickname", cd.optString("nick", "QQ 音乐")))
-                .put("avatarUrl", httpsUrl(cd.optString("headurl", ""))))
+                .put("avatarUrl", QQMusicCatalog.httpsUrl(cd.optString("headurl", ""))))
             .put("tracks", tracks)
             .put("platform", "qq");
         return new JSONObject().put("playlist", playlist);
@@ -1717,7 +1709,7 @@ final class QQMusicAuth {
         if (songs != null) {
             for (int i = 0; i < songs.length(); i++) {
                 JSONObject s = songs.optJSONObject(i);
-                if (s != null) tracks.put(normalizeQQSong(s, i));
+                if (s != null) tracks.put(QQMusicCatalog.normalizeQQSong(s, i));
             }
         }
         JSONObject creator = dirinfo != null ? dirinfo.optJSONObject("creator") : null;
@@ -1727,14 +1719,14 @@ final class QQMusicAuth {
             .put("id", dissid)
             .put("dirid", dirid)
             .put("specialType", dirid == 201 ? 5 : 0)
-            .put("name", dirinfo != null ? unescapeHtml(dirinfo.optString("title", "QQ 音乐歌单")) : "QQ 音乐歌单")
+            .put("name", dirinfo != null ? QQMusicCatalog.unescapeHtml(dirinfo.optString("title", "QQ 音乐歌单")) : "QQ 音乐歌单")
             .put("coverImgUrl", dirinfo != null ? resolvePlaylistCover(dissid, dirid == 201 ? "" : dirinfo.optString("picurl", "")) : "")
-            .put("description", dirinfo != null ? unescapeHtml(dirinfo.optString("desc", "")) : "")
+            .put("description", dirinfo != null ? QQMusicCatalog.unescapeHtml(dirinfo.optString("desc", "")) : "")
             .put("trackCount", dirinfo != null ? dirinfo.optInt("songnum", tracks.length()) : tracks.length())
             .put("playCount", playCount)
             .put("creator", new JSONObject()
                 .put("nickname", creator != null ? creator.optString("nick", "QQ 音乐") : "QQ 音乐")
-                .put("avatarUrl", creator != null ? httpsUrl(creator.optString("headurl", "")) : ""))
+                .put("avatarUrl", creator != null ? QQMusicCatalog.httpsUrl(creator.optString("headurl", "")) : ""))
             .put("tracks", tracks)
             .put("platform", "qq");
         return new JSONObject().put("playlist", playlist);
@@ -1960,7 +1952,7 @@ final class QQMusicAuth {
             String purl = infos.getJSONObject(0).optString("purl", "").trim();
             if (purl.isEmpty()) return null;
             if (purl.startsWith("http://") || purl.startsWith("https://")) {
-                return httpsUrl(purl);
+                return QQMusicCatalog.httpsUrl(purl);
             }
             String host = pickCdnHost(data.optJSONArray("sip"));
             if (host.isEmpty()) {
@@ -1982,7 +1974,7 @@ final class QQMusicAuth {
     private static String pickCdnHost(JSONArray sip) {
         if (sip == null) return "";
         for (int i = 0; i < sip.length(); i++) {
-            String h = httpsUrl(sip.optString(i, ""));
+            String h = QQMusicCatalog.httpsUrl(sip.optString(i, ""));
             if (h.startsWith("https://")) return h;
         }
         return "";
@@ -1998,24 +1990,11 @@ final class QQMusicAuth {
             + "&format=json&nobase64=1&g_tk=5381";
         JSONObject res = httpGetJson(url, cookieHeader, "https://y.qq.com/");
         if (res == null) throw new IOException("QQ 音乐歌词获取失败");
-        String lyric = unescapeHtml(res.optString("lyric", ""));
-        String trans = unescapeHtml(res.optString("trans", ""));
+        String lyric = QQMusicCatalog.unescapeHtml(res.optString("lyric", ""));
+        String trans = QQMusicCatalog.unescapeHtml(res.optString("trans", ""));
         return new JSONObject()
             .put("lrc", new JSONObject().put("lyric", lyric))
             .put("tlyric", new JSONObject().put("lyric", trans));
-    }
-
-    private static String unescapeHtml(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        return raw
-            .replace("&apos;", "'")
-            .replace("&#39;", "'")
-            .replace("&quot;", "\"")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&#10;", "\n")
-            .replace("&#13;", "\r")
-            .replace("&amp;", "&");
     }
 
     private JSONObject postMusicu(JSONObject payload) {
@@ -2048,67 +2027,6 @@ final class QQMusicAuth {
         return null;
     }
 
-    private static JSONObject normalizeQQSong(JSONObject s, int fallbackIndex) throws JSONException {
-        String mid = s.optString("mid", s.optString("songmid", "")).trim();
-        JSONObject fileObj = s.optJSONObject("file");
-        String mediaMid = fileObj != null ? fileObj.optString("media_mid", "") : "";
-        if (mediaMid.isEmpty()) mediaMid = s.optString("strMediaMid", mid);
-        if (mediaMid.isEmpty()) mediaMid = mid;
-        long id = s.optLong("id", s.optLong("songid", 0L));
-        if (id <= 0) id = Math.abs((long) mid.hashCode()) + 1_000_000_000L;
-        String name = s.optString("name", s.optString("songname", "未知歌曲"));
-        JSONArray singers = s.optJSONArray("singer");
-        JSONArray ar = new JSONArray();
-        if (singers != null) {
-            for (int j = 0; j < singers.length(); j++) {
-                JSONObject sg = singers.optJSONObject(j);
-                if (sg == null) continue;
-                ar.put(new JSONObject()
-                    .put("id", sg.optLong("id", 0))
-                    .put("mid", sg.optString("mid", ""))
-                    .put("name", sg.optString("name", "")));
-            }
-        }
-        JSONObject album = s.optJSONObject("album");
-        String albumName = album != null ? album.optString("name", "") : s.optString("albumname", "");
-        String albumMid = album != null ? album.optString("mid", "") : s.optString("albummid", "");
-        long albumId = album != null ? album.optLong("id", 0) : s.optLong("albumid", 0);
-        String cover = albumMid.isEmpty() ? "" : ("https://y.gtimg.cn/music/photo_new/T002R800x800M000" + albumMid + ".jpg");
-        long dt = s.optLong("interval", 0) * 1000L;
-        return new JSONObject()
-            .put("id", id)
-            .put("mid", mid)
-            .put("mediaMid", mediaMid)
-            .put("name", name)
-            .put("ar", ar)
-            .put("al", new JSONObject().put("id", albumId).put("mid", albumMid).put("name", albumName).put("picUrl", cover))
-            .put("dt", dt)
-            .put("platform", "qq");
-    }
-
-    private static int categoryIdFor(String name) {
-        if (name == null) return 10000000;
-        switch (name) {
-            case "华语": return 165;
-            case "流行": return 6;
-            case "摇滚": return 11;
-            case "民谣": return 28;
-            case "电子": return 24;
-            case "轻音乐": return 15;
-            case "影视原声": return 133;
-            case "ACG": return 39;
-            case "欧美": return 167;
-            case "日语": return 169;
-            case "韩语": return 168;
-            case "说唱": return 18;
-            case "古风": return 194;
-            case "爵士": return 12;
-            case "古典": return 13;
-            case "R&B": return 8;
-            default: return 10000000;
-        }
-    }
-
     private JSONArray fetchDissByTag(int categoryId, int sortId, int sin, int ein) throws JSONException {
         String cookieHeader = effectiveCookieHeader();
         String url = "https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd="
@@ -2126,8 +2044,8 @@ final class QQMusicAuth {
                 if (id.isEmpty()) continue;
                 out.put(new JSONObject()
                     .put("id", id)
-                    .put("name", unescapeHtml(item.optString("dissname", "QQ 音乐歌单")))
-                    .put("coverImgUrl", httpsUrl(item.optString("imgurl", "")))
+                    .put("name", QQMusicCatalog.unescapeHtml(item.optString("dissname", "QQ 音乐歌单")))
+                    .put("coverImgUrl", QQMusicCatalog.httpsUrl(item.optString("imgurl", "")))
                     .put("playCount", item.optLong("listennum", 0))
                     .put("platform", "qq"));
             }
@@ -2150,7 +2068,7 @@ final class QQMusicAuth {
                 out.put(new JSONObject()
                     .put("id", id)
                     .put("name", item.optString("topTitle", "QQ 音乐榜单"))
-                    .put("coverImgUrl", httpsUrl(item.optString("picUrl", "")))
+                    .put("coverImgUrl", QQMusicCatalog.httpsUrl(item.optString("picUrl", "")))
                     .put("playCount", item.optLong("listenCount", 0))
                     .put("isToplist", true)
                     .put("platform", "qq"));
@@ -2187,7 +2105,7 @@ final class QQMusicAuth {
             if (nsList != null) {
                 for (int i = 0; i < Math.min(24, nsList.length()); i++) {
                     JSONObject s = nsList.optJSONObject(i);
-                    if (s != null) newSongs.put(normalizeQQSong(s, i));
+                    if (s != null) newSongs.put(QQMusicCatalog.normalizeQQSong(s, i));
                 }
             }
             JSONObject na = mu.optJSONObject("new_album");
@@ -2221,7 +2139,7 @@ final class QQMusicAuth {
                         .put("id", smid)
                         .put("mid", smid)
                         .put("name", item.optString("singer_name", "未知歌手"))
-                        .put("picUrl", httpsUrl(item.optString("singer_pic", "https://y.gtimg.cn/music/photo_new/T001R800x800M000" + smid + ".jpg")))
+                        .put("picUrl", QQMusicCatalog.httpsUrl(item.optString("singer_pic", "https://y.gtimg.cn/music/photo_new/T001R800x800M000" + smid + ".jpg")))
                         .put("platform", "qq"));
                 }
             }
@@ -2238,7 +2156,7 @@ final class QQMusicAuth {
         if ("排行榜".equals(category)) {
             return new JSONObject().put("playlists", fetchTopLists()).put("more", false);
         }
-        int catId = categoryIdFor(category);
+        int catId = QQMusicCatalog.categoryIdFor(category);
         int sortId = "精品歌单".equals(category) ? 2 : 5;
         int pageSize = 30;
         JSONArray list = fetchDissByTag(catId, sortId, offset, offset + pageSize - 1);
@@ -2258,14 +2176,14 @@ final class QQMusicAuth {
             for (int i = 0; i < songlist.length(); i++) {
                 JSONObject item = songlist.optJSONObject(i);
                 JSONObject d = item != null ? item.optJSONObject("data") : null;
-                if (d != null) tracks.put(normalizeQQSong(d, i));
+                if (d != null) tracks.put(QQMusicCatalog.normalizeQQSong(d, i));
             }
         }
         JSONObject playlist = new JSONObject()
             .put("id", String.valueOf(topId))
             .put("name", info != null ? info.optString("ListName", "QQ 音乐榜单") : "QQ 音乐榜单")
-            .put("coverImgUrl", info != null ? httpsUrl(info.optString("pic_v12", info.optString("pic_album", ""))) : "")
-            .put("description", info != null ? unescapeHtml(info.optString("info", "")) : "")
+            .put("coverImgUrl", info != null ? QQMusicCatalog.httpsUrl(info.optString("pic_v12", info.optString("pic_album", ""))) : "")
+            .put("description", info != null ? QQMusicCatalog.unescapeHtml(info.optString("info", "")) : "")
             .put("trackCount", tracks.length())
             .put("playCount", info != null ? info.optLong("listennum", 0L) : 0L)
             .put("creator", new JSONObject().put("nickname", "QQ 音乐巅峰榜"))
@@ -2303,7 +2221,7 @@ final class QQMusicAuth {
                 if (rawTrack == null) rawTrack = item.optJSONObject("songInfo");
                 if (rawTrack == null) rawTrack = item.optJSONObject("song");
                 if (rawTrack == null) rawTrack = item;
-                JSONObject song = normalizeQQSong(rawTrack, i);
+                JSONObject song = QQMusicCatalog.normalizeQQSong(rawTrack, i);
                 if (song == null || song.optString("mid", "").isEmpty()) continue;
                 long rawLast = item.optLong("lastTime", item.optLong("playTime", 0L));
                 long lastMs = rawLast > 10_000_000_000L ? rawLast : rawLast * 1000L;
@@ -2346,7 +2264,7 @@ final class QQMusicAuth {
                 if (rawTrack == null) rawTrack = item.optJSONObject("songInfo");
                 if (rawTrack == null) rawTrack = item.optJSONObject("song");
                 if (rawTrack == null) rawTrack = item;
-                JSONObject song = normalizeQQSong(rawTrack, i);
+                JSONObject song = QQMusicCatalog.normalizeQQSong(rawTrack, i);
                 if (song == null) continue;
                 String mid = song.optString("mid", "");
                 String dedupe = !mid.isEmpty() ? mid : String.valueOf(song.optLong("id", 0));
@@ -2413,7 +2331,7 @@ final class QQMusicAuth {
                     JSONArray out = new JSONArray();
                     for (int i = 0; i < songs.length(); i++) {
                         JSONObject s = songs.optJSONObject(i);
-                        if (s != null) out.put(normalizeQQSong(s, i));
+                        if (s != null) out.put(QQMusicCatalog.normalizeQQSong(s, i));
                     }
                     if (out.length() > 0) return new JSONObject().put("data", out);
                 }
@@ -2522,7 +2440,7 @@ final class QQMusicAuth {
             if (raw != null) {
                 for (int i = 0; i < raw.length(); i++) {
                     JSONObject s = raw.optJSONObject(i);
-                    if (s != null) songs.put(normalizeQQSong(s, i));
+                    if (s != null) songs.put(QQMusicCatalog.normalizeQQSong(s, i));
                 }
             }
             result.put("songs", songs);
@@ -2539,7 +2457,7 @@ final class QQMusicAuth {
                         .put("id", mid)
                         .put("mid", mid)
                         .put("name", a.optString("albumName", a.optString("name", "未知专辑")))
-                        .put("picUrl", httpsUrl(a.optString("albumPic", "https://y.gtimg.cn/music/photo_new/T002R800x800M000" + mid + ".jpg")))
+                        .put("picUrl", QQMusicCatalog.httpsUrl(a.optString("albumPic", "https://y.gtimg.cn/music/photo_new/T002R800x800M000" + mid + ".jpg")))
                         .put("artist", new JSONObject().put("name", a.optString("singerName", "")))
                         .put("platform", "qq"));
                 }
@@ -2556,8 +2474,8 @@ final class QQMusicAuth {
                     if (id.isEmpty()) continue;
                     playlists.put(new JSONObject()
                         .put("id", id)
-                        .put("name", unescapeHtml(p.optString("dissname", "QQ 音乐歌单")))
-                        .put("coverImgUrl", httpsUrl(p.optString("imgurl", "")))
+                        .put("name", QQMusicCatalog.unescapeHtml(p.optString("dissname", "QQ 音乐歌单")))
+                        .put("coverImgUrl", QQMusicCatalog.httpsUrl(p.optString("imgurl", "")))
                         .put("playCount", p.optLong("listennum", 0L))
                         .put("platform", "qq"));
                 }
@@ -2576,7 +2494,7 @@ final class QQMusicAuth {
                         .put("id", mid)
                         .put("mid", mid)
                         .put("name", s.optString("singerName", s.optString("name", "未知歌手")))
-                        .put("picUrl", httpsUrl(s.optString("singerPic", "https://y.gtimg.cn/music/photo_new/T001R800x800M000" + mid + ".jpg")))
+                        .put("picUrl", QQMusicCatalog.httpsUrl(s.optString("singerPic", "https://y.gtimg.cn/music/photo_new/T001R800x800M000" + mid + ".jpg")))
                         .put("platform", "qq"));
                 }
             }
@@ -2597,7 +2515,7 @@ final class QQMusicAuth {
         if (list != null) {
             for (int i = 0; i < list.length(); i++) {
                 JSONObject s = list.optJSONObject(i);
-                if (s != null) songs.put(normalizeQQSong(s, i));
+                if (s != null) songs.put(QQMusicCatalog.normalizeQQSong(s, i));
             }
         }
         JSONObject album = new JSONObject()
@@ -2660,7 +2578,7 @@ final class QQMusicAuth {
                     }
                 }
             }
-            hotSongs.put(normalizeQQSong(info, i));
+            hotSongs.put(QQMusicCatalog.normalizeQQSong(info, i));
         }
         if (singerName.isEmpty()) singerName = "未知歌手";
         JSONObject artist = new JSONObject()
@@ -2709,8 +2627,8 @@ final class QQMusicAuth {
         if (res.optJSONObject("data") != null && !res.has("comment")) res = res.optJSONObject("data");
         JSONObject hotObj = res.optJSONObject("hot_comment");
         JSONObject comObj = res.optJSONObject("comment");
-        JSONArray hot = page == 0 ? normalizeCommentList(hotObj != null ? hotObj.optJSONArray("commentlist") : null) : new JSONArray();
-        JSONArray comments = normalizeCommentList(comObj != null ? comObj.optJSONArray("commentlist") : null);
+        JSONArray hot = page == 0 ? QQMusicCatalog.normalizeCommentList(hotObj != null ? hotObj.optJSONArray("commentlist") : null) : new JSONArray();
+        JSONArray comments = QQMusicCatalog.normalizeCommentList(comObj != null ? comObj.optJSONArray("commentlist") : null);
         long total = comObj != null ? comObj.optLong("commenttotal", comments.length()) : comments.length();
         boolean more = comments.length() > 0 && (long) (page + 1) * pageSize < total;
         return new JSONObject()
@@ -2718,28 +2636,6 @@ final class QQMusicAuth {
             .put("more", more)
             .put("hotComments", hot)
             .put("comments", comments);
-    }
-
-    private static JSONArray normalizeCommentList(JSONArray list) throws JSONException {
-        JSONArray out = new JSONArray();
-        if (list == null) return out;
-        for (int i = 0; i < list.length(); i++) {
-            JSONObject c = list.optJSONObject(i);
-            if (c == null) continue;
-            String content = unescapeHtml(c.optString("rootcommentcontent", c.optString("commentcontent", c.optString("content", "")))).replaceAll("\\[em\\]e\\d+\\[/em\\]", "").trim();
-            if (content.isEmpty()) continue;
-            long sec = c.optLong("time", 0L);
-            out.put(new JSONObject()
-                .put("commentId", c.optString("commentid", String.valueOf(i)))
-                .put("content", content)
-                .put("time", sec > 10_000_000_000L ? sec : sec * 1000L)
-                .put("likedCount", c.optLong("praisenum", 0L))
-                .put("liked", c.optInt("ispraise", 0) == 1)
-                .put("user", new JSONObject()
-                    .put("nickname", c.optString("nick", "QQ音乐用户"))
-                    .put("avatarUrl", httpsUrl(c.optString("avatarurl", "")))));
-        }
-        return out;
     }
 
     private JSONObject buildAndroidComm() throws JSONException {
@@ -2832,7 +2728,7 @@ final class QQMusicAuth {
 
     private String resolvePlaylistCover(String playlistId, String remoteUrl) {
         String custom = customCoverDataUrl(playlistId);
-        return !custom.isEmpty() ? custom : httpsUrl(remoteUrl);
+        return !custom.isEmpty() ? custom : QQMusicCatalog.httpsUrl(remoteUrl);
     }
 
     JSONObject updatePlaylistInfo(int dirid, String name, String desc) throws Exception {
@@ -3017,7 +2913,7 @@ final class QQMusicAuth {
                     String smid = s.optString("Mid", s.optString("mid", s.optString("singer_mid", ""))).trim();
                     if (smid.isEmpty()) continue;
                     String name = s.optString("Name", s.optString("name", s.optString("nick", "未知歌手")));
-                    String pic = httpsUrl(s.optString("Avatar", s.optString("pic", "https://y.gtimg.cn/music/photo_new/T001R800x800M000" + smid + ".jpg")));
+                    String pic = QQMusicCatalog.httpsUrl(s.optString("Avatar", s.optString("pic", "https://y.gtimg.cn/music/photo_new/T001R800x800M000" + smid + ".jpg")));
                     artists.put(new JSONObject()
                         .put("id", smid)
                         .put("mid", smid)

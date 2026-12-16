@@ -1437,18 +1437,6 @@ final class KugouMusicAPI {
         return Array(rows.prefix(limit))
     }
 
-    private func officialWebRankSongs(rankID: Int, limit: Int) async throws -> [ProviderSong] {
-        guard let url = URL(string: "https://www.kugou.com/yy/rank/home/1-\(rankID).html?from=rank") else {
-            throw ProviderRequestError.unknown("酷狗官网排行榜歌曲地址无效")
-        }
-        let html = try await getString(url, ua: Self.browserUA)
-        guard let rows = Self.javascriptArray(named: "global.features", in: html) else {
-            throw ProviderRequestError.decoding("酷狗官网排行榜歌曲格式异常")
-        }
-        let songs = rows.prefix(limit).compactMap(Self.mapCompleteTrack)
-        return songs
-    }
-
     /// 网页版歌单广场的排序，用作探索页分类。
     enum PlaylistSort: Int, CaseIterable, Sendable {
         case recommended = 5, hottest = 6, newest = 7, mostCollected = 3, rising = 8
@@ -3158,32 +3146,6 @@ final class KugouMusicAPI {
         }
     }
 
-    private static func mergeRankSongs(primary: [ProviderSong], fallback: [ProviderSong], limit: Int) -> [ProviderSong] {
-        let target = max(limit, 1)
-        var result: [ProviderSong] = []
-        var seenIdentity = Set<String>()
-        var seenContent = Set<String>()
-
-        for song in primary + fallback {
-            let contentKey = rankSongContentKey(song)
-            guard seenIdentity.insert(song.identityKey).inserted else { continue }
-            if !contentKey.isEmpty, !seenContent.insert(contentKey).inserted { continue }
-            result.append(song)
-            if result.count >= target { break }
-        }
-        return result
-    }
-
-    private static func rankSongContentKey(_ song: ProviderSong) -> String {
-        if let hash = song.kugouHash?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !hash.isEmpty {
-            return "hash:\(hash)"
-        }
-        if let audioID = song.kugouAlbumAudioId?.trimmingCharacters(in: .whitespacesAndNewlines), !audioID.isEmpty {
-            return "audio:\(audioID)"
-        }
-        return "meta:\(song.name.lowercased())|\(song.artists.lowercased())|\(song.album.lowercased())|\(Int(song.duration))"
-    }
-
     private static func rankCoverMatchKey(_ song: ProviderSong) -> String {
         "\(song.name)|\(song.artists)".lowercased()
     }
@@ -3285,77 +3247,6 @@ final class KugouMusicAPI {
         if explicit > 0 { return explicit }
         if privilege >= 9 { return 1 }
         if flag { return 1 }
-        return 0
-    }
-
-    private static func deepString(_ obj: Any, names: [String]) -> String {
-        if let value = deepValue(obj, names: names), let array = value as? [Any] {
-            return array.first.map { string($0) } ?? ""
-        }
-        return string(deepValue(obj, names: names))
-    }
-
-    private static func deepInt(_ obj: Any, names: [String]) -> Int { int(deepValue(obj, names: names)) }
-
-    private static func deepArrays(_ obj: Any, names: [String]) -> [[String: Any]] {
-        var best: [[String: Any]] = []
-        func walk(_ value: Any) {
-            if let array = value as? [[String: Any]], array.count > best.count {
-                best = array
-            } else if let dict = value as? [String: Any] {
-                for (key, child) in dict {
-                    if names.contains(where: { $0.lowercased() == key.lowercased() }) {
-                        walk(child)
-                    }
-                }
-                if best.isEmpty {
-                    dict.values.forEach(walk)
-                }
-            } else if let array = value as? [Any] {
-                for child in array { walk(child) }
-            }
-        }
-        walk(obj)
-        return best
-    }
-
-    private static func deepValue(_ obj: Any, names: [String]) -> Any? {
-        let wanted = Set(names.map { $0.lowercased() })
-        func walk(_ value: Any) -> Any? {
-            if let dict = value as? [String: Any] {
-                for (key, child) in dict where wanted.contains(key.lowercased()) {
-                    return child
-                }
-                for child in dict.values {
-                    if let found = walk(child) { return found }
-                }
-            } else if let array = value as? [Any] {
-                for child in array {
-                    if let found = walk(child) { return found }
-                }
-            }
-            return nil
-        }
-        return walk(obj)
-    }
-
-    private static func string(_ value: Any?) -> String {
-        if let s = value as? String { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let n = value as? NSNumber { return n.stringValue }
-        return ""
-    }
-
-    private static func int(_ value: Any?) -> Int {
-        if let i = value as? Int { return i }
-        if let n = value as? NSNumber { return n.intValue }
-        if let s = value as? String { return Int(s) ?? 0 }
-        return 0
-    }
-
-    private static func double(_ value: Any?) -> Double {
-        if let d = value as? Double { return d }
-        if let n = value as? NSNumber { return n.doubleValue }
-        if let s = value as? String { return Double(s) ?? 0 }
         return 0
     }
 

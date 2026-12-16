@@ -226,6 +226,18 @@ final class AccountStore: ObservableObject {
         return likedTrackIDs.contains(trackID)
     }
 
+    // Only keep source-to-target IDs for the current account. The platform's
+    // liked set remains authoritative, including optimistic update rollback.
+    private var likeScope: String?
+    @Published private var likeTargets: [String: Int] = [:]
+
+    func isLiked(_ track: Track) -> Bool {
+        let origin = CrossPlatformTrackMatcher.originPlatform(for: track)
+        if origin == CrossPlatformTrackMatcher.activeTargetPlatform() { return isLiked(track.id) }
+        guard likeScope == offlineScope, let id = likeTargets["\(origin.rawValue):\(track.id)"] else { return false }
+        return isLiked(id)
+    }
+
     func toggleLike(track: Track) async {
         let origin = CrossPlatformTrackMatcher.originPlatform(for: track)
         let target = CrossPlatformTrackMatcher.activeTargetPlatform()
@@ -238,20 +250,28 @@ final class AccountStore: ObservableObject {
             return
         }
         ToastCenter.shared.show("正在匹配\(target.shortBadge)音源…")
+        let scope = offlineScope
         let outcome = await CrossPlatformTrackMatcher.match(track: track, targetPlatform: target)
+        guard scope == offlineScope, target == CrossPlatformTrackMatcher.activeTargetPlatform(), !Task.isCancelled else { return }
+        let apply: @MainActor (Track) async -> Void = { [weak self] picked in
+            guard let self, self.offlineScope == scope, target == CrossPlatformTrackMatcher.activeTargetPlatform() else { return }
+            if self.likeScope != scope { self.likeTargets.removeAll(); self.likeScope = scope }
+            self.likeTargets["\(origin.rawValue):\(track.id)"] = picked.id
+            await self.toggleLike(trackID: picked.id)
+        }
         switch outcome {
         case .samePlatform(let resolved), .unique(let resolved):
             ToastCenter.shared.show("已匹配\(target.shortBadge)版本：\(resolved.name)")
-            await toggleLike(trackID: resolved.id)
+            await apply(resolved)
         case .multiple(let candidates):
             CrossPlatformLikePickerState.shared.pendingRequest = .init(
                 original: track,
                 targetPlatform: target,
                 candidates: candidates,
-                onSelect: { [weak self] picked in
-                    await self?.toggleLike(trackID: picked.id)
-                }
+                onSelect: apply
             )
+        case .searchFailed:
+            ToastCenter.shared.show("匹配请求失败，请稍后重试")
         case .noCopyright(let platform):
             ToastCenter.shared.show("\(platform.shortBadge)暂无《\(track.name)》版权，无法收藏")
         case .notFound(let platform):

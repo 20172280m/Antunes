@@ -265,16 +265,28 @@ enum AggregateSearchEngine {
     }
 
     private static func withTimeout<T: Sendable>(seconds: Double, operation: @escaping @Sendable () async -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { await operation() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(seconds))
-                throw CancellationError()
-            }
-            guard let first = try await group.next() else { throw CancellationError() }
-            group.cancelAll()
-            return first
+        // A task group waits for a cancelled provider to exit. Stop listening
+        // at the deadline even if the underlying SDK ignores cancellation.
+        try Task.checkCancellation()
+        let (stream, continuation) = AsyncStream<T>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let request = Task {
+            let value = await operation()
+            continuation.yield(value)
+            continuation.finish()
         }
+        let deadline = Task {
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            continuation.finish()
+        }
+        defer {
+            deadline.cancel()
+            request.cancel()
+            continuation.finish()
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let value = await iterator.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return value
     }
 
     private static func fetchOne(platform: MusicPlatform, query: String, kind: MusicAPI.SearchType, limit: Int) async -> ProviderBatch {

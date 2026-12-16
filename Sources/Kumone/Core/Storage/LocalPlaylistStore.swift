@@ -48,6 +48,10 @@ struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
     var inCreated: Bool?
     var coverJPEG: Data?
     var coverRevision: UUID?
+    // Absent on pre-merge snapshots. Retain removals so offline copies cannot
+    // bring a deleted entry back. A newer explicit re-add wins.
+    var removedAt: [String: Date]?
+    var detailsUpdatedAt: Date?
 
     var automaticCoverURL: URL? {
         entries.lazy.compactMap { $0.track.album.picUrl?.resizedImageURL(800) }.first
@@ -81,6 +85,7 @@ final class LocalPlaylistStore: ObservableObject {
     }
 
     private let fileURL: URL
+    private var unreadable = false
 
     private init() {
         let dir = KumonePaths.applicationSupport
@@ -90,20 +95,33 @@ final class LocalPlaylistStore: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let decoded = try? JSONDecoder().decode([LocalPlaylist].self, from: data) else {
+        do {
+            let data = try Data(contentsOf: fileURL)
+            allPlaylists = try JSONDecoder().decode([LocalPlaylist].self, from: data)
+            hydrateAllTracks()
+        } catch CocoaError.fileReadNoSuchFile {
             return
+        } catch {
+            // Never replace an unreadable library with a new empty snapshot.
+            unreadable = true
         }
-        allPlaylists = decoded
-        hydrateAllTracks()
     }
 
-    private func persist(notifySync: Bool = true) {
-        if let data = try? JSONEncoder().encode(allPlaylists) {
-            try? data.write(to: fileURL, options: .atomic)
-        }
-        if notifySync {
-            syncChanges.send(())
+    private func commit(_ updated: [LocalPlaylist], notifySync: Bool = true) throws {
+        guard !unreadable else { throw CocoaError(.fileReadCorruptFile) }
+        try JSONEncoder().encode(updated).write(to: fileURL, options: .atomic)
+        allPlaylists = updated
+        if notifySync { syncChanges.send(()) }
+    }
+
+    @discardableResult
+    private func save(_ updated: [LocalPlaylist]) -> Bool {
+        do {
+            try commit(updated)
+            return true
+        } catch {
+            ToastCenter.shared.show("本地歌单保存失败，请检查存储空间和文件权限")
+            return false
         }
     }
 
@@ -120,7 +138,7 @@ final class LocalPlaylistStore: ObservableObject {
     }
 
     @discardableResult
-    func createPlaylist(name: String, description: String = "", initialTracks: [Track] = []) -> LocalPlaylist {
+    func createPlaylist(name: String, description: String = "", initialTracks: [Track] = []) -> LocalPlaylist? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let now = Date()
         let entries = deduplicatedEntries(for: initialTracks)
@@ -131,23 +149,24 @@ final class LocalPlaylistStore: ObservableObject {
             createdAt: now,
             updatedAt: now,
             deleted: false,
-            entries: entries
+            entries: entries, removedAt: [:], detailsUpdatedAt: now
         )
-        allPlaylists.insert(created, at: 0)
-        persist()
-        return created
+        return save([created] + allPlaylists) ? created : nil
     }
 
     func renamePlaylist(id: String, name: String, description: String? = nil) {
+        var updated = allPlaylists
         guard let idx = allPlaylists.firstIndex(where: { $0.id == id && !$0.deleted }) else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        allPlaylists[idx].name = trimmed
+        updated[idx].name = trimmed
         if let description {
-            allPlaylists[idx].description = description.trimmingCharacters(in: .whitespacesAndNewlines)
+            updated[idx].description = description.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        allPlaylists[idx].updatedAt = Date()
-        persist()
+        updated[idx].updatedAt = Date()
+        updated[idx].detailsUpdatedAt = updated[idx].updatedAt
+        if updated[idx].removedAt == nil { updated[idx].removedAt = [:] }
+        save(updated)
     }
 
     func updateDetails(id: String, name: String, description: String, jpeg: Data?, inCreated: Bool) throws {
@@ -163,88 +182,82 @@ final class LocalPlaylistStore: ObservableObject {
             updated[index].coverRevision = jpeg == nil ? nil : UUID()
         }
         updated[index].updatedAt = Date()
-        try JSONEncoder().encode(updated).write(to: fileURL, options: .atomic)
-        allPlaylists = updated
-        syncChanges.send(())
+        updated[index].detailsUpdatedAt = updated[index].updatedAt
+        if updated[index].removedAt == nil { updated[index].removedAt = [:] }
+        try commit(updated)
     }
 
-    func setInCreated(id: String, inCreated: Bool) {
-        guard let index = allPlaylists.firstIndex(where: { $0.id == id && !$0.deleted }) else { return }
-        guard allPlaylists[index].inCreated != inCreated else { return }
-        allPlaylists[index].inCreated = inCreated
-        allPlaylists[index].updatedAt = Date()
-        persist()
+    func setInCreated(id: String, inCreated: Bool) -> Bool {
+        var updated = allPlaylists
+        guard let index = allPlaylists.firstIndex(where: { $0.id == id && !$0.deleted }) else { return false }
+        guard updated[index].inCreated != inCreated else { return true }
+        updated[index].inCreated = inCreated
+        updated[index].updatedAt = Date()
+        updated[index].detailsUpdatedAt = updated[index].updatedAt
+        if updated[index].removedAt == nil { updated[index].removedAt = [:] }
+        return save(updated)
     }
 
-    func deletePlaylist(id: String) {
-        guard let idx = allPlaylists.firstIndex(where: { $0.id == id && !$0.deleted }) else { return }
-        allPlaylists[idx].deleted = true
-        allPlaylists[idx].coverJPEG = nil
-        allPlaylists[idx].coverRevision = nil
-        allPlaylists[idx].entries = []
-        allPlaylists[idx].updatedAt = Date()
-        persist()
+    func deletePlaylist(id: String) -> Bool {
+        var updated = allPlaylists
+        guard let idx = allPlaylists.firstIndex(where: { $0.id == id && !$0.deleted }) else { return false }
+        updated[idx].deleted = true
+        updated[idx].coverJPEG = nil
+        updated[idx].coverRevision = nil
+        updated[idx].entries = []
+        updated[idx].updatedAt = Date()
+        updated[idx].detailsUpdatedAt = updated[idx].updatedAt
+        if updated[idx].removedAt == nil { updated[idx].removedAt = [:] }
+        return save(updated)
     }
 
-    func addTracks(_ tracks: [Track], to playlistID: String) {
-        guard let idx = allPlaylists.firstIndex(where: { $0.id == playlistID && !$0.deleted }) else { return }
-        var existingIDs = Set(allPlaylists[idx].entries.map(\.id))
+    func addTracks(_ tracks: [Track], to playlistID: String) -> Bool {
+        var updated = allPlaylists
+        guard let idx = allPlaylists.firstIndex(where: { $0.id == playlistID && !$0.deleted }) else { return false }
+        var existingIDs = Set(updated[idx].entries.map(\.id))
         var appended = false
         for track in tracks {
             let entry = LocalPlaylistEntry.capture(track: track)
             if existingIDs.insert(entry.id).inserted {
-                allPlaylists[idx].entries.append(entry)
+                updated[idx].entries.append(entry)
                 appended = true
             }
         }
-        guard appended else { return }
-        allPlaylists[idx].updatedAt = Date()
-        persist()
+        guard appended else { return true }
+        let now = Date()
+        updated[idx].detailsUpdatedAt = allPlaylists[idx].detailsUpdatedAt ?? allPlaylists[idx].updatedAt
+        updated[idx].updatedAt = now
+        if updated[idx].removedAt == nil { updated[idx].removedAt = [:] }
+        return save(updated)
     }
 
     func removeEntry(id entryID: String, from playlistID: String) {
+        var updated = allPlaylists
         guard let idx = allPlaylists.firstIndex(where: { $0.id == playlistID && !$0.deleted }) else { return }
-        let before = allPlaylists[idx].entries.count
-        allPlaylists[idx].entries.removeAll { $0.id == entryID }
-        guard allPlaylists[idx].entries.count != before else { return }
-        allPlaylists[idx].updatedAt = Date()
-        persist()
+        let before = updated[idx].entries.count
+        updated[idx].entries.removeAll { $0.id == entryID }
+        guard updated[idx].entries.count != before else { return }
+        let now = Date()
+        updated[idx].detailsUpdatedAt = allPlaylists[idx].detailsUpdatedAt ?? allPlaylists[idx].updatedAt
+        updated[idx].updatedAt = now
+        updated[idx].removedAt = (updated[idx].removedAt ?? [:]).merging([entryID: now], uniquingKeysWith: max)
+        save(updated)
     }
 
-    func removeTrack(_ track: Track, from playlistID: String) {
-        let origin = CrossPlatformTrackMatcher.originPlatform(for: track)
-        guard let idx = allPlaylists.firstIndex(where: { $0.id == playlistID && !$0.deleted }) else { return }
-        let before = allPlaylists[idx].entries.count
-        allPlaylists[idx].entries.removeAll { $0.track.id == track.id && $0.originPlatform == origin }
-        guard allPlaylists[idx].entries.count != before else { return }
-        allPlaylists[idx].updatedAt = Date()
-        persist()
+    func exportForSync() throws -> [LocalPlaylist] {
+        guard !unreadable else { throw CocoaError(.fileReadCorruptFile) }
+        return allPlaylists
     }
 
-    func exportForSync() -> [LocalPlaylist] {
-        allPlaylists
-    }
-
-    func mergeRemote(_ remoteBatches: [[LocalPlaylist]]) {
-        var byID: [String: LocalPlaylist] = Dictionary(uniqueKeysWithValues: allPlaylists.map { ($0.id, $0) })
-        var changed = false
-        for batch in remoteBatches {
-            for incoming in batch {
-                if let current = byID[incoming.id] {
-                    if incoming.updatedAt > current.updatedAt {
-                        byID[incoming.id] = incoming
-                        changed = true
-                    }
-                } else {
-                    byID[incoming.id] = incoming
-                    changed = true
-                }
-            }
+    func mergeRemote(_ remoteBatches: [[LocalPlaylist]]) throws {
+        var byID = Dictionary(allPlaylists.map { ($0.id, $0) }, uniquingKeysWith: LocalPlaylist.merging)
+        for incoming in remoteBatches.joined() {
+            byID[incoming.id] = byID[incoming.id].map { LocalPlaylist.merging($0, incoming) } ?? incoming
         }
-        guard changed else { return }
-        allPlaylists = byID.values.sorted { $0.createdAt > $1.createdAt }
+        let updated = byID.values.sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt }
+        guard updated != allPlaylists else { return }
+        try commit(updated, notifySync: false)
         hydrateAllTracks()
-        persist(notifySync: false)
     }
 
     private func deduplicatedEntries(for tracks: [Track]) -> [LocalPlaylistEntry] {

@@ -2032,7 +2032,7 @@ struct IOSLibraryView: View {
                 let name = newLocalPlaylistName.trimmingCharacters(in: .whitespaces)
                 newLocalPlaylistName = ""
                 guard !name.isEmpty else { return }
-                localPlaylists.createPlaylist(name: name)
+                guard localPlaylists.createPlaylist(name: name) != nil else { return }
                 ToastCenter.shared.show("已创建本地聚合歌单「\(name)」")
             }
             Button("取消", role: .cancel) { newLocalPlaylistName = "" }

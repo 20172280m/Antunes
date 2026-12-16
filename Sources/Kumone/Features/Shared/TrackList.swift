@@ -337,7 +337,7 @@ struct TrackRow: View {
             #else
             TrackDownloadButton(track: track, isVisible: false)
             #endif
-            let liked = account.isLiked(track.id)
+            let liked = account.isLiked(track)
             Button {
                 Task { await account.toggleLike(track: track) }
             } label: {
@@ -408,7 +408,7 @@ struct TrackContextMenu: ViewModifier {
             player.addToPlayNext(track)
         }
         Divider()
-        let liked = account.isLiked(track.id)
+        let liked = account.isLiked(track)
         Button(liked ? String(localized: "从「我喜欢」中移除") : String(localized: "添加到「我喜欢」")) {
             Task { await account.toggleLike(track: track) }
         }
@@ -428,7 +428,7 @@ struct TrackContextMenu: ViewModifier {
                 }
             }
         }
-        if !account.isLiked(track.id), let onRecommendationReplaced {
+        if !account.isLiked(track), let onRecommendationReplaced {
             Button(String(localized: "不感兴趣")) {
                 guard !isReplacingRecommendation else { return }
                 let trackID = track.id
@@ -1283,13 +1283,14 @@ struct AddToPlaylistSheet: View {
 
     private func addToLocalPlaylist(_ playlist: LocalPlaylist) {
         guard !isBusy, !tracks.isEmpty else { return }
-        localStore.addTracks(tracks, to: playlist.id)
+        guard localStore.addTracks(tracks, to: playlist.id) else { return }
         dismiss()
         ToastCenter.shared.show("已收藏到「\(playlist.name)」")
     }
 
     private func resolveTracksForCloud(_ sourceTracks: [Track], targetPlatform: MusicPlatform) async -> [Track]? {
         let target = targetPlatform
+        let scope = AccountStore.shared.offlineScope
         var resolved: [Track] = []
         var skippedReasons: [String] = []
         for track in sourceTracks {
@@ -1307,12 +1308,16 @@ struct AddToPlaylistSheet: View {
                     statusMessage = "已取消选择《\(track.name)》"
                     return nil
                 }
+            case .searchFailed:
+                statusMessage = "匹配请求失败，请稍后重试"
+                return nil
             case .noCopyright(let p):
                 skippedReasons.append("《\(track.name)》在\(p.shortBadge)暂无版权")
             case .notFound(let p):
                 skippedReasons.append("《\(track.name)》在\(p.shortBadge)未找到")
             }
         }
+        guard !Task.isCancelled, scope == AccountStore.shared.offlineScope else { return nil }
         if resolved.isEmpty {
             statusMessage = skippedReasons.first ?? "目标平台无法添加所选歌曲"
             return nil
@@ -1353,7 +1358,7 @@ struct AddToPlaylistSheet: View {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !isBusy, !tracks.isEmpty else { return }
         if createAsLocal {
-            let created = localStore.createPlaylist(name: name, initialTracks: tracks)
+            guard let created = localStore.createPlaylist(name: name, initialTracks: tracks) else { return }
             dismiss()
             ToastCenter.shared.show("已创建本地聚合歌单「\(created.name)」")
             return

@@ -324,7 +324,7 @@ struct LikeButton: View {
     @EnvironmentObject private var account: AccountStore
 
     var body: some View {
-        let liked = account.isLiked(trackID)
+        let liked = PlayerService.shared.currentTrack.flatMap { $0.id == trackID ? account.isLiked($0) : nil } ?? account.isLiked(trackID)
         PlayerIconButton(
             icon: liked ? "heart.fill" : "heart", size: size,
             isActive: liked,

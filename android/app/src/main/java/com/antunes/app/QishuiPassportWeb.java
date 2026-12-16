@@ -293,6 +293,7 @@ final class QishuiPassportWeb {
         copyAll(resp, decision);
         copyAll(data, decision);
         decision.remove("data");
+        decision = unwrapVerificationDecision(decision);
         if (decision.optString("verify_portrait_id", "").isEmpty()) {
             decision.put("verify_portrait_id", portraitId);
         }
@@ -316,8 +317,8 @@ final class QishuiPassportWeb {
                 encodeForm(packMap)
             );
             if (gen != flowGen) throw new IOException("汽水登录会话已更新");
-            JSONObject expData = expanded.optJSONObject("data");
-            copyAll(expData != null ? expData : expanded, decision);
+            JSONObject expData = verificationObject(expanded.opt("data"));
+            copyAll(unwrapVerificationDecision(expData != null ? expData : expanded), decision);
         }
 
         Map<String, String> bizParams = parseBizParams(decision.opt("biz_params"));
@@ -531,8 +532,11 @@ final class QishuiPassportWeb {
 
     private boolean runInteractiveVerification(JSONObject rawDecision, JSONObject general) throws Exception {
         JSONObject decision = unwrapVerificationDecision(rawDecision);
-        Object rawUrl = decision.has("url") ? decision.opt("url") : (decision.has("verify_url") ? decision.opt("verify_url") : decision.opt("h5_url"));
-        String verifyUrl = resolveVerificationUrl(rawUrl);
+        String verifyUrl = null;
+        for (String key : new String[]{"url", "verify_url", "h5_url"}) {
+            verifyUrl = resolveVerificationUrl(decision.opt(key));
+            if (verifyUrl != null) break;
+        }
         if (verifyUrl == null || verifyUrl.isEmpty()) {
             throw new IOException("汽水安全验证组件地址无效，请重试");
         }
@@ -1029,36 +1033,43 @@ final class QishuiPassportWeb {
         }
     }
 
-    private static JSONObject unwrapVerificationDecision(JSONObject raw) {
-        if (raw == null) return new JSONObject();
-        JSONObject out = raw;
-        try {
-            out = new JSONObject(raw.toString());
-            for (String key : new String[]{"verify_decision", "verify_center_decision_conf", "decision_conf"}) {
-                Object val = out.opt(key);
-                JSONObject nested = null;
-                if (val instanceof JSONObject) nested = (JSONObject) val;
-                else if (val instanceof String && !((String) val).trim().isEmpty()) {
-                    try { nested = new JSONObject((String) val); } catch (Exception ignored) {}
-                }
-                if (nested != null) {
-                    Iterator<String> it = nested.keys();
-                    while (it.hasNext()) {
-                        String k = it.next();
-                        if (!out.has(k) || out.optString(k, "").isEmpty()) {
-                            out.put(k, nested.opt(k));
-                        }
-                    }
-                }
+    private static JSONObject verificationObject(Object value) {
+        if (value instanceof JSONObject) return (JSONObject) value;
+        if (value instanceof String && ((String) value).trim().startsWith("{")) {
+            try { return new JSONObject((String) value); }
+            catch (org.json.JSONException invalid) { return null; }
+        }
+        return null;
+    }
+
+    private static JSONObject unwrapVerificationDecision(JSONObject raw) throws Exception {
+        return unwrapVerificationDecision(raw, 0);
+    }
+
+    private static JSONObject unwrapVerificationDecision(JSONObject raw, int depth) throws Exception {
+        JSONObject out = new JSONObject();
+        copyAll(raw, out);
+        if (depth >= 4) return out;
+        for (String key : new String[]{"verify_decision", "verify_center_decision_conf", "decision_conf"}) {
+            JSONObject child = verificationObject(raw.opt(key));
+            if (child == null) continue;
+            JSONObject nested = unwrapVerificationDecision(child, depth + 1);
+            Iterator<String> keys = nested.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if (out.isNull(k) || out.optString(k, "").trim().isEmpty()) out.put(k, nested.opt(k));
             }
-        } catch (Exception ignored) {}
+        }
         return out;
     }
 
     private static String resolveVerificationUrl(Object raw) {
         String address = "";
+        JSONObject parsed = verificationObject(raw);
+        if (parsed != null) raw = parsed;
         if (raw instanceof String) {
             address = ((String) raw).trim();
+            if (address.startsWith("{") || address.startsWith("[")) return null;
         } else if (raw instanceof JSONObject) {
             JSONObject obj = (JSONObject) raw;
             String host = obj.optString("host", "").trim();
@@ -1072,7 +1083,7 @@ final class QishuiPassportWeb {
         if (address.isEmpty()) return null;
         try {
             URL u = new URL(new URL("https://api.qishui.com/"), address);
-            if (!"https".equalsIgnoreCase(u.getProtocol())) return null;
+            if (!"https".equalsIgnoreCase(u.getProtocol()) || u.getUserInfo() != null) return null;
             String h = u.getHost().toLowerCase(Locale.ROOT);
             String[] allowed = {"qishui.com", "zijieapi.com", "yhgfb-cn-static.com", "bytetos.com", "bytegoofy.com", "bytegecko.com", "snssdk.com", "bytedance.com", "bytescm.com", "bytedstatic.com", "douyin.com"};
             for (String a : allowed) {

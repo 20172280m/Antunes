@@ -1,11 +1,11 @@
 // 持续热更新：监听 assets，改动即 push 到设备 files/hot/ 并刷新 WebView（复用 hot.sh）。
 //   node hot-watch.mjs
-// 只认 WebView 实际加载的四个文件；保存抖动用 250ms 合并成一次刷新。
+// 只认 WebView 实际加载的文件；保存抖动用 250ms 合并成一次刷新。
 import {watch} from 'node:fs';
 import {execFile} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
-const FILES = new Set(['app.js', 'app.css', 'core.mjs', 'index.html']);
+const FILES = new Set(['artwork-palette.mjs','icons.mjs','track-matching.mjs','player-overlays.css','app.js', 'app.css', 'core.mjs', 'index.html']);
 const assets = fileURLToPath(new URL('../../android/app/src/main/assets/', import.meta.url));
 const here = fileURLToPath(new URL('.', import.meta.url));
 

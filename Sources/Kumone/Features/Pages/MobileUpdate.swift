@@ -55,27 +55,32 @@ private struct MobileRelease: Decodable {
 
     static func download(_ url: URL, asset: Asset,
                          report: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        let downloader = IPAProgress(size: asset.size, report: report)
+        guard let digest = asset.digest?.lowercased(),
+              digest.range(of: #"^sha256:[0-9a-f]{64}$"#, options: .regularExpression) != nil else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        let downloader = IPAProgress(size: asset.size, filename: asset.name, report: report)
         let (temp, response) = try await downloader.download(url)
+        var verified = false
+        defer {
+            if !verified { try? FileManager.default.removeItem(at: temp.deletingLastPathComponent()) }
+        }
+        try Task.checkCancellation()
         let data = try Data(contentsOf: temp, options: .mappedIfSafe)
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https",
               data.count == asset.size, data.starts(with: [0x50, 0x4b, 0x03, 0x04]) else {
             throw URLError(.cannotDecodeContentData)
         }
-        if let digest = asset.digest {
-            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            guard digest.lowercased() == "sha256:" + hash else { throw URLError(.cannotDecodeContentData) }
-        }
-        let manager = FileManager.default
-        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = directory.appendingPathComponent(asset.name)
-        try manager.moveItem(at: temp, to: file)
-        return file
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard digest == "sha256:" + hash else { throw URLError(.cannotDecodeContentData) }
+        try Task.checkCancellation()
+        verified = true
+        return temp
     }
 }
 
 private final class IPAProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let filename: String
     private let size: Int64
     private let report: @Sendable (Double) -> Void
     private let lock = NSLock()
@@ -85,7 +90,8 @@ private final class IPAProgress: NSObject, URLSessionDownloadDelegate, @unchecke
     private var cancelled = false
     private var settled = false
 
-    init(size: Int64, report: @escaping @Sendable (Double) -> Void) {
+    init(size: Int64, filename: String, report: @escaping @Sendable (Double) -> Void) {
+        self.filename = filename
         self.size = size
         self.report = report
     }
@@ -123,9 +129,11 @@ private final class IPAProgress: NSObject, URLSessionDownloadDelegate, @unchecke
             continuation = nil
             settled = true
         }
-        let task = self.task
+        let session = self.session
+        self.session = nil
+        self.task = nil
         lock.unlock()
-        task?.cancel()
+        session?.invalidateAndCancel()
         pending?.resume(throwing: CancellationError())
     }
 
@@ -133,6 +141,9 @@ private final class IPAProgress: NSObject, URLSessionDownloadDelegate, @unchecke
         lock.lock()
         guard !settled else {
             lock.unlock()
+            if case .success(let (file, _)) = result {
+                try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            }
             return
         }
         settled = true
@@ -152,10 +163,13 @@ private final class IPAProgress: NSObject, URLSessionDownloadDelegate, @unchecke
         do {
             guard let response = downloadTask.response else { throw URLError(.badServerResponse) }
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-            let file = directory.appendingPathComponent(downloadTask.originalRequest?.url?.lastPathComponent ?? "update.ipa")
+            let file = directory.appendingPathComponent(filename)
             try manager.moveItem(at: location, to: file)
             finish(.success((file, response)))
-        } catch { finish(.failure(error)) }
+        } catch {
+            try? manager.removeItem(at: directory)
+            finish(.failure(error))
+        }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,

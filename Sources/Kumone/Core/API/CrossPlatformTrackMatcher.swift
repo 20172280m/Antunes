@@ -10,6 +10,7 @@ enum CrossPlatformTrackMatcher {
         case multiple([Track])
         case noCopyright(MusicPlatform)
         case notFound(MusicPlatform)
+        case searchFailed
     }
 
     @MainActor
@@ -40,78 +41,70 @@ enum CrossPlatformTrackMatcher {
         let altQuery = stripped.isEmpty ? rawQuery : (stripped + " " + artistHint).trimmingCharacters(in: .whitespacesAndNewlines)
         let queries = altQuery == rawQuery ? [rawQuery] : [rawQuery, altQuery]
 
-        var allCandidates: [Track] = []
-        var seenIDs = Set<Int>()
+        var seen = Set<Int>()
+        var candidates: [Track] = []
+        var succeeded = false
         for q in queries {
-            let hits = await searchSongs(query: q, platform: targetPlatform, limit: 15)
-            for item in hits where seenIDs.insert(item.id).inserted {
-                allCandidates.append(item)
+            guard !Task.isCancelled else { return .searchFailed }
+            guard let hits = try? await searchSongs(query: q, platform: targetPlatform, limit: 15) else { continue }
+            succeeded = true
+            for hit in hits where seen.insert(hit.id).inserted { candidates.append(hit) }
+            let result = rank(track, candidates, targetPlatform)
+            switch result {
+            case .unique, .multiple: return result
+            default: continue
             }
-            if !allCandidates.isEmpty { break }
         }
-
-        let matching = allCandidates.filter { PlaybackTrackMatch.matches(track, title: $0.name, artist: $0.artistNames, durationMS: Double($0.durationMS)) }
-        let pool = matching.isEmpty ? allCandidates : matching
-        let playable = pool.filter { !$0.noCopyright && $0.fee != 4 }
-
-        guard !playable.isEmpty else {
-            let hasBlocked = matching.contains { $0.noCopyright }
-            return hasBlocked ? .noCopyright(targetPlatform) : .notFound(targetPlatform)
-        }
-
-        let scored: [(Track, Int)] = playable.map { candidate in
-            (candidate, similarityScore(original: track, candidate: candidate))
-        }.filter { $0.1 >= 55 }.sorted { $0.1 > $1.1 }
-
-        let ranked = scored.isEmpty ? playable.prefix(5).map { ($0, 50) } : scored
-        if ranked.count == 1 {
-            return .unique(ranked[0].0)
-        }
-        if let first = ranked.first, ranked.count >= 2, first.1 >= 120, first.1 - ranked[1].1 >= 35 {
-            return .unique(first.0)
-        }
-        return .multiple(Array(ranked.prefix(8).map(\.0)))
+        return succeeded ? rank(track, candidates, targetPlatform) : .searchFailed
     }
 
-    private static func searchSongs(query: String, platform: MusicPlatform, limit: Int) async -> [Track] {
+    static func rank(_ source: Track, _ candidates: [Track], _ platform: MusicPlatform) -> MatchOutcome {
+        func normalized(_ s: String) -> String {
+            s.precomposedStringWithCompatibilityMapping.lowercased()
+                .replacingOccurrences(of: #"[\s\p{P}\p{S}]+"#, with: "", options: .regularExpression)
+        }
+        func artists(_ track: Track) -> Set<String> {
+            let parts = track.artistNames.components(separatedBy: CharacterSet(charactersIn: "、/,，;；&"))
+            return Set(parts.map(normalized).filter { !$0.isEmpty })
+        }
+        func edition(_ track: Track) -> String {
+            let name = track.name.lowercased()
+            guard let range = name.range(of: "live|现场|伴奏|纯音乐|remix|dj|翻唱|cover", options: .regularExpression) else { return "" }
+            return String(name[range])
+        }
+        let title = normalized(PlaybackTrackMatch.strippedTitle(source.name))
+        guard !title.isEmpty else { return .notFound(platform) }
+        let names = artists(source)
+        let sourceEdition = edition(source)
+        var blocked = false
+        var ranked: [(track: Track, score: Int)] = []
+        for item in candidates {
+            guard normalized(PlaybackTrackMatch.strippedTitle(item.name)) == title else { continue }
+            let other = artists(item)
+            let shared = !names.isDisjoint(with: other)
+            if !names.isEmpty && !other.isEmpty && !shared { continue }
+            let delta = source.durationMS > 0 && item.durationMS > 0 ? abs(source.durationMS - item.durationMS) : 0
+            if delta > 10_000 { continue }
+            if item.noCopyright { blocked = true; continue }
+            let exact = sourceEdition == edition(item) && delta <= 3_500
+            ranked.append((item, (shared ? 2 : 0) + (exact ? 1 : 0)))
+        }
+        guard !ranked.isEmpty else { return blocked ? .noCopyright(platform) : .notFound(platform) }
+        if ranked.count == 1, ranked[0].score == 3 { return .unique(ranked[0].track) }
+        return .multiple(ranked.sorted { $0.score > $1.score }.prefix(8).map(\.track))
+    }
+
+    private static func searchSongs(query: String, platform: MusicPlatform, limit: Int) async throws -> [Track] {
         switch platform {
         case .netease:
-            return (try? await MusicAPI.search(query, type: .songs, limit: limit, useActivePlatform: false))?.songs ?? []
+            return (try await MusicAPI.search(query, type: .songs, limit: limit, useActivePlatform: false)).songs ?? []
         case .qq:
-            return await QQMusicAuth.shared.searchSongs(query: query, limit: limit)
+            return try await QQMusicAuth.shared.matchingSongs(query: query, limit: limit)
         case .kugou, .qishui, .bodian:
-            return (try? await ExtraPlatformRouter.shared.search(query, type: .songs, limit: limit, offset: 0, platform: platform))?.songs ?? []
+            return (try await ExtraPlatformRouter.shared.search(query, type: .songs, limit: limit, offset: 0, platform: platform)).songs ?? []
         }
     }
 
-    private static func similarityScore(original: Track, candidate: Track) -> Int {
-        var score = 0
-        let origKey = PlaybackTrackMatch.key(original.name)
-        let candKey = PlaybackTrackMatch.key(candidate.name)
-        let origBase = PlaybackTrackMatch.key(PlaybackTrackMatch.strippedTitle(original.name))
-        let candBase = PlaybackTrackMatch.key(PlaybackTrackMatch.strippedTitle(candidate.name))
-        if origKey == candKey { score += 110 }
-        else if !origBase.isEmpty && origBase == candBase { score += 85 }
-        else if !origBase.isEmpty && (candBase.contains(origBase) || origBase.contains(candBase)) { score += 45 }
-
-        let origArt = PlaybackTrackMatch.key(original.artistNames)
-        let candArt = PlaybackTrackMatch.key(candidate.artistNames)
-        if !origArt.isEmpty && !candArt.isEmpty {
-            if origArt == candArt { score += 60 }
-            else {
-                let firstA = PlaybackTrackMatch.key(original.artists.first?.name ?? original.artistNames)
-                let firstB = PlaybackTrackMatch.key(candidate.artists.first?.name ?? candidate.artistNames)
-                if !firstA.isEmpty && (candArt.contains(firstA) || origArt.contains(firstB)) { score += 40 }
-            }
-        }
-        if original.durationMS > 0 && candidate.durationMS > 0 {
-            let delta = abs(original.durationMS - candidate.durationMS)
-            if delta <= 3_000 { score += 25 }
-            else if delta <= 8_000 { score += 10 }
-            else if delta > 20_000 { score -= 35 }
-        }
-        return score
-    }
 }
 
 /// Global presenter for cross-platform candidate disambiguation when liking a song.

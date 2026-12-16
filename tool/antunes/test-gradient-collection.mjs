@@ -4,7 +4,7 @@ import {resolve} from 'node:path';
 import vm from 'node:vm';
 const root=process.argv[2]||resolve(import.meta.dirname,'../..');
 const r=f=>readFileSync(resolve(root,f),'utf8');
-const app=r('android/app/src/main/assets/app.js');
+const app=r('android/app/src/main/assets/app.js').replace('let ambientToken=0;',r('android/app/src/main/assets/artwork-palette.mjs').split('export {')[0]);
 assert(app.includes("selectRow('横屏歌单封面风格','collectionCoverStyleLandscape'"),'portrait and landscape need different setting keys');
 assert.match(app,/selectRow\('竖屏歌单封面风格','collectionCoverStyle'/);
 assert.match(app,/collectionCoverStyle:'classic'/);

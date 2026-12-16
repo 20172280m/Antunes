@@ -497,7 +497,7 @@ struct AppleMusicNowPlayingView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if let track = player.currentTrack {
-                let isLiked = account.isLiked(track.id)
+                let isLiked = account.isLiked(track)
                 Button {
                     Task { await account.toggleLike(track: track) }
                 } label: {

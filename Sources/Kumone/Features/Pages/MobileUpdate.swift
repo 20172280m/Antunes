@@ -53,8 +53,10 @@ private struct MobileRelease: Decodable {
         throw URLError(.badServerResponse)
     }
 
-    static func download(_ url: URL, asset: Asset, delegate: IPAProgress) async throws -> URL {
-        let (temp, response) = try await URLSession.shared.download(from: url, delegate: delegate)
+    static func download(_ url: URL, asset: Asset,
+                         report: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        let downloader = IPAProgress(size: asset.size, report: report)
+        let (temp, response) = try await downloader.download(url)
         let data = try Data(contentsOf: temp, options: .mappedIfSafe)
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https",
               data.count == asset.size, data.starts(with: [0x50, 0x4b, 0x03, 0x04]) else {
@@ -74,18 +76,98 @@ private struct MobileRelease: Decodable {
 }
 
 private final class IPAProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    let size: Int64
-    let report: @Sendable (Double) -> Void
+    private let size: Int64
+    private let report: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var session: URLSession?
+    private var task: URLSessionDownloadTask?
+    private var cancelled = false
+    private var settled = false
+
     init(size: Int64, report: @escaping @Sendable (Double) -> Void) {
         self.size = size
         self.report = report
     }
+
+    func download(_ url: URL) async throws -> (URL, URLResponse) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 600
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        lock.withLock { self.session = session }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if cancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                self.continuation = continuation
+                let task = session.downloadTask(with: url)
+                self.task = task
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            cancel()
+        }
+    }
+
+    private func cancel() {
+        lock.lock()
+        cancelled = true
+        let pending = continuation
+        if pending != nil {
+            continuation = nil
+            settled = true
+        }
+        let task = self.task
+        lock.unlock()
+        task?.cancel()
+        pending?.resume(throwing: CancellationError())
+    }
+
+    private func finish(_ result: Result<(URL, URLResponse), Error>) {
+        lock.lock()
+        guard !settled else {
+            lock.unlock()
+            return
+        }
+        settled = true
+        let pending = continuation
+        continuation = nil
+        let session = self.session
+        self.session = nil
+        lock.unlock()
+        pending?.resume(with: result)
+        session?.finishTasksAndInvalidate()
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didFinishDownloadingTo location: URL) {}
+                    didFinishDownloadingTo location: URL) {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            guard let response = downloadTask.response else { throw URLError(.badServerResponse) }
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent(downloadTask.originalRequest?.url?.lastPathComponent ?? "update.ipa")
+            try manager.moveItem(at: location, to: file)
+            finish(.success((file, response)))
+        } catch { finish(.failure(error)) }
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
-        report(min(1, Double(totalBytesWritten) / Double(size)))
+        guard size > 0 else { return }
+        report(min(1, max(0, Double(totalBytesWritten) / Double(size))))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)) }
+        else { finish(.failure(URLError(.badServerResponse))) }
     }
 }
 
@@ -94,6 +176,14 @@ struct StartupUpdateCheck: ViewModifier {
     @State private var checked = false
     @State private var offer: MobileRelease?
     @State private var showing = false
+    @State private var presented = false
+
+    private func presentIfPossible() {
+        guard offer != nil, canPresent, !presented else { return }
+        presented = true
+        showing = true
+    }
+
     func body(content: Content) -> some View {
         content.task {
             guard !checked else { return }
@@ -103,8 +193,11 @@ struct StartupUpdateCheck: ViewModifier {
                   UserDefaults.standard.string(forKey: MobileRelease.ignoredKey) != release.version else { return }
             offer = release
         }
-        .onChange(of: offer?.version) { version in
-            if version != nil && canPresent { showing = true }
+        .onChange(of: offer?.version) { _ in
+            presentIfPossible()
+        }
+        .onChange(of: canPresent) { _ in
+            presentIfPossible()
         }
         .sheet(isPresented: $showing) {
             if let offer { MobileUpdateSheet(offer: offer) }
@@ -186,11 +279,20 @@ struct MobileUpdateSheet: View {
                   let url = URL(string: MobileRelease.releases + "download/" + release.tag_name + "/" + asset.name) else { return }
             progress = 0
             message = nil
-            let delegate = IPAProgress(size: asset.size) { fraction in
-                Task { @MainActor in progress = fraction }
+            do {
+                file = try await MobileRelease.download(url, asset: asset) { fraction in
+                    Task { @MainActor in progress = fraction }
+                }
+            } catch is CancellationError {
+                downloading = false
+                return
+            } catch {
+                if Task.isCancelled {
+                    downloading = false
+                    return
+                }
+                message = "下载失败或文件校验未通过，请重试。"
             }
-            do { file = try await MobileRelease.download(url, asset: asset, delegate: delegate) }
-            catch { message = "下载失败或文件校验未通过，请重试。" }
             downloading = false
         }
     }

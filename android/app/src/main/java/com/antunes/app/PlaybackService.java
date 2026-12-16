@@ -266,6 +266,21 @@ public class PlaybackService extends Service {
 
     @Override public IBinder onBind(Intent i) { return null; }
 
+    /** 队列优先从 MainActivity 落盘的文件读取（避免 Intent 触发 Binder 大小限制），兼容旧的 queue extra。 */
+    private String queueExtra(Intent intent) {
+        String name = intent.getStringExtra("queueFile");
+        if (name == null || name.isEmpty()) return intent.getStringExtra("queue");
+        if (name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf((char)0) >= 0 || name.equals(".") || name.equals("..")) return null;
+        File file = new File(new File(getFilesDir(), "playback_queue"), name);
+        try {
+            return new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (file.isFile()) file.delete();
+        }
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         showNotification();
         if (intent != null) {
@@ -275,11 +290,11 @@ public class PlaybackService extends Service {
                            intent.getIntExtra("sceneId", -1));
             } else if ("radioInsert".equals(action)) {
                 if (radio != null) try {
-                    JSONObject track = new JSONArray(intent.getStringExtra("queue")).getJSONObject(0);
+                    JSONObject track = new JSONArray(queueExtra(intent)).getJSONObject(0);
                     if (track.optLong("id") == 0 || radio.buffer.inserted.size() >= 1999) throw new JSONException("invalid queue");
                     radio.buffer.inserted.add(track);
                     changed();
-                } catch (JSONException e) { error = "播放队列无效"; changed(); }
+                } catch (Exception e) { error = "播放队列无效"; changed(); }
             } else if ("radioJump".equals(action)) {
                 int n = (int) intent.getLongExtra("value", -1);
                 if (radio != null && !radioWaiting && n > 0 && n <= radio.buffer.inserted.size()) {
@@ -292,14 +307,14 @@ public class PlaybackService extends Service {
                 radio = null;
                 radioWaiting = false;
                 try {
-                    JSONArray next = new JSONArray(intent.getStringExtra("queue"));
+                    JSONArray next = new JSONArray(queueExtra(intent));
                     if (next.length() == 0 || next.length() > 2000) throw new Exception();
                     queue=next; index=Math.max(0,Math.min(intent.getIntExtra("index",0),queue.length()-1));
                     mode=intent.getStringExtra("mode"); load();
                 } catch (Exception e) { error="播放队列无效"; changed(); }
             } else if ("replaceQueue".equals(action)) {
                 if (radio != null) return START_NOT_STICKY;
-                try { JSONArray next = new JSONArray(intent.getStringExtra("queue")); if(next.length() > 0 && next.length() <= 2000) { queue = next; index = Math.max(0,Math.min(intent.getIntExtra("index",index),queue.length()-1));persist();changed(); } } catch(Exception e) { error="播放队列无效";changed(); }
+                try { JSONArray next = new JSONArray(queueExtra(intent)); if(next.length() > 0 && next.length() <= 2000) { queue = next; index = Math.max(0,Math.min(intent.getIntExtra("index",index),queue.length()-1));persist();changed(); } } catch(Exception e) { error="播放队列无效";changed(); }
             } else if ("reload".equals(action)) {
                 long resumePos = intent.hasExtra("value") ? Math.max(0, intent.getLongExtra("value", 0)) : currentPositionMs();
                 String quality = intent.getStringExtra("quality");

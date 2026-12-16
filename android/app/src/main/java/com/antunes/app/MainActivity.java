@@ -1008,11 +1008,47 @@ public class MainActivity extends Activity {
         else getSharedPreferences("player", MODE_PRIVATE).edit().remove("queue").remove("index").remove("position").apply();
     }
 
+    private static final String QUEUE_DIR = "playback_queue";
+    private static final java.util.concurrent.atomic.AtomicLong queueFileSequence = new java.util.concurrent.atomic.AtomicLong();
+
+    /**
+     * 大歌单的 queue JSON 可能超过 Binder 事务上限，直接塞进启动服务的 Intent 会抛
+     * TransactionTooLargeException，被上层误报成「播放服务启动失败」。
+     * 队列先落到应用私有目录，Intent 里只传文件名；服务读完后立即删除。
+     */
+    private String writeQueueFile(JSONArray queue) throws Exception {
+        File dir = new File(getFilesDir(), QUEUE_DIR);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("队列目录不可用");
+        File target = new File(dir, "queue-" + System.currentTimeMillis() + "-" + queueFileSequence.incrementAndGet() + ".json");
+        File temp = new File(dir, target.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write(queue.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.getFD().sync();
+        }
+        if (!temp.renameTo(target)) {
+            temp.delete();
+            throw new IOException("队列写入失败");
+        }
+        // 极端情况下服务没被拉起，未消费的旧队列会残留；只保留最近 8 份。
+        File[] stale = dir.listFiles((d, name) -> name.startsWith("queue-") && name.endsWith(".json"));
+        if (stale != null && stale.length > 8) {
+            Arrays.sort(stale, Comparator.comparingLong((File f) -> f.lastModified()));
+            for (int i = 0; i < stale.length - 8; i++) if (!stale[i].equals(target)) stale[i].delete();
+        }
+        return target.getName();
+    }
+
     void control(JSONObject a){
         String action=a.optString("action");
         if(!Set.of("radio","radioTrash","radioInsert","radioJump","queue","replaceQueue","toggle","pause","next","previous","seek","mode","sleep","remove","reload","resumeCached").contains(action))return;
         Intent intent=new Intent(this,PlaybackService.class).putExtra("action",action).putExtra("value",a.optLong("value",0)).putExtra("mode",a.optString("mode","list"));
-        if(action.equals("queue")||action.equals("replaceQueue")||action.equals("radioInsert")){JSONArray q=a.optJSONArray("queue");if(q==null||q.length()==0)return;intent.putExtra("queue",q.toString()).putExtra("index",a.optInt("index",0));}
+        if(action.equals("queue")||action.equals("replaceQueue")||action.equals("radioInsert")){
+            JSONArray q=a.optJSONArray("queue");
+            if(q==null||q.length()==0)return;
+            try{intent.putExtra("queueFile",writeQueueFile(q));}
+            catch(Exception e){evaluate("window.dispatchEvent(new CustomEvent('native-error',{detail:'播放队列准备失败'}));");return;}
+            intent.putExtra("index",a.optInt("index",0));
+        }
         // 手动换档位：这一次跳过本地文件，按新档位重新取网络地址。
         if(action.equals("reload")){
             intent.putExtra("force",a.optBoolean("force",true));

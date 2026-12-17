@@ -54,6 +54,9 @@ public enum LyricFont {
     /// 用导入时记下的真实文件名，其次按净化名猜，最后兜底扫目录取第一个。
     /// 这个顺序能保证重启后一定重新登记，不会静默回落系统字体。
     public static func registerSelection() {
+        if let file = UserDefaults.standard.string(forKey: "appleMusic.fontFile") {
+            register(appleDirectory.appendingPathComponent(file))
+        }
         let name = selectedName
         guard !name.isEmpty else { return }
         var url = fontFileURL(for: name)
@@ -82,7 +85,11 @@ public enum LyricFont {
     }
 
     /// 导入一个字体文件，返回它的 PostScript 名。失败抛 `ImportError`。
-    static func importFont(from source: URL) throws -> (postScriptName: String, displayName: String) {
+    private static var appleDirectory: URL {
+        directory.deletingLastPathComponent().appendingPathComponent("AppleLyricFonts", isDirectory: true)
+    }
+
+    static func importFont(from source: URL, appleMusic: Bool = false) throws -> (postScriptName: String, displayName: String) {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
 
@@ -115,9 +122,10 @@ public enum LyricFont {
         else { throw ImportError.unreadable }
 
         let fileManager = FileManager.default
+        let directory = appleMusic ? appleDirectory : Self.directory
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         // 换字体时先把旧的清掉，避免目录里堆文件。
-        clearFiles()
+        clearFiles(in: directory)
         let fileName = "\(sanitize(postScript)).\(ext)"
         let destination = directory.appendingPathComponent(fileName)
         try data.write(to: destination, options: .atomic)
@@ -133,13 +141,19 @@ public enum LyricFont {
             throw ImportError.notUsable(postScript)
         }
         #endif
-        UserDefaults.standard.set(fileName, forKey: SettingsManager.Keys.lyricsFontFile)
+        UserDefaults.standard.set(fileName, forKey: appleMusic ? "appleMusic.fontFile" : SettingsManager.Keys.lyricsFontFile)
         return (postScript, source.deletingPathExtension().lastPathComponent)
     }
 
     /// 恢复系统字体：删文件、清记录。
-    static func clear() {
-        clearFiles()
+    static func clear(appleMusic: Bool = false) {
+        if appleMusic {
+            clearFiles(in: appleDirectory)
+            UserDefaults.standard.removeObject(forKey: "appleMusic.fontFile")
+            UserDefaults.standard.removeObject(forKey: "appleMusic.fontDisplay")
+            return
+        }
+        clearFiles(in: directory)
         UserDefaults.standard.removeObject(forKey: SettingsManager.Keys.lyricsFontName)
         UserDefaults.standard.removeObject(forKey: SettingsManager.Keys.lyricsFontDisplayName)
         UserDefaults.standard.removeObject(forKey: SettingsManager.Keys.lyricsFontFile)
@@ -147,8 +161,8 @@ public enum LyricFont {
 
     /// 画布路径（注音、逐字擦亮）用的 `PlatformFont`：没有自定义字体时返回 nil，
     /// 调用方回落到系统字体。`systemWeight` 是本平台自己的字重类型。
-    static func customPlatformFont(size: CGFloat, systemWeight: PlatformFont.Weight) -> PlatformFont? {
-        let name = selectedName
+    static func customPlatformFont(size: CGFloat, systemWeight: PlatformFont.Weight, appleMusic: Bool = false) -> PlatformFont? {
+        let name = appleMusic ? (UserDefaults.standard.string(forKey: "appleMusic.lyricsFontName") ?? "") : selectedName
         guard !name.isEmpty else { return nil }
         #if os(macOS)
         guard let base = NSFont(name: name, size: size) else { return nil }
@@ -164,9 +178,10 @@ public enum LyricFont {
     }
 
     /// SwiftUI 用的字体：有自定义字体就用它（字重交给 `.weight()`），否则系统字体。
-    static func swiftUIFont(size: CGFloat, weight: Font.Weight, rounded: Bool) -> Font {
-        if !selectedName.isEmpty {
-            return Font.custom(selectedName, size: size).weight(weight)
+    static func swiftUIFont(size: CGFloat, weight: Font.Weight, rounded: Bool, appleMusic: Bool = false) -> Font {
+        let name = appleMusic ? (UserDefaults.standard.string(forKey: "appleMusic.lyricsFontName") ?? "") : selectedName
+        if !name.isEmpty {
+            return Font.custom(name, size: size).weight(weight)
         }
         return .system(size: size, weight: weight, design: rounded ? .rounded : .default)
     }
@@ -183,7 +198,7 @@ public enum LyricFont {
         return true
     }
 
-    private static func clearFiles() {
+    private static func clearFiles(in directory: URL) {
         let fileManager = FileManager.default
         guard let items = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         else { return }

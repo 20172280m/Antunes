@@ -298,7 +298,7 @@ struct PlayerClearanceSpacer: View {
         if let floatingChromeClearance {
             Color.clear.frame(height: floatingChromeClearance)
         } else if settings.onlyLibrarySection {
-            Color.clear.frame(height: player.hasCurrentTrack
+            Color.clear.frame(height: player.miniPlayerTrack != nil
                 ? Theme.Layout.FloatingChrome.miniPlayerHeight
                     + Theme.Layout.FloatingChrome.bottomMargin
                     + Theme.Layout.FloatingChrome.extraPadding
@@ -311,7 +311,7 @@ struct PlayerClearanceSpacer: View {
             // On iOS < 26, customTabInterface floats above content and requires
             // explicit bottom clearance.
             Color.clear.frame(
-                height: player.hasCurrentTrack
+                height: player.miniPlayerTrack != nil
                     ? Theme.Layout.FloatingChrome.fullChromeClearance
                     : Theme.Layout.FloatingChrome.tabBarClearance
             )

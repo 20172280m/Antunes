@@ -90,7 +90,7 @@ struct LyricText: View {
             .accessibilityRepresentation { Text(line.text.isEmpty ? "♪" : line.text) }
         } else {
             Text(line.text.isEmpty ? "♪" : line.text)
-                .font(systemOnly ? .system(size: size, weight: weight) : LyricFont.swiftUIFont(size: size, weight: weight, rounded: rounded))
+                .font(LyricFont.swiftUIFont(size: size, weight: weight, rounded: rounded && !systemOnly, appleMusic: systemOnly))
                 .foregroundStyle(resolvedColor)
         }
     }

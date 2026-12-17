@@ -20,6 +20,18 @@ struct GlassTabBar: View {
         }
     }.withRenderingMode(.alwaysTemplate)
 
+    /// Safari 的 Tab 会自动填充 SF Symbols。复用默认底栏的模板图，
+    /// 只去掉为无文字胶囊补偿的垂直偏移。
+    @available(iOS 26.0, *)
+    static func safariThinIcon(_ symbol: String, selected: Bool) -> Image {
+        typealias Icons = NativeGlassTabBarRepresentable.Coordinator
+        let name = selected ? Icons.filledSymbol(for: symbol) : symbol
+        guard let glyph = Icons.renderedIconOnlyArtwork(symbol: name, pointSize: 23) else {
+            return Image(systemName: name)
+        }
+        return Image(uiImage: glyph.withAlignmentRectInsets(.zero)).renderingMode(.template)
+    }
+
     struct Item: Identifiable {
         let tab: IOSTab
         let title: LocalizedStringKey
@@ -339,7 +351,7 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
             }
         }
 
-        private static func filledSymbol(for symbol: String) -> String {
+        fileprivate static func filledSymbol(for symbol: String) -> String {
             switch symbol {
             case "house": return "house.fill"
             case "square.grid.2x2": return "square.grid.2x2.fill"
@@ -361,7 +373,7 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
 
         private static var radioIcon: UIImage { GlassTabBar.radioImage }
 
-        private static func renderedIconOnlyArtwork(symbol: String, pointSize: CGFloat) -> UIImage? {
+        fileprivate static func renderedIconOnlyArtwork(symbol: String, pointSize: CGFloat) -> UIImage? {
             let key = "\(symbol)_\(Int(pointSize))"
             if let cached = iconCache[key] { return cached }
             let glyph = (symbol == "dot.radiowaves.right" ? Image(uiImage: Self.radioIcon) : Image(systemName: symbol))

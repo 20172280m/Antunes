@@ -169,14 +169,14 @@ public struct IOSMainWindow: View {
                         ToastView(toast: toast)
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
-                    if !player.hasCurrentTrack {
+                    if player.miniPlayerTrack == nil {
                         PlaybackHandoffBanner()
                     }
                 }
                 .padding(.top, 8)
             }
             .animation(.spring(duration: 0.3), value: toasts.current)
-            .animation(.spring(duration: 0.35), value: player.hasCurrentTrack)
+            .animation(player.activeQishuiScene == nil ? .spring(duration: 0.35) : nil, value: player.miniPlayerTrack != nil)
     }
 
     // 壁纸要铺到各个板块页，所以 @AppStorage 提到这一层（page() 在这里铺底色）
@@ -341,11 +341,15 @@ public struct IOSMainWindow: View {
         // 默认仍是 Antunes 的自定义胶囊。打开「Safari底栏」后整套换成
         // Kumone 原版的原生底栏 + 底部 accessory 播放控制器；旧的自定义
         // 底栏、头像折叠、歌词胶囊和自绘迷你播放条都不再构建。
-        if safariTabBar, #available(iOS 26.0, *) {
-            iOS26TabInterface
-        } else {
-            customTabInterface
+        Group {
+            if safariTabBar, #available(iOS 26.0, *) {
+                iOS26TabInterface
+            } else {
+                customTabInterface
+            }
         }
+        .coordinateSpace(name: "tabViewport")
+        .background(TouchFeedbackHost())
     }
 
     /// Attach the bottom mini-player accessory only when something is playing.
@@ -363,11 +367,11 @@ public struct IOSMainWindow: View {
             // the screen centre (#57); not applying it when idle keeps the empty
             // accessory platter gone (#35).
             .modifier(MiniPlayerAccessoryModifier(
-                isActive: player.hasCurrentTrack,
+                isActive: (player.miniPlayerTrack != nil),
                 transitionNamespace: nowPlayingTransition,
                 colorScheme: resolvedColorScheme
             ))
-            .animation(AppAnimation.standard, value: player.hasCurrentTrack)
+            .animation(player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
         // 放在 overlay 之后：偏好从播放条一路传到整屏，才能读到它的中线。
         .onPreferenceChange(MiniPlayerFramePreference.self) { value in
             miniPlayerFrame = value
@@ -375,33 +379,60 @@ public struct IOSMainWindow: View {
     }
 
     @available(iOS 26.0, *)
+    private func safariLabel(_ tab: IOSTab, _ title: LocalizedStringKey) -> some View {
+        let symbol = tabIcon(tab)
+        return Label {
+            Text(title)
+        } icon: {
+            if bottomBarIconWeight != "bold" {
+                GlassTabBar.safariThinIcon(symbol, selected: selectedTab == tab)
+            } else if tab == .fm {
+                Image(uiImage: GlassTabBar.radioImage)
+            } else {
+                Image(systemName: symbol)
+            }
+        }
+    }
+
+    @available(iOS 26.0, *)
     private var iOS26TabView: some View {
         TabView(selection: $selectedTab) {
             if settings.showHome {
-                Tab("推荐", systemImage: "house", value: .home) {
+                Tab(value: IOSTab.home) {
                     tabStack(.home) { HomeView() }.tint(Theme.accent)
+                } label: {
+                    safariLabel(.home, "推荐")
                 }
             }
 
             if settings.showExplore {
-                Tab(account.activePlatform.isExtraPlatform ? "探索" : "精选", systemImage: "square.grid.2x2", value: .explore) {
+                Tab(value: IOSTab.explore) {
                     tabStack(.explore) { ExploreView() }.tint(Theme.accent)
+                } label: {
+                    safariLabel(.explore, account.activePlatform.isExtraPlatform ? "探索" : "精选")
                 }
             }
 
-            Tab("漫游", systemImage: "wave.3.right.circle", value: .fm) {
-                tabStack(.fm) { FMView() }.tint(Theme.accent)
+            if settings.showFM {
+                Tab(value: IOSTab.fm) {
+                    tabStack(.fm) { FMView() }.tint(Theme.accent)
+                } label: {
+                    safariLabel(.fm, "漫游")
+                }
             }
 
-            Tab("我的", systemImage: "person", value: .library) {
+            Tab(value: IOSTab.library) {
                 tabStack(.library) { IOSLibraryView(showLogin: $showLogin) }.tint(Theme.accent)
+            } label: {
+                safariLabel(.library, "我的")
             }
 
             if settings.showSearch {
-                // 与 Kumone 原版的 UISearchTab 对齐：由系统渲染成尾部的
-                // 独立搜索入口，而不是挤进普通标签的长胶囊里。
-                Tab("搜索", systemImage: "magnifyingglass", value: .search, role: .search) {
+                // 保留 Safari 底栏独立的搜索入口。
+                Tab(value: IOSTab.search, role: .search) {
                     tabStack(.search) { SearchView(query: "") }.tint(Theme.accent)
+                } label: {
+                    safariLabel(.search, "搜索")
                 }
             }
         }
@@ -430,7 +461,7 @@ public struct IOSMainWindow: View {
     private func customTabContent(size: CGSize) -> some View {
         Group {
             let isLandscape = size.width > size.height && size.width >= 500
-            let hasTrack = player.hasCurrentTrack
+            let hasTrack = (player.miniPlayerTrack != nil)
             let showsBottomBar = showsBottomNavigation || (lyricsOpen && hasTrack)
             let playerOnly = hasTrack && !showsBottomBar
             let horizontal = isLandscape && hasTrack && showsBottomBar
@@ -541,7 +572,7 @@ public struct IOSMainWindow: View {
             // 铺一层当前 tab 的底色并 ignore 安全区，才能和页面里一致。
             .background(pageBackground(activeTab).ignoresSafeArea())
         }
-        .animation(AppAnimation.standard, value: player.hasCurrentTrack)
+        .animation(player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
     }
 
     /// The bottom row, laid out the way Android's `.bar-row` does it. The two
@@ -555,7 +586,7 @@ public struct IOSMainWindow: View {
                            morphing: Bool,
                            wrapsGlassContainer: Bool = true) -> some View {
         let setExpanded: (Bool) -> Void = { tabsExpanded.wrappedValue = $0 }
-        let hasTrack = player.hasCurrentTrack
+        let hasTrack = (player.miniPlayerTrack != nil)
         let showsNav = showsBottomNavigation
         let lyricSlot = lyricsOpen && hasTrack
         // Android: the avatar only ever replaces the strip in the lyric state
@@ -706,7 +737,7 @@ public struct IOSMainWindow: View {
     /// Four or more tabs leave no width for the strip: it folds into a round
     /// 「词」button and the pair packs to the right, 10pt apart.
     private func showsCollapsedLyric(tabBarExpanded: Bool) -> Bool {
-        lyricsOpen && player.hasCurrentTrack && tabBarExpanded
+        lyricsOpen && (player.miniPlayerTrack != nil) && tabBarExpanded
             && showsBottomNavigation && visibleTabItems.count >= 4
     }
 
@@ -918,11 +949,20 @@ public struct IOSMainWindow: View {
                     // 在导航栈内把壁纸放在不透明底色上，否则底色会盖住壁纸。
                     ZStack {
                         pageBackground(tab)
-                        LibraryWallpaperBackground(
-                            portrait: libraryWallpaper,
-                            landscape: libraryWallpaperLandscape,
-                            enabled: libraryGlassOn && (libraryWallpaperAllTabs || tab == .library)
-                        )
+                        if libraryGlassOn && (libraryWallpaperAllTabs || tab == .library) {
+                            // NavigationStack has an opaque backing. Counter the page translation
+                            // inside its clipped viewport, keeping the wallpaper in window coordinates.
+                            GeometryReader { geo in
+                                LibraryWallpaperBackground(
+                                    portrait: libraryWallpaper, landscape: libraryWallpaperLandscape,
+                                    enabled: true
+                                )
+                                .offset(x: -geo.frame(in: .named("tabViewport")).minX)
+                                .transaction { $0.animation = nil }
+                            }
+                            .clipped()
+                            .allowsHitTesting(false)
+                        }
                     }
                     .ignoresSafeArea()
                 }
@@ -1007,10 +1047,14 @@ enum IOSTab: String, Hashable {
 }
 
 extension IOSMainWindow {
+    private func tabIcon(_ tab: IOSTab) -> String {
+        tabItems.first { $0.tab == tab }?.icon ?? "questionmark"
+    }
+
     private var tabItems: [GlassTabBar.Item] {
         let bold = bottomBarIconWeight == "bold"
         return [
-            .init(tab: .home, title: "推荐", icon: "house"),
+            .init(tab: .home, title: "推荐", icon: bold ? "house.fill" : "house"),
             .init(tab: .explore, title: "精选", icon: bold ? "square.grid.2x2.fill" : "square.grid.2x2"),
             .init(tab: .fm, title: "漫游", icon: bold ? "dot.radiowaves.right" : "dot.radiowaves.left.and.right"),
             .init(tab: .search, title: "搜索", icon: "magnifyingglass"),
@@ -1120,16 +1164,19 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if isActive {
-            content.tabViewBottomAccessory {
-                IOSMiniPlayerAccessory(transitionNamespace: transitionNamespace)
-                    // Pin the scheme so the search-active tab environment
-                    // doesn't flip the bar's text to white (#31).
-                    .environment(\.colorScheme, colorScheme)
-            }
+        if #available(iOS 26.1, *) {
+            // The first station must not replace the entire TabView as the accessory appears.
+            content.tabViewBottomAccessory(isEnabled: isActive) { accessory }
+        } else if isActive {
+            content.tabViewBottomAccessory { accessory }
         } else {
             content
         }
+    }
+
+    private var accessory: some View {
+        IOSMiniPlayerAccessory(transitionNamespace: transitionNamespace)
+            .environment(\.colorScheme, colorScheme)
     }
 }
 
@@ -1230,18 +1277,18 @@ private struct KumoneSafariMiniPlayer: View {
 
     private var summary: some View {
         HStack(alignment: .top, spacing: 8) {
-            CachedAsyncImage(url: player.currentTrack?.album.picUrl?.resizedImageURL(128))
+            CachedAsyncImage(url: player.miniPlayerTrack?.album.picUrl?.resizedImageURL(128))
                 .frame(width: artworkSize, height: artworkSize)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
 
             VStack(alignment: .leading, spacing: metadataSpacing) {
-                Text(player.currentTrack?.name ?? "")
+                Text(player.miniPlayerTrack?.name ?? "")
                     .font(.system(size: isInline ? 10 : 13, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                Text(player.currentTrack?.artistNames ?? "")
+                Text(player.miniPlayerTrack?.artistNames ?? "")
                     .font(.system(size: isInline ? 8 : 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -1250,7 +1297,7 @@ private struct KumoneSafariMiniPlayer: View {
         }
         .contentShape(Rectangle())
         .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(player.currentTrack == nil ? 0 : 1)
+        .opacity(player.miniPlayerTrack == nil ? 0 : 1)
     }
 
     private var artworkSize: CGFloat { isInline ? 28 : 32 }
@@ -1276,8 +1323,8 @@ private struct KumoneSafariMiniPlayer: View {
     }
 
     private var accessibilityLabel: String {
-        let title = player.currentTrack?.name ?? String(localized: "正在播放")
-        guard let artist = player.currentTrack?.artistNames, !artist.isEmpty else {
+        let title = player.miniPlayerTrack?.name ?? String(localized: "正在播放")
+        guard let artist = player.miniPlayerTrack?.artistNames, !artist.isEmpty else {
             return title
         }
         return "\(title)，\(artist)"
@@ -1460,7 +1507,7 @@ struct IOSMiniPlayerBar: View {
 
     private var summarySlot: some View {
         Button(action: openNowPlayingIfShortTap) {
-            trackSummary(for: player.currentTrack)
+            trackSummary(for: player.miniPlayerTrack)
         }
         .buttonStyle(.plain)
         .frame(height: artworkSize)
@@ -1513,8 +1560,8 @@ struct IOSMiniPlayerBar: View {
     }
 
     private var nowPlayingAccessibilityLabel: String {
-        let title = player.currentTrack?.name ?? String(localized: "正在播放")
-        guard let artist = player.currentTrack?.artistNames, !artist.isEmpty else {
+        let title = player.miniPlayerTrack?.name ?? String(localized: "正在播放")
+        guard let artist = player.miniPlayerTrack?.artistNames, !artist.isEmpty else {
             return title
         }
         return "\(title)，\(artist)"
@@ -3042,3 +3089,35 @@ private struct InterfaceSizeKey: PreferenceKey {
         if next.width > 0, next.height > 0 { value = next }
     }
 }
+
+#if os(iOS)
+/// Observe completed taps without delaying controls or claiming scroll gestures.
+private struct TouchFeedbackHost: UIViewRepresentable {
+    final class Host: UIView, UIGestureRecognizerDelegate {
+        private lazy var tap = UITapGestureRecognizer(target: self, action: #selector(feedback))
+        private let generator = UISelectionFeedbackGenerator()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            tap.view?.removeGestureRecognizer(tap)
+            tap.cancelsTouchesInView = false
+            tap.delaysTouchesEnded = false
+            tap.delegate = self
+            window?.addGestureRecognizer(tap)
+        }
+
+        @objc private func feedback() {
+            guard UserDefaults.standard.bool(forKey: "touchFeedback") else { return }
+            generator.selectionChanged()
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+
+    func makeUIView(context: Context) -> Host { Host() }
+    func updateUIView(_ uiView: Host, context: Context) {}
+}
+#endif

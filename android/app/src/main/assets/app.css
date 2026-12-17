@@ -1625,21 +1625,23 @@ html[data-libglass=on] #page[data-route=library] .group{
    壁纸画在 #page 自己的背景上——用伪元素会跟内容抢同一层，滚动区和 fixed 图层还会打架。
    默认只铺「我的」页；data-libwall-all=on 时才铺所有板块页。 */
 html[data-libwall=on][data-libwall-all=on] #page:is([data-route=home],[data-route=explore],[data-route=fm],[data-route=search],[data-route=library]),
-html[data-libwall=on]:not([data-libwall-all=on]) #page[data-route=library]{
+html[data-libwall=on]:not([data-libwall-all=on]) #page[data-route=library]{background:transparent}
+html[data-libwall=on][data-libwall-all=on] body:has(>#page:is([data-route=home],[data-route=explore],[data-route=fm],[data-route=search],[data-route=library])),
+html[data-libwall=on]:not([data-libwall-all=on]) body:has(>#page[data-route=library]){
   background-image:linear-gradient(180deg,rgba(248,249,251,.20),rgba(248,249,251,.38)),var(--lib-wall-p);
   background-size:cover,cover;background-position:center,center;background-attachment:fixed,fixed;
 }
-:root[data-theme=dark][data-libwall=on][data-libwall-all=on] #page:is([data-route=home],[data-route=explore],[data-route=fm],[data-route=search],[data-route=library]),
-:root[data-theme=dark][data-libwall=on]:not([data-libwall-all=on]) #page[data-route=library]{
+:root[data-theme=dark][data-libwall=on][data-libwall-all=on] body:has(>#page:is([data-route=home],[data-route=explore],[data-route=fm],[data-route=search],[data-route=library])),
+:root[data-theme=dark][data-libwall=on]:not([data-libwall-all=on]) body:has(>#page[data-route=library]){
   background-image:linear-gradient(180deg,rgba(12,13,16,.28),rgba(12,13,16,.46)),var(--lib-wall-p);
 }
 @media (orientation:landscape){
-  html[data-libwall=on][data-libwall-all=on] #page:is([data-route=home],[data-route=explore],[data-route=fm],[data-route=search],[data-route=library]),
-  html[data-libwall=on]:not([data-libwall-all=on]) #page[data-route=library]{
+  html[data-libwall=on][data-libwall-all=on] body:has(>#page:is([data-route=home],[data-route=explore],[data-route=fm],[data-route=search],[data-route=library])),
+  html[data-libwall=on]:not([data-libwall-all=on]) body:has(>#page[data-route=library]){
     background-image:linear-gradient(180deg,rgba(248,249,251,.20),rgba(248,249,251,.38)),var(--lib-wall-l);
   }
-  :root[data-theme=dark][data-libwall=on][data-libwall-all=on] #page:is([data-route=home],[data-route=explore],[data-route=fm],[data-route=search],[data-route=library]),
-  :root[data-theme=dark][data-libwall=on]:not([data-libwall-all=on]) #page[data-route=library]{
+  :root[data-theme=dark][data-libwall=on][data-libwall-all=on] body:has(>#page:is([data-route=home],[data-route=explore],[data-route=fm],[data-route=search],[data-route=library])),
+  :root[data-theme=dark][data-libwall=on]:not([data-libwall-all=on]) body:has(>#page[data-route=library]){
     background-image:linear-gradient(180deg,rgba(12,13,16,.28),rgba(12,13,16,.46)),var(--lib-wall-l);
   }
 }

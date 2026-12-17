@@ -304,12 +304,16 @@ function clampUiFontScale(v){const n=Number(v);return Number.isFinite(n)?Math.ro
 function applyUiFontScale(){document.documentElement.style.setProperty('--ui-font-scale',String(clampUiFontScale(prefs.uiFontScale)));}
 function setUiFontScale(v){prefs.uiFontScale=clampUiFontScale(v);applyUiFontScale();savePrefs();if(overlayKind==='settings')refreshSettings();else render();}
 // 歌词字号倍率走 CSS 变量，播放页/歌词页同一套规则跟着变，排版而不是拉伸，长句自己折行。
-function applyLyricScale(){document.documentElement.style.setProperty('--lyric-scale',String(clampLyricScale(prefs.lyricScale)));}
+function lyricStyle(){
+  if(!prefs.appleMusicPlayer)return prefs;
+  return prefs.appleLyricStyle??={lyricScale:1,lyricPageAlign:'left'};
+}
+function applyLyricScale(){document.documentElement.style.setProperty('--lyric-scale',String(clampLyricScale(lyricStyle().lyricScale)));}
 // 主歌词页对齐：整行文字靠左/居中/靠右。只改歌词行，底栏歌词仍由 --lyric-align 控制。
 const LYRIC_PAGE_ALIGNS=[['left','居左'],['center','居中'],['right','居右']];
-function lyricPageAlign(){return LYRIC_PAGE_ALIGNS.some(x=>x[0]===prefs.lyricPageAlign)?prefs.lyricPageAlign:'left';}
+function lyricPageAlign(){return LYRIC_PAGE_ALIGNS.some(x=>x[0]===lyricStyle().lyricPageAlign)?lyricStyle().lyricPageAlign:'left';}
 function applyLyricPageAlign(){const a=lyricPageAlign();const root=document.documentElement.style;root.setProperty('--lyric-page-align',a);root.setProperty('--lyric-page-origin',a==='left'?'left':(a==='right'?'right':'center'));}
-function setLyricScale(v){prefs.lyricScale=clampLyricScale(v);applyLyricScale();savePrefs();}
+function setLyricScale(v){lyricStyle().lyricScale=clampLyricScale(v);applyLyricScale();savePrefs();}
 // 自定义歌词字体：ttf/otf 由原生侧存一份二进制，这里装成 FontFace 只挂给歌词节点，
 // 界面其它地方的字体仍走系统栈。
 // 旧版本按外观存了两套歌词颜色，升级后把任意一份非空的迁到新键。
@@ -319,21 +323,26 @@ function setLyricScale(v){prefs.lyricScale=clampLyricScale(v);applyLyricScale();
   const value=legacy.lyricColorLight||legacy.lyricColorDark||'';
   if(value){prefs.lyricColor=value;write('preferences',prefs);}
 })();
-let lyricFontPromise=null;
-function lyricFontBytes(){if(!lyricFontPromise)lyricFontPromise=native('lyricFontLoad').then(r=>r&&r.data||'').catch(()=>'');return lyricFontPromise;}
+let lyricFontPromise=null,lyricFontProfile=null,fontRevision=0;
+function lyricFontBytes(){if(!lyricFontPromise)lyricFontPromise=native('lyricFontLoad',{appleMusic:!!prefs.appleMusicPlayer}).then(r=>r&&r.data||'').catch(()=>'');return lyricFontPromise;}
 async function applyLyricFont(){
+  const apple=!!prefs.appleMusicPlayer,revision=++fontRevision;
+  if(lyricFontProfile!==apple){lyricFontPromise=null;lyricFontProfile=apple;}
+  const family=apple?'AntunesAppleLyric':'AntunesLyric';
   const root=document.documentElement;
-  if(!prefs.lyricFontName){root.style.removeProperty('--lyric-font');return;}
+  if(!lyricStyle().lyricFontName){root.style.removeProperty('--lyric-font');return;}
   try{
     const b64=await lyricFontBytes();
+    if(revision!==fontRevision)return;
     if(!b64){root.style.removeProperty('--lyric-font');return;}
     const bin=atob(b64),buf=new Uint8Array(bin.length);
     for(let i=0;i<bin.length;i++)buf[i]=bin.charCodeAt(i);
-    const face=new FontFace('AntunesLyric',buf);
+    const face=new FontFace(family,buf);
     await face.load();
+    if(revision!==fontRevision)return;
     document.fonts.add(face);
-    root.style.setProperty('--lyric-font','AntunesLyric');
-  }catch{root.style.removeProperty('--lyric-font');}
+    root.style.setProperty('--lyric-font',family);
+  }catch{if(revision===fontRevision)root.style.removeProperty('--lyric-font');}
 }
 // ---- 歌词颜色：十六进制存两套（亮/深），真正生效的是 CSS 变量 --lyric-ink / --lyric-ink-dim。
 // 歌词行和底栏歌词都读这两个变量，没设置时回落到各自原来的颜色。
@@ -360,9 +369,9 @@ function hsvToRgb(h,s,v){
   return [[v,t,p],[q,v,p],[p,v,t],[p,q,v],[t,p,v],[v,p,q]][i%6];
 }
 // 只有一套色，亮/深不再分开。
-function lyricInkHex(){return prefs.lyricColor||'';}
+function lyricInkHex(){return lyricStyle().lyricColor||'';}
 function applyLyricColor(){
-  document.documentElement.dataset.playerInk=prefs.playerCustomInkV1&&prefs.lyricFlow?'custom':prefs.playerCustomInkV1&&lyricInkHex()?'solid':'auto';
+  document.documentElement.dataset.playerInk=lyricStyle().playerCustomInkV1&&lyricStyle().lyricFlow?'custom':lyricStyle().playerCustomInkV1&&lyricInkHex()?'solid':'auto';
   document.documentElement.dataset.playerVerbatim=prefs.karaoke?'on':'off';
   const root=document.documentElement.style,rgba=hexToRgba(lyricInkHex());
   if(!rgba){root.removeProperty('--lyric-ink');root.removeProperty('--lyric-ink-dim');}
@@ -376,8 +385,8 @@ function applyLyricColor(){
 // 起止色只对可视范围生效（播放器上显示的第一句 → 最后一句），不是整首歌的首尾。
 const LYRIC_FLOW_FROM='#FF8A5B', LYRIC_FLOW_TO='#7B61FF';
 function lyricFlowRamp(){
-  const a=hexToRgba(prefs.lyricFlowFrom||'')||hexToRgba(LYRIC_FLOW_FROM);
-  const b=hexToRgba(prefs.lyricFlowTo||'')||hexToRgba(LYRIC_FLOW_TO);
+  const a=hexToRgba(lyricStyle().lyricFlowFrom||'')||hexToRgba(LYRIC_FLOW_FROM);
+  const b=hexToRgba(lyricStyle().lyricFlowTo||'')||hexToRgba(LYRIC_FLOW_TO);
   return [a,b];
 }
 function mixRgba(a,b,t){
@@ -396,7 +405,7 @@ function paintLyricFlow(){
   const [from,to]=lyricFlowRamp();
   for(const box of boxes){
     const lines=[...box.querySelectorAll('.lyric-line')];
-    if(!prefs.lyricFlow||(box.id==='np-visual'&&!prefs.playerCustomInkV1)){lines.forEach(l=>{l.style.removeProperty('--lf');l.style.removeProperty('--lfd');});continue;}
+    if(!lyricStyle().lyricFlow||(box.id==='np-visual'&&!lyricStyle().playerCustomInkV1)){lines.forEach(l=>{l.style.removeProperty('--lf');l.style.removeProperty('--lfd');});continue;}
     // 歌词模式下 #np-visual 自己不滚（overflow:visible），真正裁切的是外层 .np-page。
     const r=(box.closest('.np-page')||box).getBoundingClientRect();
     // 只看「此刻真的看得见的那几句」：第一句取起始色、最后一句取末尾色，
@@ -4022,7 +4031,7 @@ function closeOverlay(all=false){
   if(overlayKind!=='nowPlaying'){clearTimeout(amIdleTimer);closePlayPanel();mountFlow(null);resetMotionCover();}
   else refreshLandscapePalette();
   fmLyricKey='';updateFmPlaybackLyrics();
-  if(prefs.lyricFlow)scheduleLyricFlow();
+  if(lyricStyle().lyricFlow)scheduleLyricFlow();
   // 设置里的“我的音乐板块”改了顺序或开关后，“我的”页要跟着刷新
 if(wasSettings&&route.kind==='library')render();}
 // 二级菜单挂在被按下的控件旁边（iOS 那种小列表），不再铺满底部的面板
@@ -4800,7 +4809,7 @@ async function loadEntity(r,platform){
 }
 function nowPlayingMenu(t,index){
   const curLrcSrc=getTrackLyricSource(t);
-  const items=[[(isTrackLiked(t)?'取消喜欢':'喜欢'),'heart',()=>likeTrack(t)],['查看评论','chat',()=>{closeOverlay();openComments(t);}],['播放来源 · '+(playbackSourceLabels[playbackSourcesState.mode]||'自动（路径优先）'),'music',()=>openPlaybackSourcePicker()],['歌词来源 · '+lyricSourceLabel(curLrcSrc),'lyric',()=>openLyricSourcePicker(t)],[null],['歌词显示 · '+Math.round(clampLyricScale(prefs.lyricScale)*100)+'%','font',()=>openLyricSizePicker()],['背景流光','eq',()=>{prefs.artworkFlow=prefs.artworkFlow===false;savePrefs();refreshLandscapePalette();toast(prefs.artworkFlow?'背景流光已开启':'背景流光已关闭');},false,prefs.artworkFlow!==false?'check':null],['播放时收起操控栏',prefs.hideTransport?'down':'down',()=>{prefs.hideTransport=!prefs.hideTransport;savePrefs();if(prefs.appleMusicPlayer){if(prefs.hideTransport){amControlsCollapsed=false;applyAmControlsCollapse();restartAmControlsIdleTimer();}else{registerAmControlsActivity();}}else{transportCollapsed=false;applyTransportCollapse();scheduleTransportIdle();}toast(prefs.hideTransport?'开启：歌词播放时自动收起操控栏':'关闭：操控栏常驻');},false,prefs.hideTransport?'check':null],['下载','download',()=>downloadTrack(t)],['下一首播放','next',async()=>{let q=[...player.queue];if(player.fm){await control('radioInsert',{queue:[markCurrentOfficial(t)]});}else if(!q.length){await play([t]);}else{q.splice(player.index+1,0,markCurrentOfficial(t));await native('control',{action:'replaceQueue',queue:q,index:player.index});}toast('已添加到下一首播放');closeOverlay();}],['添加到歌单','plus',()=>addToPlaylist(t)],['播放模式 · '+playModeLabel(player.mode),playModeIcon(player.mode),()=>openPlayModePicker()],['音效','eq',()=>openEQ()],['睡眠定时','clock',()=>openSleep()],['专辑','album',()=>{openAlbumForTrack(t);}],['歌手','artist',()=>openTrackEntity(t,'artist',t.artists?.[0])]];
+  const items=[[(isTrackLiked(t)?'取消喜欢':'喜欢'),'heart',()=>likeTrack(t)],['查看评论','chat',()=>{closeOverlay();openComments(t);}],['播放来源 · '+(playbackSourceLabels[playbackSourcesState.mode]||'自动（路径优先）'),'music',()=>openPlaybackSourcePicker()],['歌词来源 · '+lyricSourceLabel(curLrcSrc),'lyric',()=>openLyricSourcePicker(t)],[null],['歌词显示 · '+Math.round(clampLyricScale(lyricStyle().lyricScale)*100)+'%','font',()=>openLyricSizePicker()],['背景流光','eq',()=>{prefs.artworkFlow=prefs.artworkFlow===false;savePrefs();refreshLandscapePalette();toast(prefs.artworkFlow?'背景流光已开启':'背景流光已关闭');},false,prefs.artworkFlow!==false?'check':null],['播放时收起操控栏',prefs.hideTransport?'down':'down',()=>{prefs.hideTransport=!prefs.hideTransport;savePrefs();if(prefs.appleMusicPlayer){if(prefs.hideTransport){amControlsCollapsed=false;applyAmControlsCollapse();restartAmControlsIdleTimer();}else{registerAmControlsActivity();}}else{transportCollapsed=false;applyTransportCollapse();scheduleTransportIdle();}toast(prefs.hideTransport?'开启：歌词播放时自动收起操控栏':'关闭：操控栏常驻');},false,prefs.hideTransport?'check':null],['下载','download',()=>downloadTrack(t)],['下一首播放','next',async()=>{let q=[...player.queue];if(player.fm){await control('radioInsert',{queue:[markCurrentOfficial(t)]});}else if(!q.length){await play([t]);}else{q.splice(player.index+1,0,markCurrentOfficial(t));await native('control',{action:'replaceQueue',queue:q,index:player.index});}toast('已添加到下一首播放');closeOverlay();}],['添加到歌单','plus',()=>addToPlaylist(t)],['播放模式 · '+playModeLabel(player.mode),playModeIcon(player.mode),()=>openPlayModePicker()],['音效','eq',()=>openEQ()],['睡眠定时','clock',()=>openSleep()],['专辑','album',()=>{openAlbumForTrack(t);}],['歌手','artist',()=>openTrackEntity(t,'artist',t.artists?.[0])]];
   if(route.kind==='downloads')items.push(['删除本地下载','trash',()=>confirmAction('删除下载','仅删除这首歌的本地下载文件。',async()=>{await native('deleteDownload',{id:t.id,platform:t.platform});downloaded.delete(String(t.id));closeOverlay(true);render();}),true]);
   if(route.kind==='localPlaylist'&&detail?.isLocalPlaylist)items.push(['从本地歌单移除','trash',()=>removeFromLocalPlaylistAction(t),true]);
   if(route.kind==='playlist'&&isOwnPlaylist(detail))items.push(['从歌单移除','trash',()=>confirmAction('移除歌曲','确认将这首歌从此歌单中移除？',async()=>{
@@ -5168,48 +5177,48 @@ function lyricSourceLabel(src){
 // 「歌词显示」：一条无级拖动条 + 自定义字体 + 回到默认。倍率写成 CSS 变量 --lyric-scale，
 // 歌词行按字号重新排版（不是整体缩放），长句自动折行，不溢出屏幕。
 function openLyricSizePicker(){
-  const pct=()=>Math.round(clampLyricScale(prefs.lyricScale)*100);
-  const fontName=()=>prefs.lyricFontName||'系统字体';
+  const pct=()=>Math.round(clampLyricScale(lyricStyle().lyricScale)*100);
+  const fontName=()=>lyricStyle().lyricFontName||'系统字体';
   const panel=openPlayPanel('lyricsize','歌词显示',
     `<div class="lyric-size-preview"><p id="lyric-size-sample">我遇见谁 会有怎样的对白</p></div>`+
     `<div class="lyric-size-row"><span class="s">A</span><input id="lyric-size-slider" type="range" min="70" max="160" step="1" value="${pct()}" aria-label="歌词显示"><span class="l">A</span></div>`+
     `<div class="lyric-size-foot"><span id="lyric-size-pct">${pct()}%</span><button class="lyric-size-reset" id="lyric-size-reset">恢复默认</button></div>`+
     `<div class="lyric-font-row lyric-align-row"><span>歌词对齐</span><span class="lyric-align-seg" id="lyric-page-align">${LYRIC_PAGE_ALIGNS.map(([id,name])=>`<button data-align="${id}" class="${lyricPageAlign()===id?'active':''}">${name}</button>`).join('')}</span></div>`+
     `<div class="group lyric-font-group"><label class="lyric-font-row lyric-flow-row"><span>使用自定义配色</span><input type="checkbox" class="toggle" id="player-custom-ink" aria-label="使用自定义配色"></label><div id="player-custom-options"><button class="lyric-font-row lyric-color-row" id="lyric-color-open"><span>歌词颜色</span><span class="lyric-font-name"><i class="lyric-color-dot" id="lyric-color-dot"></i><span id="lyric-color-text">跟随系统</span></span></button>`+
-    `<label class="lyric-font-row lyric-flow-row"><span>流光字体</span><input type="checkbox" class="toggle" id="lyric-flow-toggle" aria-label="流光字体"${prefs.lyricFlow?' checked':''}></label>`+
-    `<div class="lyric-flow-colors"${prefs.lyricFlow?'':' hidden'}>`+
+    `<label class="lyric-font-row lyric-flow-row"><span>流光字体</span><input type="checkbox" class="toggle" id="lyric-flow-toggle" aria-label="流光字体"${lyricStyle().lyricFlow?' checked':''}></label>`+
+    `<div class="lyric-flow-colors"${lyricStyle().lyricFlow?'':' hidden'}>`+
       `<button class="lyric-font-row lyric-color-row" id="lyric-flow-from"><span>起始颜色</span><span class="lyric-font-name"><i class="lyric-color-dot" id="lyric-flow-from-dot"></i><span id="lyric-flow-from-text"></span></span></button>`+
       `<button class="lyric-font-row lyric-color-row" id="lyric-flow-to"><span>末尾颜色</span><span class="lyric-font-name"><i class="lyric-color-dot" id="lyric-flow-to-dot"></i><span id="lyric-flow-to-text"></span></span></button>`+
     `</div>`+
     `</div><div class="lyric-font-row"><span>歌词字体</span><span class="lyric-font-name" id="lyric-font-name">${e(fontName())}</span></div>`+
     `<button class="lyric-font-action" id="lyric-font-import">导入字体文件（.ttf / .otf）</button>`+
-    `<button class="lyric-font-action" id="lyric-font-reset" ${prefs.lyricFontName?'':'disabled'}>恢复系统字体</button>`+
+    `<button class="lyric-font-action" id="lyric-font-reset" ${lyricStyle().lyricFontName?'':'disabled'}>恢复系统字体</button>`+
     `<p class="group-note">字体只作用于歌词与翻译行，界面其它地方保持系统字体。</p></div>`);
   panel.querySelector('.play-panel')?.classList.add('lyricsize-panel');
   const slider=panel.querySelector('#lyric-size-slider');
   const label=panel.querySelector('#lyric-size-pct');
   const reset=panel.querySelector('#lyric-size-reset');
   const sync=()=>{label.textContent=pct()+'%';reset.disabled=pct()===100;};
-  slider.addEventListener('input',()=>{prefs.lyricScale=clampLyricScale(Number(slider.value)/100);applyLyricScale();sync();});
+  slider.addEventListener('input',()=>{lyricStyle().lyricScale=clampLyricScale(Number(slider.value)/100);applyLyricScale();sync();});
   slider.addEventListener('change',()=>savePrefs());
   reset.addEventListener('click',()=>{slider.value=100;setLyricScale(1);sync();});
   const alignSeg=panel.querySelector('#lyric-page-align');
   alignSeg.addEventListener('click',event=>{
     const btn=event.target.closest('button[data-align]');
     if(!btn)return;
-    prefs.lyricPageAlign=btn.dataset.align;
+    lyricStyle().lyricPageAlign=btn.dataset.align;
     applyLyricPageAlign();
     savePrefs();
     alignSeg.querySelectorAll('button[data-align]').forEach(b=>b.classList.toggle('active',b===btn));
   });
   const fontLabel=panel.querySelector('#lyric-font-name');
   const fontReset=panel.querySelector('#lyric-font-reset');
-  const syncFont=()=>{fontLabel.textContent=fontName();fontReset.disabled=!prefs.lyricFontName;};
+  const syncFont=()=>{fontLabel.textContent=fontName();fontReset.disabled=!lyricStyle().lyricFontName;};
   panel.querySelector('#lyric-font-import').addEventListener('click',async()=>{
     try{
-      const picked=await native('pickLyricFont');
+      const picked=await native('pickLyricFont',{appleMusic:!!prefs.appleMusicPlayer});
       if(!picked||!picked.name)return;
-      prefs.lyricFontName=picked.name;
+      lyricStyle().lyricFontName=picked.name;
       lyricFontPromise=null;
       savePrefs();
       await applyLyricFont();
@@ -5219,9 +5228,10 @@ function openLyricSizePicker(){
   });
   fontReset.addEventListener('click',async()=>{
     try{
-      await native('lyricFontClear');
-      prefs.lyricFontName='';
+      await native('lyricFontClear',{appleMusic:!!prefs.appleMusicPlayer});
+      lyricStyle().lyricFontName='';
       lyricFontPromise=null;
+      ++fontRevision;
       document.documentElement.style.removeProperty('--lyric-font');
       savePrefs();
       syncFont();
@@ -5231,10 +5241,10 @@ function openLyricSizePicker(){
   syncFont();
   const custom=panel.querySelector('#player-custom-ink');
   const options=panel.querySelector('#player-custom-options');
-  custom.checked=!!prefs.playerCustomInkV1;
+  custom.checked=!!lyricStyle().playerCustomInkV1;
   options.hidden=!custom.checked;
   custom.addEventListener('change',()=>{
-    prefs.playerCustomInkV1=custom.checked;
+    lyricStyle().playerCustomInkV1=custom.checked;
     options.hidden=!custom.checked;
     savePrefs();applyLyricColor();
   });
@@ -5248,9 +5258,9 @@ function openLyricSizePicker(){
   const flowToggle=panel.querySelector('#lyric-flow-toggle');
   const flowBox=panel.querySelector('.lyric-flow-colors');
   const syncFlow=()=>{
-    const from=(prefs.lyricFlowFrom||LYRIC_FLOW_FROM).toUpperCase();
-    const to=(prefs.lyricFlowTo||LYRIC_FLOW_TO).toUpperCase();
-    if(flowBox)flowBox.hidden=!prefs.lyricFlow;
+    const from=(lyricStyle().lyricFlowFrom||LYRIC_FLOW_FROM).toUpperCase();
+    const to=(lyricStyle().lyricFlowTo||LYRIC_FLOW_TO).toUpperCase();
+    if(flowBox)flowBox.hidden=!lyricStyle().lyricFlow;
     const dotA=panel.querySelector('#lyric-flow-from-dot'),dotB=panel.querySelector('#lyric-flow-to-dot');
     if(dotA)dotA.style.background=from;
     if(dotB)dotB.style.background=to;
@@ -5260,7 +5270,7 @@ function openLyricSizePicker(){
   };
   syncFlow();
   flowToggle?.addEventListener('change',()=>{
-    prefs.lyricFlow=flowToggle.checked;savePrefs();syncFlow();applyLyricColor();
+    lyricStyle().lyricFlow=flowToggle.checked;savePrefs();syncFlow();applyLyricColor();
   });
   panel.querySelector('#lyric-flow-from')?.addEventListener('click',()=>openLyricColorPicker('from'));
   panel.querySelector('#lyric-flow-to')?.addEventListener('click',()=>openLyricColorPicker('to'));
@@ -5270,8 +5280,8 @@ function openLyricSizePicker(){
 // 「歌词颜色」调色盘：亮/深各存一份，确认才写回。和 iOS 那套字段一一对应。
 function openLyricColorPicker(target='ink'){
   const dark=document.documentElement.dataset.theme==='dark';
-  const readHex=()=>target==='from'?(prefs.lyricFlowFrom||''):target==='to'?(prefs.lyricFlowTo||''):(prefs.lyricColor||'');
-  const writeHex=hex=>{if(target==='from')prefs.lyricFlowFrom=hex;else if(target==='to')prefs.lyricFlowTo=hex;else prefs.lyricColor=hex;};
+  const readHex=()=>target==='from'?(lyricStyle().lyricFlowFrom||''):target==='to'?(lyricStyle().lyricFlowTo||''):(lyricStyle().lyricColor||'');
+  const writeHex=hex=>{if(target==='from')lyricStyle().lyricFlowFrom=hex;else if(target==='to')lyricStyle().lyricFlowTo=hex;else lyricStyle().lyricColor=hex;};
   const seed=()=>{const hex=readHex();const rgba=hexToRgba(hex)||(dark?[0.96,0.96,0.96,1]:[0.08,0.08,0.08,1]);const [h,s,v]=rgbToHsv(rgba[0],rgba[1],rgba[2]);return {h,s,v,a:rgba[3],hex:rgbaToHex(rgba[0],rgba[1],rgba[2],rgba[3])};};
   let st=seed();
   const swatches=['#FFFFFF','#F7CBD5','#EF5DA8','#5B2E9B','#EF4B4B','#E8EEFB','#F6DCA8','#3FB8C4','#9B3FA8','#F08A2E','#CDEFD6','#2F80ED','#111111','#2D51C4','#F5C543','#E7D3F5','#6C4BE0','#6B6B6B','#2E7D32','#63C463'];
@@ -6458,7 +6468,7 @@ function collectionCoverSettingsRows(){
 }
 function playerSettingsRows(){
   return `<label class="list-row"><span class="list-label"><strong>动态封面</strong><small class="setting-subtitle">用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示</small></span><input class="toggle" type="checkbox" aria-label="动态封面" ${prefs.motionCover?'checked':''} ${bindChange(ev=>{prefs.motionCover=ev.target.checked;savePrefs();syncMotionCover();})}></label>`+
-    `<label class="list-row"><span class="list-label"><strong>Apple Music播放器</strong><small class="setting-subtitle">开启后将播放页替换为 Apple Music 风格播放器，关闭则保留默认播放器</small></span><input class="toggle" type="checkbox" aria-label="Apple Music播放器" ${prefs.appleMusicPlayer?'checked':''} ${bindChange(ev=>{prefs.appleMusicPlayer=ev.target.checked;savePrefs();})}></label>`+
+    `<label class="list-row"><span class="list-label"><strong>Apple Music播放器</strong><small class="setting-subtitle">开启后将播放页替换为 Apple Music 风格播放器，关闭则保留默认播放器</small></span><input class="toggle" type="checkbox" aria-label="Apple Music播放器" ${prefs.appleMusicPlayer?'checked':''} ${bindChange(ev=>{prefs.appleMusicPlayer=ev.target.checked;savePrefs();applyTheme();})}></label>`+
     button(`${icon('eq')}<span class="list-label"><strong>底部常用功能管理</strong><small class="setting-subtitle setting-subtitle-wrap">仅作用于默认播放器，Apple Music播放器保持原生布局</small></span><span class="row-value">${playerBottomActions().length} 个</span>${icon('chevron','chevron')}`,openPlayerBottomActionsSettings,'list-row','底部常用功能管理');
 }
 let playbackSourcesState={mode:'path'};
@@ -6767,6 +6777,7 @@ function settingsHTML(expanded=new Set()){
   const uiScalePct=Math.round(clampUiFontScale(prefs.uiFontScale)*100);
   const uiFontRow=stepperRow(`全局字体大小 ${uiScalePct}%`,uiScalePct>85,uiScalePct<135,()=>setUiFontScale((uiScalePct-5)/100),()=>setUiFontScale((uiScalePct+5)/100));
   html+=`<div class="group-label">外观</div><div class="group">${collectionCoverSettingsRows()}${selectRow('玻璃样式','glassStyle',[['native','原生磨砂'],['frost','高透磨砂'],['clear','清透玻璃'],['off','关闭']],applyTheme)}${libraryGlassRow()}${prefs.libraryGlass?wallpaperRow():''}${prefs.libraryGlass&&(prefs.libraryWallpaper||prefs.libraryWallpaperLandscape)?wallpaperScopeRow():''}${toggleRow('平台主题色','platformColors',()=>{invalidateTabViews();chromeKey='';renderChrome();},true)}${toggleRow('主界面环境色','ambient',()=>{refreshSettings();refreshAmbient();})}${prefs.ambient?ambientIntensityRow():''}${toggleRow('底栏文字','tabLabels',applyTheme)}${selectRow('冷启动板块','startTab',[['auto','自动（第一个板块）'],['home','推荐'],['explore',expLabel],['fm','漫游'],['library','我的'],['search','搜索']])}${selectRow('歌词对齐','lyricAlignMode',[['left','居左'],['center','居中'],['right','居右']],()=>{chromeKey='';renderChrome();})}${selectRow('主题','appearance',[['system','跟随系统'],['light','浅色'],['dark','深色']])}${selectRow('日文歌词读音','annotation',[['none','无'],['romaji','罗马音']])}${uiFontRow}</div><p class="group-note">全局字体大小等比例缩放界面文字（不影响歌词大小）。</p>`;
+  html+=`<div class="group-label">触控</div><div class="group">${toggleRow('触控反馈','touchFeedback')}</div>`;
   html+=`<div class="group-label">存储</div><div class="group">${listRow('存储空间','download',openStorage)}${listRow('已下载','music',()=>{closeOverlay(true);navigate({kind:'downloads'});})}</div><div class="group-label">账号</div>${accountSettingsRows()}`;
   html+=`<div class="group-label">关于</div><div class="group">${listRow('Antunes','music',openAbout,`<small>${APP_VERSION}</small>`)}${listRow('开源许可','album',openLicenses)}</div></div><div class="empty settings-search-empty" hidden>${icon('search')}<strong>未找到匹配设置</strong><p>尝试换个关键词</p></div>`;
   return html;
@@ -8247,7 +8258,7 @@ function lyricLinesHTML(){return lyrics.length?lyrics.map((l,n)=>{const translat
 function renderLyrics(){const visual=$('#np-visual');if(!visual)return;visual.className='lyrics';const pg=visual.closest('.np-page');if(pg)pg.classList.add('lyrics-mode');const strip=$('#np-strip');if(strip)strip.style.display='none';
   visual.innerHTML=lyricLinesHTML();
   bindLyricFlowScroll();
-  if(prefs.lyricFlow)scheduleLyricFlow();
+  if(lyricStyle().lyricFlow)scheduleLyricFlow();
   activeLine=-1;updateNowPlaying(true);
 }
 function updateNowPlaying(force=false){
@@ -8317,7 +8328,7 @@ function updateNowPlayingLyrics(force=false){
   }
   const row=showLyric?$('#np-visual .lyric-line.active'):$('#np-strip p.on');
   paintLyricWords(row,pos);
-  if(prefs.lyricFlow)scheduleLyricFlow();
+  if(lyricStyle().lyricFlow)scheduleLyricFlow();
 }
 function fullLyricPosition(){return player.playing&&!player.loading&&lyricSync?lyricPosition():player.position;}
 function scheduleFullLyricFrame(advancing,callback){
@@ -8552,6 +8563,10 @@ function locateQueueTrack(animate){
 // 原生电台直接给队列放官方曲目（QQ 的 al.picUrl、汽水的 coverUrl 等），补齐 WebView 的显示字段，不丢来源 ID。
 function playbackPresentation(state){
   if(!state.fm||!Array.isArray(state.queue))return state;
+  // Only bridge the empty loading snapshot. Native playback owns the actual queue.
+  if(state.radioPlatform==='qishui'&&state.loading&&!state.error&&!state.queue.length&&player.queue[player.index]){
+    return {...state,queue:[player.queue[player.index]],index:0,position:player.position,duration:player.duration};
+  }
   return {...state,queue:state.queue.map((raw,i)=>i===state.index&&!state.radioInserted?{...raw,...track(raw),platform:raw.platform||state.radioPlatform}:raw)};
 }
 window.addEventListener('playback',({detail:s})=>{
@@ -8617,6 +8632,10 @@ window.addEventListener('playback',({detail:s})=>{
 document.addEventListener('visibilitychange',updateFmPlaybackLyrics);
 window.addEventListener('native-error',ev=>toast(ev.detail));
 document.addEventListener('submit',ev=>{if(ev.target&&ev.target.id==='chat-form'){ev.preventDefault();sendChat();}},true);
+document.addEventListener('click',ev=>{
+  if(!prefs.touchFeedback||!ev.isTrusted||!ev.target.closest('button:enabled,input.toggle:enabled,[role="button"],[data-call]'))return;
+  void native('touchFeedback').catch(()=>{});
+},true);
 document.addEventListener('click',ev=>{if(swallowLongPress())return;const button=ev.target.closest('[data-call]');if(!button||button.disabled)return;const fn=callbacks.get(button.dataset.call);if(fn)Promise.resolve().then(()=>fn(ev)).catch(errorToast);});
 // Touch and mouse use the same handle; the list only changes after a valid drop.
 let reorderDrag=null;

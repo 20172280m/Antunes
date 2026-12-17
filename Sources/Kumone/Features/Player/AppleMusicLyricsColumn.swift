@@ -50,6 +50,7 @@ extension EnvironmentValues {
 /// Playback following uses the MeloX line-position cascade. The native scroll
 /// view still owns browsing, hit testing and accessibility.
 struct AppleMusicLyricsColumn: View {
+    @ObservedObject private var style = AppleLyricStyle.shared
     @Environment(\.isLyricsTapSuppressed) private var suppressTap
     let lyrics: ParsedLyrics
 
@@ -120,7 +121,7 @@ struct AppleMusicLyricsColumn: View {
 
     var body: some View {
         GeometryReader { viewport in
-            let fontSize = primaryFontSize(width: viewport.size.width)
+            let fontSize = primaryFontSize(width: viewport.size.width) * CGFloat(style.lyricsScale)
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 25 * fontSize / 36) {
@@ -821,6 +822,14 @@ private struct AppleMusicLyricRow: View, Equatable {
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
+    @ObservedObject private var style = AppleLyricStyle.shared
+    @State private var rowPosition = 0.5
+    private var rowInk: Color {
+        let base = ink ?? .white
+        guard style.playerCustomInk else { return base }
+        if style.lyricsFlowEnabled { return style.flowRamp.slice(at: rowPosition).head }
+        return style.lyricInk ?? base
+    }
     @ObservedObject private var blurGate = LyricBlurGate.shared
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -857,11 +866,11 @@ private struct AppleMusicLyricRow: View, Equatable {
         // Match iOS Callout and Title 3 at the default text size.
         let size: CGFloat = showsRomanization ? 16 : 20
         #endif
-        return .system(size: size, weight: .bold)
+        return LyricFont.swiftUIFont(size: size * CGFloat(style.lyricsScale), weight: .bold, rounded: false, appleMusic: true)
     }
 
     private var annotationColor: Color {
-        (ink ?? .white).opacity(isActive ? 0.76 : 0.25)
+        rowInk.opacity(isActive ? 0.76 : 0.25)
     }
 
     @ViewBuilder
@@ -875,14 +884,15 @@ private struct AppleMusicLyricRow: View, Equatable {
     }
 
     var body: some View {
+        let tracksColor = style.playerCustomInk && style.lyricsFlowEnabled
         Button(action: seek) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: style.lyricsAlignment == .left ? .leading : (style.lyricsAlignment == .right ? .trailing : .center), spacing: 0) {
                 romanization
                 // Keep the typesetting constant and animate a transform instead
                 // of changing the font size: wrapping stays stable on line changes.
                 LyricMainText(
                     line: line, isActive: isActive, size: fontSize, weight: .bold,
-                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1, highlightColor: ink ?? .white, followsLyricsScale: false, followsCustomColor: false, isPlayerPage: false
+                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1, alignment: style.lyricsAlignment.nsTextAlignment, highlightColor: rowInk, followsLyricsScale: false, followsCustomColor: false, isPlayerPage: false
                 )
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
@@ -893,11 +903,11 @@ private struct AppleMusicLyricRow: View, Equatable {
                 }
             }
             .foregroundStyle(.white)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(style.lyricsAlignment.textAlignment)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: style.lyricsAlignment.frameAlignment)
             .opacity(opacity)
-            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98, anchor: .leading)
+            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98, anchor: style.lyricsAlignment.scaleAnchor)
             // A transparent shadow still costs an offscreen pass per visible row.
             // Karaoke glyphs carry their own glow; blurring the whole row again
             // on every wipe frame drops frames.
@@ -909,6 +919,10 @@ private struct AppleMusicLyricRow: View, Equatable {
             .animation(reduceMotion || blurGate.suppressed ? nil : .timingCurve(0.33, 0, 0.2, 0.1, duration: 0.12), value: blur)
             .contentShape(Rectangle())
         }
+        .onGeometryChange(for: Double.self) { geo in
+            guard tracksColor else { return 0.5 }
+            return Double(geo.frame(in: .named("appleMusicLyricViewport")).midY / max(1, viewportHeight))
+        } action: { rowPosition = $0 }
         .buttonStyle(LyricPressButtonStyle(isSeekTarget: isSeekTarget))
         .accessibilityAddTraits(isActive ? [.isSelected] : [])
         .accessibilityHint("跳转到这句歌词")

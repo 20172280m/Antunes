@@ -102,7 +102,7 @@ enum RubyAttributedString {
     private static func font(
         _ size: CGFloat, _ weight: PlatformFont.Weight, _ rounded: Bool, _ systemOnly: Bool
     ) -> PlatformFont {
-        if !systemOnly, let custom = LyricFont.customPlatformFont(size: size, systemWeight: weight) { return custom }
+        if let custom = LyricFont.customPlatformFont(size: size, systemWeight: weight, appleMusic: systemOnly) { return custom }
         let base = PlatformFont.systemFont(ofSize: size, weight: weight)
         guard rounded, let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
         #if os(macOS)

@@ -41,6 +41,7 @@ public class MainActivity extends Activity {
     private long coverPickerSession;
     private String customSourcePickerRequest;
     private String lyricFontRequest;
+    private boolean appleLyricFont;
     final BroadcastReceiver playback=new BroadcastReceiver(){public void onReceive(Context c,Intent i){emitState();}};
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
@@ -295,6 +296,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String artworkLevels(){return ArtworkSpectrum.read();}
         @JavascriptInterface public void call(String id,String operation,String raw){
             if(destroyed||id==null||operation==null||raw==null||id.length()>100||raw.length()>2*1024*1024)return;
+            if ("touchFeedback".equals(operation)) {
+                ui.post(() -> {
+                    if (!destroyed && web != null) web.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                });
+                reply(id, null, null);
+                return;
+            }
             final long requestSession=api.sessionEpoch();
             if (Set.of("switchAccount","logout","loginImport","neteaseWebSync","qqSwitchAccount","qqLogout","qqCookieLogin","qqSmsLogin",
                     "extraSwitchAccount","extraLogout","extraCookieLogin","extraSmsLogin").contains(operation)) downloadAccountRevision.incrementAndGet();
@@ -369,17 +377,17 @@ public class MainActivity extends Activity {
                     case "pickLyricFont":
                     // 选择器是异步的，结果由 onActivityResult 单独回复；这里直接返回，
                     // 否则外层会先回一个空对象把前端的 Promise 提前结束掉。
-                    ui.post(()->pickLyricFontFile(id));
+                    ui.post(()->pickLyricFontFile(id,a.optBoolean("appleMusic")));
                     return;
                 case "lyricFontLoad":{
                     org.json.JSONObject payload=new org.json.JSONObject();
-                    java.io.File file=new java.io.File(getFilesDir(),"lyric-font.bin");
+                    java.io.File file=new java.io.File(getFilesDir(),a.optBoolean("appleMusic")?"apple-lyric-font.bin":"lyric-font.bin");
                     payload.put("data",file.isFile()?android.util.Base64.encodeToString(java.nio.file.Files.readAllBytes(file.toPath()),android.util.Base64.NO_WRAP):"");
                     result=payload;
                     break;
                 }
                 case "lyricFontClear":{
-                    java.io.File file=new java.io.File(getFilesDir(),"lyric-font.bin");
+                    java.io.File file=new java.io.File(getFilesDir(),a.optBoolean("appleMusic")?"apple-lyric-font.bin":"lyric-font.bin");
                     org.json.JSONObject payload=new org.json.JSONObject();
                     payload.put("cleared",file.delete()||!file.exists());
                     result=payload;
@@ -856,12 +864,13 @@ public class MainActivity extends Activity {
         }catch(ActivityNotFoundException e){coverPickerRequest=null;reply(request,null,"找不到照片选择器");}
     }
 
-    private void pickLyricFontFile(String request){
+    private void pickLyricFontFile(String request, boolean appleMusic){
         if(lyricFontRequest!=null){reply(request,null,"正在选择字体文件");return;}
         // 不设 MIME 过滤：很多设备把 .ttf 认成 application/octet-stream 或干脆不识别，
         // 过滤后文件列表会空；格式在拿到字节后用文件头校验。
         Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
         try{
+            appleLyricFont=appleMusic;
             lyricFontRequest=request;
             startActivityForResult(picker,LYRIC_FONT_REQUEST);
         }catch(ActivityNotFoundException e){lyricFontRequest=null;reply(request,null,"找不到文件选择器");}
@@ -896,6 +905,7 @@ public class MainActivity extends Activity {
         }
         if(code==LYRIC_FONT_REQUEST&&lyricFontRequest!=null){
             String request=lyricFontRequest;lyricFontRequest=null;
+            final boolean appleMusic=appleLyricFont;
             if(result!=RESULT_OK||data==null||data.getData()==null){reply(request,null,null);return;}
             android.net.Uri uri=data.getData();
             network.execute(()->{
@@ -914,7 +924,7 @@ public class MainActivity extends Activity {
                     int b0=bytes[0]&0xff,b1=bytes[1]&0xff,b2=bytes[2]&0xff,b3=bytes[3]&0xff;
                     boolean ttf=(b0==0&&b1==1&&b2==0&&b3==0)||(b0=='O'&&b1=='T'&&b2=='T'&&b3=='O');
                     if(!ttf)throw new IOException("只支持 .ttf / .otf 字体文件");
-                    try(OutputStream out=new FileOutputStream(new java.io.File(getFilesDir(),"lyric-font.bin"))){
+                    try(OutputStream out=new FileOutputStream(new java.io.File(getFilesDir(),appleMusic?"apple-lyric-font.bin":"lyric-font.bin"))){
                         out.write(bytes);
                     }
                     org.json.JSONObject payload=new org.json.JSONObject();

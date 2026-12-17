@@ -146,13 +146,13 @@
 .now-playing.np-apple-music .np-am-song,.now-playing.np-apple-music .np-head-meta strong{font-size:20px;font-weight:600}
 .now-playing.np-apple-music .np-am-sub,.now-playing.np-apple-music .np-head-meta small{font-size:20px;font-weight:400}
 .now-playing.np-apple-music #np-visual.lyrics .lyric-line{
-  --am-size:clamp(36px,calc(15px + 3.5vw),48px);
-  font:700 var(--am-size)/1.24 system-ui,sans-serif;text-align:left;transform-origin:left center;
+  --am-size:calc(clamp(36px,calc(15px + 3.5vw),48px) * var(--lyric-scale));
+  font:700 var(--am-size)/1.24 system-ui,sans-serif;font-family:var(--lyric-font);text-align:var(--lyric-page-align,left);transform-origin:var(--lyric-page-origin,left) center;
   margin-bottom:calc(var(--am-size)*25/36);white-space:normal;overflow-wrap:anywhere;
   transform:scale(.98);filter:blur(var(--am-blur,3.5px));opacity:var(--am-opacity,.3);
   transition:transform .36s cubic-bezier(.22,1,.36,1),opacity .36s ease,filter .12s cubic-bezier(.33,0,.2,.1)
 }
-.now-playing.np-apple-music #np-visual.lyrics .lyric-line small{font:700 20px/1.3 system-ui,sans-serif}
+.now-playing.np-apple-music #np-visual.lyrics .lyric-line small{font:700 calc(20px * var(--lyric-scale))/1.3 system-ui,sans-serif;font-family:var(--lyric-font)}
 .now-playing.np-apple-music #np-visual.lyrics .lyric-line.active,
 .now-playing.np-apple-music #np-visual.lyrics.browsing .lyric-line{opacity:1;filter:none;transform:scale(1)}
 @media(prefers-reduced-motion:reduce),(prefers-contrast:more){

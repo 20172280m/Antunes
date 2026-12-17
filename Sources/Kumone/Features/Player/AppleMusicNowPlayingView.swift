@@ -145,7 +145,7 @@ struct AppleMusicNowPlayingView: View {
             player.currentTrack.map { AddToPlaylistSheet(track: $0) }
         }
         .sheet(isPresented: $showLyricSize) {
-            LyricSizeSheet()
+            LyricSizeSheet(appleMusic: true)
         }
         .sheet(item: $commentsTrackSheet) { track in
             SongCommentsView(track: track)

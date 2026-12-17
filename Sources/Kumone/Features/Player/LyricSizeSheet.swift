@@ -7,14 +7,91 @@ import UniformTypeIdentifiers
 /// 也就是按字号重新排版而不是整体缩放，长句会重新折行、不溢出屏幕。
 /// 字体只作用于歌词：导入的 ttf/otf 由 `LyricFont` 注册并保存，`LyricText` /
 /// `RubyText` 取字体时优先用它，界面其它地方仍是系统字体。
+@MainActor
+protocol LyricEditing: ObservableObject {
+    var lyricsScale: Double { get set }
+    var lyricsAlignment: LyricsAlignment { get set }
+    var lyricsFontName: String { get set }
+    var lyricsColor: String { get set }
+    var playerCustomInk: Bool { get set }
+    var lyricsFlowEnabled: Bool { get set }
+    var lyricsFlowFrom: String { get set }
+    var lyricsFlowTo: String { get set }
+    var usesWhitePlayerLyrics: Bool { get }
+    var lyricInk: Color? { get }
+    var flowFromColor: Color { get }
+    var flowToColor: Color { get }
+}
+
+extension SettingsManager: LyricEditing {}
+
+@MainActor
+final class AppleLyricStyle: LyricEditing {
+    static let shared = AppleLyricStyle()
+    @Published var lyricsScale: Double = UserDefaults.standard.object(forKey: "appleMusic.lyricsScale") as? Double ?? 1 {
+        didSet { UserDefaults.standard.set(lyricsScale, forKey: "appleMusic.lyricsScale") }
+    }
+    @Published var lyricsAlignment: LyricsAlignment = UserDefaults.standard.string(forKey: "appleMusic.lyricsAlignment").flatMap(LyricsAlignment.init(rawValue:)) ?? .left {
+        didSet { UserDefaults.standard.set(lyricsAlignment.rawValue, forKey: "appleMusic.lyricsAlignment") }
+    }
+    @Published var lyricsFontName: String = UserDefaults.standard.object(forKey: "appleMusic.lyricsFontName") as? String ?? "" {
+        didSet { UserDefaults.standard.set(lyricsFontName, forKey: "appleMusic.lyricsFontName") }
+    }
+    @Published var lyricsColor: String = UserDefaults.standard.object(forKey: "appleMusic.lyricsColor") as? String ?? "" {
+        didSet { UserDefaults.standard.set(lyricsColor, forKey: "appleMusic.lyricsColor") }
+    }
+    @Published var playerCustomInk: Bool = UserDefaults.standard.object(forKey: "appleMusic.playerCustomInk") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(playerCustomInk, forKey: "appleMusic.playerCustomInk") }
+    }
+    @Published var lyricsFlowEnabled: Bool = UserDefaults.standard.object(forKey: "appleMusic.lyricsFlowEnabled") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(lyricsFlowEnabled, forKey: "appleMusic.lyricsFlowEnabled") }
+    }
+    @Published var lyricsFlowFrom: String = UserDefaults.standard.object(forKey: "appleMusic.lyricsFlowFrom") as? String ?? SettingsManager.defaultFlowFrom {
+        didSet { UserDefaults.standard.set(lyricsFlowFrom, forKey: "appleMusic.lyricsFlowFrom") }
+    }
+    @Published var lyricsFlowTo: String = UserDefaults.standard.object(forKey: "appleMusic.lyricsFlowTo") as? String ?? SettingsManager.defaultFlowTo {
+        didSet { UserDefaults.standard.set(lyricsFlowTo, forKey: "appleMusic.lyricsFlowTo") }
+    }
+    var usesWhitePlayerLyrics: Bool { !playerCustomInk }
+    var lyricInk: Color? { LyricColor.color(hex: lyricsColor) }
+    var flowFromColor: Color { LyricColor.color(hex: lyricsFlowFrom) ?? .orange }
+    var flowToColor: Color { LyricColor.color(hex: lyricsFlowTo) ?? .purple }
+    var flowRamp: LyricFlowRamp {
+        LyricFlowRamp(from: LyricColor.rgba(hex: lyricsFlowFrom) ?? (1, 0.54, 0.36, 1),
+                      to: LyricColor.rgba(hex: lyricsFlowTo) ?? (0.48, 0.38, 1, 1))
+    }
+}
+
 struct LyricSizeSheet: View {
     @EnvironmentObject private var settings: SettingsManager
+    var appleMusic = false
+
+    var body: some View {
+        if appleMusic {
+            LyricEditor(settings: AppleLyricStyle.shared, appleMusic: true)
+        } else {
+            LyricEditor(settings: settings, appleMusic: false)
+        }
+    }
+}
+
+private struct LyricEditor<Style: LyricEditing>: View {
+    @ObservedObject var settings: Style
+    let appleMusic: Bool
     @Environment(\.dismiss) private var dismiss
 
     @State private var showImporter = false
     @State private var showColorPicker = false
     @State private var colorTarget: LyricColorPickerSheet.Target = .lyric
     @State private var importError: String?
+
+    private var colorBinding: Binding<String> {
+        switch colorTarget {
+        case .lyric: return $settings.lyricsColor
+        case .flowFrom: return $settings.lyricsFlowFrom
+        case .flowTo: return $settings.lyricsFlowTo
+        }
+    }
 
     private var percent: Int { Int((settings.lyricsScale * 100).rounded()) }
 
@@ -27,7 +104,7 @@ struct LyricSizeSheet: View {
         NavigationStack {
             VStack(spacing: 16) {
                 Text("我遇见谁 会有怎样的对白")
-                    .font(LyricFont.swiftUIFont(size: 27 * CGFloat(settings.lyricsScale), weight: .bold, rounded: false))
+                    .font(LyricFont.swiftUIFont(size: (appleMusic ? 36 : 27) * CGFloat(settings.lyricsScale), weight: .bold, rounded: false, appleMusic: appleMusic))
                     .environment(\.dynamicTypeSize, .large)
                     .foregroundStyle(settings.usesWhitePlayerLyrics ? Color.white : (settings.lyricInk ?? .primary))
                     .multilineTextAlignment(settings.lyricsAlignment.textAlignment)
@@ -80,15 +157,15 @@ struct LyricSizeSheet: View {
                         HStack {
                             Text("歌词字体")
                             Spacer()
-                            Text(LyricFont.displayName)
+                            Text(appleMusic ? (UserDefaults.standard.string(forKey: "appleMusic.fontDisplay") ?? "系统字体") : LyricFont.displayName)
                                 .foregroundStyle(.secondary)
                         }
                         Button("导入字体文件…") { showImporter = true }
                         Button("恢复系统字体") {
-                            LyricFont.clear()
+                            LyricFont.clear(appleMusic: appleMusic)
                             settings.lyricsFontName = ""
                         }
-                        .disabled(!LyricFont.canRestore)
+                        .disabled(settings.lyricsFontName.isEmpty)
                     }
                     Section("颜色") {
                         #if os(iOS)
@@ -174,8 +251,7 @@ struct LyricSizeSheet: View {
             }
             // 颜色调色盘：亮色/深色各存一份，确认后才写回。
             .sheet(isPresented: $showColorPicker) {
-                LyricColorPickerSheet(target: colorTarget)
-                    .environmentObject(settings)
+                LyricColorPickerSheet(target: colorTarget, color: colorBinding)
             }
             #if os(iOS)
             // 用 UIKit 的文档选择器：SwiftUI 的 .fileImporter 放在 sheet 里会卡在文件页不回调。
@@ -220,8 +296,8 @@ struct LyricSizeSheet: View {
         switch result {
         case .success(let url):
             do {
-                let imported = try LyricFont.importFont(from: url)
-                UserDefaults.standard.set(imported.displayName, forKey: SettingsManager.Keys.lyricsFontDisplayName)
+                let imported = try LyricFont.importFont(from: url, appleMusic: appleMusic)
+                UserDefaults.standard.set(imported.displayName, forKey: appleMusic ? "appleMusic.fontDisplay" : SettingsManager.Keys.lyricsFontDisplayName)
                 settings.lyricsFontName = imported.postScriptName
             } catch {
                 importError = error.localizedDescription

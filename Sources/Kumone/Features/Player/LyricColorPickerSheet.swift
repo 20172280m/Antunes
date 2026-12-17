@@ -10,7 +10,7 @@ struct LyricColorPickerSheet: View {
     enum Target { case lyric, flowFrom, flowTo }
     var target: Target = .lyric
 
-    @EnvironmentObject private var settings: SettingsManager
+    @Binding private var storedHex: String
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
 
@@ -38,7 +38,8 @@ struct LyricColorPickerSheet: View {
         ("透明", "#FFFFFF00"),
     ]
 
-    init(target: Target = .lyric) {
+    init(target: Target, color: Binding<String>) {
+        _storedHex = color
         self.target = target
         // 初值在 onAppear 里按当前外观读，这里只给一份中性值。
         _hue = State(initialValue: 0.33)
@@ -278,21 +279,7 @@ struct LyricColorPickerSheet: View {
         LyricColor.rgbComponents(currentColor)
     }
 
-    private var storedHex: String {
-        switch target {
-        case .lyric: return settings.lyricsColor
-        case .flowFrom: return settings.lyricsFlowFrom
-        case .flowTo: return settings.lyricsFlowTo
-        }
-    }
-
-    private func store(_ hex: String) {
-        switch target {
-        case .lyric: settings.lyricsColor = hex
-        case .flowFrom: settings.lyricsFlowFrom = hex
-        case .flowTo: settings.lyricsFlowTo = hex
-        }
-    }
+    private func store(_ hex: String) { storedHex = hex }
 
     private func load() {
         let stored = storedHex
@@ -344,7 +331,7 @@ struct LyricColorPickerSheet: View {
 
     private func restoreDefault() {
         switch target {
-        case .lyric: settings.lyricsColor = ""
+        case .lyric: store("")
         case .flowFrom: store(SettingsManager.defaultFlowFrom)
         case .flowTo: store(SettingsManager.defaultFlowTo)
         }

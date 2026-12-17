@@ -33,6 +33,35 @@ struct NowPlayingArtworkStoreTests {
         #expect(store.artwork === secondArtwork)
     }
 
+    @Test func stationChangeKeepsPaletteUntilReplacementArrives() async {
+        let ready = ImageLoaderCallSignal()
+        let first = artwork(color: .systemRed)
+        let store = NowPlayingArtworkStore(player: nil) { url, preview in
+            if url.lastPathComponent == "station-one.jpg" {
+                await preview(first)
+                await ready.record()
+                return first
+            }
+            return nil
+        }
+        store.setArtworkNeeded(true)
+        store.update(trackID: 1, artworkURL: "https://example.com/station-one.jpg")
+        await ready.waitForCall()
+        let previous = store.colors
+        #expect(previous != .fallback)
+
+        // No suspension here: assert the state before the replacement loader can run.
+        for id in [2, 3] {
+            store.update(trackID: id, artworkURL: "https://example.com/station-\(id).jpg",
+                         preservePalette: true)
+            #expect(store.trackID == id)
+            #expect(store.artwork == nil)
+            #expect(store.colors == previous)
+        }
+        store.update(trackID: nil, artworkURL: nil)
+        #expect(store.colors == .fallback)
+    }
+
     @Test func missingArtworkImmediatelyUsesFallback() {
         let store = NowPlayingArtworkStore(player: nil) { _, _ in artwork(color: .systemRed) }
 

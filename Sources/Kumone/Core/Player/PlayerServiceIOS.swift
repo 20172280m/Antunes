@@ -107,6 +107,16 @@ final class PlayerService: ObservableObject {
     }
 
     var hasCurrentTrack: Bool { currentTrack != nil }
+    // Presentation only. A pending station must not expose the previous song to transport controls.
+    @Published private(set) var stationPlaceholder: Track?
+    var miniPlayerTrack: Track? {
+        currentTrack ?? stationPlaceholder
+    }
+
+    private func finishStationRequest() {
+        fmRequestID = nil
+        if stationPlaceholder != nil { stationPlaceholder = nil }
+    }
 
     // MARK: - Engine
 
@@ -407,7 +417,7 @@ final class PlayerService: ObservableObject {
         tracks.forEach { ExtraPlatformRouter.shared.restore($0) }
         if let context { recordRecent(context) }
         isFMMode = false
-        fmRequestID = nil
+        finishStationRequest()
         activeQishuiScene = nil
         qishuiFeedState = nil
         if !fmUpcoming.isEmpty { fmUpcoming = [] }
@@ -479,9 +489,13 @@ final class PlayerService: ObservableObject {
     }
 
     func pause() {
+        pausePlayback(keepingStationDisplay: false)
+    }
+
+    private func pausePlayback(keepingStationDisplay: Bool) {
         cancelMix()
         beginPlaybackIntent()
-        fmRequestID = nil
+        if keepingStationDisplay { fmRequestID = nil } else { finishStationRequest() }
         cancelStallCheck()
         #if os(iOS)
         wasPlayingBeforeInterruption = false
@@ -656,7 +670,7 @@ final class PlayerService: ObservableObject {
         case .inserted(let offset):
             if isFMMode {
                 beginPlaybackIntent()
-                fmRequestID = nil
+                finishStationRequest()
                 fmPlayingInsertion = true
             }
             playNextList.removeSubrange(0...offset)
@@ -714,11 +728,13 @@ final class PlayerService: ObservableObject {
         let scene = target == .qishui ? (scene ?? .defaultRecommendation) : nil
         if isFMMode, radioPlatform == target, activeQishuiScene == scene, isPlaying || fmRequestID != nil { return }
         beginPlaybackIntent()
-        pause()
+        pausePlayback(keepingStationDisplay: scene != nil)
         resolveGeneration += 1
         engine.replaceCurrentItem(with: nil)
         stopFLAC()
         releaseCurrentPlaybackResources()
+        // Rapid mode changes keep the last displayed track until the winning request completes.
+        if scene != nil, let currentTrack { stationPlaceholder = currentTrack }
         currentTrack = nil
         consecutiveFailures = 0
         recordRecent(scene.map { PlayContext(kind: .fm, id: 0, name: $0.title) } ?? .fm)
@@ -791,6 +807,7 @@ final class PlayerService: ObservableObject {
     private func fmAdvance() async {
         guard isFMMode, fmRequestID == nil else { return }
         if usesOfflineQueue {
+            if stationPlaceholder != nil { stationPlaceholder = nil }
             isBuffering = false
             advanceOffline()
             return
@@ -799,7 +816,7 @@ final class PlayerService: ObservableObject {
         fmRequestID = request
         let scope = offlineAccountScope
         let generation = resolveGeneration
-        defer { if fmRequestID == request { fmRequestID = nil } }
+        defer { if fmRequestID == request { finishStationRequest() } }
 
         func isCurrent() -> Bool {
             fmRequestID == request && isFMMode && scope == offlineAccountScope
@@ -2798,7 +2815,7 @@ final class PlayerService: ObservableObject {
     func activateAccount(scope: String?) {
         guard offlineActivatedScope != scope else { return }
         offlineActivatedScope = scope
-        fmRequestID = nil
+        finishStationRequest()
         if !fmUpcoming.isEmpty { fmUpcoming = [] }
         offlineScan?.cancel()
         offlineScan = nil
@@ -2961,7 +2978,7 @@ final class PlayerService: ObservableObject {
         repeatMode = !session.shuffled && session.repeatMode == RepeatMode.one.rawValue ? .one : .all
         fmPlayingInsertion = false
         isFMMode = session.isFM
-        fmRequestID = nil
+        finishStationRequest()
         fmUpcoming = []
         progress = session.progress
         duration = session.currentTrack.duration
@@ -3000,7 +3017,7 @@ final class PlayerService: ObservableObject {
         activeQishuiScene = nil
         qishuiFeedState = nil
         fmUpcoming = []
-        fmRequestID = nil
+        finishStationRequest()
         lyrics = nil
         lyricsCursor.activeIndex = nil
         showNowPlaying = false

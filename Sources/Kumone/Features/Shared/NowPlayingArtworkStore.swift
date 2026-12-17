@@ -32,25 +32,39 @@ final class NowPlayingArtworkStore: ObservableObject {
         self.imageLoader = imageLoader
 
         guard let player else { return }
+        #if os(iOS)
+        // During a Qishui mode change the transport has no current song until
+        // the new feed arrives. Keep the old presentation through that gap.
+        player.$currentTrack.combineLatest(player.$stationPlaceholder)
+            .sink { [weak self] current, placeholder in
+                let track = current ?? placeholder
+                self?.update(trackID: track?.id, artworkURL: track?.album.picUrl,
+                             preservePalette: placeholder != nil)
+            }
+            .store(in: &cancellables)
+        #else
         player.$currentTrack
             .sink { [weak self] track in
                 self?.update(trackID: track?.id, artworkURL: track?.album.picUrl)
             }
             .store(in: &cancellables)
+        #endif
     }
 
     convenience init() {
         self.init(player: PlayerService.shared)
     }
 
-    func update(trackID: Int?, artworkURL: String?) {
+    func update(trackID: Int?, artworkURL: String?, preservePalette: Bool = false) {
         guard self.trackID != trackID || self.artworkURL != artworkURL else { return }
 
         cancelArtworkLoad()
         self.trackID = trackID
         self.artworkURL = artworkURL
         artwork = nil
-        colors = .fallback
+        if !preservePalette || !artworkIsNeeded || trackID == nil || artworkURL?.resizedImageURL(768) == nil {
+            colors = .fallback
+        }
 
         loadArtworkForCurrentTrack()
     }
@@ -97,7 +111,10 @@ final class NowPlayingArtworkStore: ObservableObject {
             }
 
             self.loadTask = nil
-            guard let image else { return }
+            guard let image else {
+                if self.artwork == nil && self.colors != .fallback { self.colors = .fallback }
+                return
+            }
             self.artwork = image
             self.colors = ArtworkPalette.extract(from: image, cacheKey: request.artworkURL)
         }

@@ -78,6 +78,7 @@ struct SettingsView: View {
     @AppStorage("showQuickSearch") private var showQuickSearch = true
     @AppStorage("showQuickMessages") private var showQuickMessages = true
     @AppStorage("bottomBarIconWeight") private var bottomBarIconWeight = "thin"
+    @AppStorage("touchFeedback") private var touchFeedback = false
     @AppStorage("bottomBarLyrics") private var bottomBarLyrics = true
     /// iOS 26+ 原生 Safari 式底栏：直接从 Kumone 原版移植的独立外观。
     /// 默认关闭，关闭时继续使用 Antunes 原有的自绘底栏和播放条。
@@ -320,7 +321,7 @@ struct SettingsView: View {
         let generalMatch = false
         #endif
         return matchesPlaybackSection || matchesCustomSourcesSection || matchesSectionManagement || matchesPlayerSection
-            || matchesAppearanceSection || matchesStorageSection || generalMatch
+            || matchesAppearanceSection || matchesSearch("触控", "触控反馈", "振动") || matchesStorageSection || generalMatch
             || matchesSyncSection || matchesAccountSection || matchesAboutSection
     }
 
@@ -1164,6 +1165,14 @@ struct SettingsView: View {
                 }
             }
             }
+
+            #if os(iOS)
+            if matchesSearch("触控", "触控反馈", "振动") {
+                Section("触控") {
+                    Toggle("触控反馈", isOn: $touchFeedback)
+                }
+            }
+            #endif
 
             if matchesStorageSection {
             Section("存储") {

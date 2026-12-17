@@ -179,9 +179,11 @@ Antunes 开源免费。如果它对你有帮助，欢迎自愿捐赠，支持后
 
 <div align="center">
 
-<img src="docs/wechat-pay.svg" width="220" alt="微信收款码" />
-<img src="docs/alipay.svg" width="220" alt="支付宝收款码" />
-
-微信扫一扫 · 支付宝扫一扫
+<table>
+<tr>
+<td align="center"><img src="docs/wechat-pay.svg" width="220" alt="微信收款码" /><br /><b>微信</b></td>
+<td align="center"><img src="docs/alipay.svg" width="220" alt="支付宝收款码" /><br /><b>支付宝</b></td>
+</tr>
+</table>
 
 </div>

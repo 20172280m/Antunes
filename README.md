@@ -172,3 +172,16 @@ Android 和 iOS 启动时查询本仓库最新正式 Release。仅发现更高�
 
 沿用上游协议，本项目以 **LGPL-3.0-only** 发布，详见 [LICENSE](LICENSE) 与 [COPYING](COPYING)。
 本项目与各音乐平台官方无关，仅为个人学习与自用。
+
+## 支持 Antunes
+
+Antunes 开源免费。如果它对你有帮助，欢迎自愿捐赠，支持后续开发。
+
+<div align="center">
+
+<img src="docs/wechat-pay.svg" width="220" alt="微信收款码" />
+<img src="docs/alipay.svg" width="220" alt="支付宝收款码" />
+
+微信扫一扫 · 支付宝扫一扫
+
+</div>

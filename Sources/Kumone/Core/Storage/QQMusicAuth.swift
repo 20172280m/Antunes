@@ -144,6 +144,8 @@ final class QQMusicAuth: ObservableObject {
 
     func registerTrack(id: Int, mid: String, mediaMid: String) {
         guard id > 0, !mid.isEmpty else { return }
+        // Sparse playlist snapshots may only know the song MID.
+        if mediaMid.isEmpty || mediaMid == mid, let known = trackRegistry[id], known.mid == mid { return }
         trackRegistry[id] = TrackMeta(mid: mid, mediaMid: mediaMid.isEmpty ? mid : mediaMid)
     }
 
@@ -1053,7 +1055,34 @@ final class QQMusicAuth: ObservableObject {
         let level: String
     }
 
-    func resolveAudio(songmid: String, mediaMid: String, preferredQuality: String) async -> ResolvedAudio? {
+    nonisolated static func mediaIdentifier(_ song: [String: Any], fallback: String) -> String {
+        let file = song["file"] as? [String: Any]
+        let values: [Any?] = [file?["media_mid"], file?["mediaMid"], song["strMediaMid"], song["media_mid"], song["mediaMid"]]
+        for value in values {
+            guard let text = value as? String else { continue }
+            let id = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !id.isEmpty && id != fallback { return id }
+        }
+        return fallback
+    }
+
+    nonisolated static func sqCandidate(_ url: URL?) -> URL? {
+        guard let url, !["mp3", "m4a", "aac"].contains(url.pathExtension.lowercased()) else { return nil }
+        return url
+    }
+
+    private func refreshedMediaID(track: Track, songMID: String) async -> String? {
+        let query = [track.name, track.artists.first?.name ?? ""].joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty, let rows = await searchSongRows(query: query, limit: 15) else { return nil }
+        for row in rows {
+            let mid = (row["mid"] ?? row["songmid"]) as? String
+            guard mid == songMID else { continue }
+            return Self.mediaIdentifier(row, fallback: songMID)
+        }
+        return nil
+    }
+
+    func resolveAudio(songmid: String, mediaMid: String, preferredQuality: String, downloadTrack: Track? = nil) async -> ResolvedAudio? {
         let smid = songmid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !smid.isEmpty else { return nil }
         let mmid = mediaMid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? smid : mediaMid.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1083,7 +1112,20 @@ final class QQMusicAuth: ObservableObject {
         }
 
         for tier in tiers {
-            if let url = await Self.requestVkeyURL(songmid: smid, filename: "\(tier.prefix)\(mmid).\(tier.ext)", uin: currentUin, guid: g, cookieHeader: header, cookies: activeCookies) {
+            var candidate = await Self.requestVkeyURL(songmid: smid, filename: "\(tier.prefix)\(mmid).\(tier.ext)", uin: currentUin, guid: g, cookieHeader: header, cookies: activeCookies)
+            if let downloadTrack, tier.level == "lossless" {
+                guard !Task.isCancelled else { return nil }
+                candidate = Self.sqCandidate(candidate)
+                if candidate == nil {
+                    let refreshed = await refreshedMediaID(track: downloadTrack, songMID: smid) ?? mmid
+                    guard !Task.isCancelled else { return nil }
+                    candidate = Self.sqCandidate(await Self.requestVkeyURL(songmid: smid, filename: "\(tier.prefix)\(refreshed).\(tier.ext)", uin: currentUin, guid: g, cookieHeader: header, cookies: activeCookies))
+                    if candidate != nil, refreshed != mmid, trackRegistry[downloadTrack.id]?.mid == smid {
+                        registerTrack(id: downloadTrack.id, mid: smid, mediaMid: refreshed)
+                    }
+                }
+            }
+            if let url = candidate {
                 if ["AI00", "Q000", "RS01"].contains(tier.prefix), !(await Self.isReachableAudioURL(url)) {
                     continue
                 }
@@ -1104,7 +1146,7 @@ final class QQMusicAuth: ObservableObject {
 
     func downloadResource(track: Track, level: String, accountScope: String) async throws -> OfflineAudioResource {
         guard let meta = trackMeta(for: track.id),
-              let resolved = await resolveAudio(songmid: meta.mid, mediaMid: meta.mediaMid, preferredQuality: level) else {
+              let resolved = await resolveAudio(songmid: meta.mid, mediaMid: meta.mediaMid, preferredQuality: level, downloadTrack: track) else {
             throw OfflineAudioError.unavailable
         }
         guard !resolved.url.path.lowercased().contains("trial") else { throw OfflineAudioError.previewOnly }
@@ -1131,7 +1173,7 @@ final class QQMusicAuth: ObservableObject {
             contentMD5: md5
         )
         let descriptor = OfflineAudioDescriptor(identity: identity, byteCount: byteCount, duration: duration)
-        return OfflineAudioResource(descriptor: descriptor, url: resolved.url)
+        return OfflineAudioResource(descriptor: descriptor, url: resolved.url, headers: ["Referer": "https://y.qq.com/"])
     }
 
     private static func isReachableAudioURL(_ url: URL) async -> Bool {
@@ -1287,9 +1329,7 @@ final class QQMusicAuth: ObservableObject {
     private func decodeQQTrack(_ s: [String: Any], fallbackIndex: Int, register: Bool = true) -> Track? {
         let mid = (s["mid"] as? String ?? s["songmid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !mid.isEmpty else { return nil }
-        let fileObj = s["file"] as? [String: Any]
-        var mediaMid = (fileObj?["media_mid"] as? String ?? s["strMediaMid"] as? String ?? mid).trimmingCharacters(in: .whitespacesAndNewlines)
-        if mediaMid.isEmpty { mediaMid = mid }
+        let mediaMid = Self.mediaIdentifier(s, fallback: mid)
         let rawId = (s["id"] as? Int) ?? (s["songid"] as? Int) ?? 0
         let id = rawId > 0 ? rawId : (abs(mid.hashValue) % 1_000_000_000 + 1_000_000_000)
         let name = s["name"] as? String ?? s["songname"] as? String ?? "未知歌曲"

@@ -28,13 +28,50 @@ enum OfflineAudioValidator {
                 let remaining = declaredFrames - audio.framePosition
                 let count = AVAudioFrameCount(min(Int64(buffer.frameCapacity), remaining))
                 guard count > 0 else { break }
-                try audio.read(into: buffer, frameCount: count)
+                do {
+                    try audio.read(into: buffer, frameCount: count)
+                } catch {
+                    // AVAudioFile reports the exact frame count from FLAC
+                    // STREAMINFO, but Core Audio's FLAC decoder can only
+                    // return complete blocks. A valid QQ F000 24-bit SQ file
+                    // ended in a short final block: Core Audio returned every
+                    // block except the last 1,044 frames, then threw
+                    // nilError. Keep that decoder tail limitation from
+                    // becoming a corrupt-file verdict, a needless SQ
+                    // redownload, and an HQ downgrade.
+                    if !Self.isRecoverableFLACTail(
+                        decodedFrames: frames,
+                        declaredFrames: declaredFrames,
+                        maximumBlockFrames: Self.flacMaximumBlockFrames(at: url)
+                    ) { throw error }
+                    break
+                }
                 if buffer.frameLength == 0 { break }
                 frames += Int64(buffer.frameLength)
             }
             try verifyDuration(actual: Double(frames) / audio.processingFormat.sampleRate,
                                expected: max(descriptor.duration, Double(declaredFrames) / audio.processingFormat.sampleRate))
         } catch { throw OfflineAudioError.invalidAudio }
+    }
+
+    /// STREAMINFO's maximum block size in frames. Zero means the file does
+    /// not start with a native FLAC STREAMINFO header.
+    static func flacMaximumBlockFrames(at url: URL) -> Int64 {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return 0 }
+        defer { try? file.close() }
+        guard let header = try? file.read(upToCount: 42), header.count == 42,
+              header.prefix(4).elementsEqual("fLaC".utf8),
+              header[4] & 0x7f == 0, header[5] == 0, header[6] == 0, header[7] == 34
+        else { return 0 }
+        let maximumBlockSize = Int64(header[10]) << 8 | Int64(header[11])
+        return maximumBlockSize > 0 ? maximumBlockSize : 0
+    }
+
+    /// A failed tail read is recoverable only when it is confined to the
+    /// final FLAC block. A failure earlier in the file remains fatal.
+    static func isRecoverableFLACTail(decodedFrames: Int64, declaredFrames: Int64, maximumBlockFrames: Int64) -> Bool {
+        guard decodedFrames > 0, declaredFrames > decodedFrames, maximumBlockFrames > 0 else { return false }
+        return declaredFrames - decodedFrames <= maximumBlockFrames
     }
 
     static func verifySize(actual: Int64, expected: Int64) throws {

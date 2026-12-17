@@ -27,6 +27,13 @@ enum KumonePaths {
             .appendingPathComponent("sb.moe.kumone/motion-covers", isDirectory: true)
     }
 
+    /// Locally rendered 3:4 stills used by iOS 26 lock-screen artwork.
+    static var lockScreenArtwork: URL {
+        if isOfflineUITest { return applicationSupport.appendingPathComponent("lockscreen-artwork", isDirectory: true) }
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("sb.moe.kumone/lockscreen-artwork", isDirectory: true)
+    }
+
     static var isOfflineUITest: Bool {
         #if DEBUG
         return Bundle.main.object(forInfoDictionaryKey: "KumoneTestingDirectory") is String

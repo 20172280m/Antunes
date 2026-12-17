@@ -296,5 +296,18 @@
 .np-head-meta .mq-copy,.np-am-meta-copy .mq-copy,.np-land-track .mq-copy{display:inline-block;flex:0 0 auto;white-space:nowrap}
 .np-head-meta .mq-copy + .mq-copy,.np-am-meta-copy .mq-copy + .mq-copy,.np-land-track .mq-copy + .mq-copy{display:none}
 .np-head-meta .is-scrolling .mq-copy + .mq-copy,.np-am-meta-copy .is-scrolling .mq-copy + .mq-copy,.np-land-track .is-scrolling .mq-copy + .mq-copy{display:inline-block}
+.np-head-meta .is-scrolling,.np-am-meta-copy .is-scrolling,.np-land-track .is-scrolling{-webkit-mask-image:linear-gradient(90deg,transparent 0,#000 6%,#000 94%,transparent 100%);mask-image:linear-gradient(90deg,transparent 0,#000 6%,#000 94%,transparent 100%)}
 .np-head-meta .is-scrolling .mq-track,.np-am-meta-copy .is-scrolling .mq-track,.np-land-track .is-scrolling .mq-track{animation:mq-player-meta var(--mq-duration,8s) linear 1.6s infinite}
 @keyframes mq-player-meta{from{transform:translateX(0)}to{transform:translateX(calc(-50% - 16px))}}
+
+@keyframes tab-enter{from{transform:translateX(calc(var(--slide-direction)*100%))}to{transform:none}}
+@keyframes tab-exit{from{transform:none}to{transform:translateX(calc(var(--slide-direction)*-100%))}}
+::view-transition-old(tab-page),::view-transition-new(tab-page){mix-blend-mode:normal;animation:tab-enter .38s cubic-bezier(.32,.72,0,1) both}
+::view-transition-old(tab-page){animation-name:tab-exit}
+html:has(#page[style*="tab-page"])::view-transition-old(root){display:none}
+html:has(#page[style*="tab-page"])::view-transition-new(root){animation:none}
+
+html:has(#page[style*="tab-page"]) #chrome{view-transition-name:tab-chrome}
+::view-transition-group(tab-chrome){z-index:2;animation:none}
+::view-transition-old(tab-chrome){display:none}
+::view-transition-new(tab-chrome){animation:none}

@@ -488,6 +488,7 @@ struct AppleMusicNowPlayingView: View {
                         color: .white.opacity(0.62),
                         showsAlbum: showsAlbum,
                         scrolls: true,
+                        platformFont: .preferredFont(forTextStyle: .title3),
                         onOpenDestination: openDestinationAndDismiss
                     )
                 }
@@ -498,9 +499,7 @@ struct AppleMusicNowPlayingView: View {
 
             if let track = player.currentTrack {
                 let isLiked = account.isLiked(track)
-                Button {
-                    Task { await account.toggleLike(track: track) }
-                } label: {
+                FavoriteAccountButton(track: track) {
                     ZStack {
                         Image(systemName: "star").opacity(isLiked ? 0 : 1)
                         Image(systemName: "star.fill").opacity(isLiked ? 1 : 0)
@@ -511,7 +510,6 @@ struct AppleMusicNowPlayingView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.pressable)
                 .accessibilityLabel(isLiked ? "取消喜欢" : "喜欢")
 
                 trackMoreMenu(track: track)

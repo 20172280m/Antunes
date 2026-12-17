@@ -438,9 +438,7 @@ struct NowPlayingView: View {
             Group {
                 if let track = player.currentTrack {
                     let liked = account.isLiked(track)
-                    circleButton(icon: liked ? "heart.fill" : "heart", size: 15, tint: liked ? Theme.heartColor : nil) {
-                        Task { await account.toggleLike(track: track) }
-                    }
+                    favoriteCircleButton(track: track, liked: liked, size: 15)
                     .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
                 } else {
                     Color.clear.frame(width: 40, height: 40)
@@ -1246,6 +1244,7 @@ struct NowPlayingView: View {
                     color: .white.opacity(0.65),
                     scrolls: true,
                     centerWhenFitting: true,
+                    platformFont: .systemFont(ofSize: 13.5),
                     onOpenDestination: onOpenDestination
                 )
             }
@@ -1302,12 +1301,7 @@ struct NowPlayingView: View {
             Group {
                 if let track = player.currentTrack {
                     let liked = account.isLiked(track)
-                    circleButton(
-                        icon: liked ? "heart.fill" : "heart",
-                        size: 15, tint: liked ? Theme.heartColor : nil
-                    ) {
-                        Task { await account.toggleLike(track: track) }
-                    }
+                    favoriteCircleButton(track: track, liked: liked, size: 15)
                     .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
                 } else {
                     Color.clear.frame(width: 40, height: 40)
@@ -1442,6 +1436,17 @@ struct NowPlayingView: View {
                 .background(.white.opacity(0.1), in: Circle())
         }
         .buttonStyle(.pressable)
+    }
+
+    private func favoriteCircleButton(track: Track, liked: Bool, size: CGFloat) -> some View {
+        FavoriteAccountButton(track: track) {
+            Image(systemName: liked ? "heart.fill" : "heart")
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(liked ? Theme.heartColor : .white.opacity(0.8))
+                .frame(width: 40, height: 40)
+                .background(.white.opacity(0.1), in: Circle())
+                .contentShape(Circle())
+        }
     }
 
     // MARK: - Lyrics column
@@ -1984,15 +1989,12 @@ private struct CompactTrackHeader: View {
             if let track = player.currentTrack {
                 let liked = account.isLiked(track)
                 HStack(spacing: 0) {
-                    Button {
-                        Task { await account.toggleLike(track: track) }
-                    } label: {
+                    FavoriteAccountButton(track: track) {
                         Image(systemName: liked ? "heart.fill" : "heart")
                             .font(.system(size: 21, weight: .medium))
                             .foregroundStyle(liked ? Theme.heartColor : .white.opacity(0.88))
                             .frame(width: 44, height: 44)
                     }
-                    .buttonStyle(.pressable)
                     .accessibilityLabel(liked ? "取消收藏" : "收藏")
                     .accessibilityIdentifier("immersiveFavoriteButton")
 
@@ -2940,6 +2942,7 @@ private struct MinimalTrackInfoRow: View {
                     color: .white.opacity(0.62),
                     scrolls: true,
                     centerWhenFitting: textAlignment == .center,
+                    platformFont: .preferredFont(forTextStyle: .footnote),
                     onOpenDestination: onOpenDestination
                 )
             }
@@ -2951,15 +2954,12 @@ private struct MinimalTrackInfoRow: View {
 
     private func favoriteButton(for track: Track) -> some View {
         let liked = account.isLiked(track)
-        return Button {
-            Task { await account.toggleLike(track: track) }
-        } label: {
+        return FavoriteAccountButton(track: track) {
             Image(systemName: liked ? "heart.fill" : "heart")
                 .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(liked ? Theme.heartColor : .white.opacity(0.88))
                 .frame(width: 44, height: 44)
         }
-        .buttonStyle(.pressable)
         .accessibilityLabel(liked ? "取消收藏" : "收藏")
         .accessibilityIdentifier("immersiveFavoriteButton")
     }

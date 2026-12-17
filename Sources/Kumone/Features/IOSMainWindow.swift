@@ -9,7 +9,6 @@ public struct IOSMainWindow: View {
     @ObservedObject private var settings = SettingsManager.shared
     @AppStorage("tabBarShowsLabels") private var showsTabBarLabels = false
     @ObservedObject private var toasts = ToastCenter.shared
-    @ObservedObject private var likePicker = CrossPlatformLikePickerState.shared
     @StateObject private var artworkStore = NowPlayingArtworkStore()
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
@@ -21,8 +20,13 @@ public struct IOSMainWindow: View {
         settings.appearance.colorScheme ?? systemColorScheme
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceTabMotion
+    @State private var departingTab: IOSTab?
+    @State private var slideRevision = 0
     @State private var selectedTab: IOSTab = .home
+    @AppStorage("bottomBarIconWeight") private var bottomBarIconWeight = "thin"
     @AppStorage("bottomBarLyrics") private var lyricsOpen = true
+    @AppStorage("safariTabBar") private var safariTabBar = false
     @AppStorage("tabOrder") private var tabOrder = "home,explore,fm,search,library"
     @AppStorage("startTab") private var startTab = "library"
 
@@ -61,6 +65,7 @@ public struct IOSMainWindow: View {
 
     public var body: some View {
         gatedBody
+            .modifier(FavoriteDestinationPresenter(enabled: !player.showNowPlaying))
             .tint(Theme.accent)
             .preferredColorScheme(settings.appearance.colorScheme)
             .environment(\.dynamicTypeSize, settings.uiDynamicTypeSize)
@@ -328,26 +333,19 @@ public struct IOSMainWindow: View {
         }
         .animation(.spring(duration: 0.3), value: toasts.current)
         .environmentObject(toasts)
-        .sheet(item: $likePicker.pendingRequest) { req in
-            CrossPlatformCandidatePickerView(
-                originalTitle: req.original.name,
-                targetPlatform: req.targetPlatform,
-                candidates: req.candidates,
-                onSelect: { chosen in
-                    likePicker.pendingRequest = nil
-                    Task { await req.onSelect(chosen) }
-                },
-                onCancel: {
-                    likePicker.pendingRequest = nil
-                }
-            )
-        }
+        .modifier(FavoriteDestinationPresenter(enabled: true))
     }
 
     @ViewBuilder
     private var tabInterface: some View {
-        // 自定义胶囊；不再用 iOS 26 的合并 accessory。
-        customTabInterface
+        // 默认仍是 Antunes 的自定义胶囊。打开「Safari底栏」后整套换成
+        // Kumone 原版的原生底栏 + 底部 accessory 播放控制器；旧的自定义
+        // 底栏、头像折叠、歌词胶囊和自绘迷你播放条都不再构建。
+        if safariTabBar, #available(iOS 26.0, *) {
+            iOS26TabInterface
+        } else {
+            customTabInterface
+        }
     }
 
     /// Attach the bottom mini-player accessory only when something is playing.
@@ -400,12 +398,16 @@ public struct IOSMainWindow: View {
             }
 
             if settings.showSearch {
-                Tab("搜索", systemImage: "magnifyingglass", value: .search) {
+                // 与 Kumone 原版的 UISearchTab 对齐：由系统渲染成尾部的
+                // 独立搜索入口，而不是挤进普通标签的长胶囊里。
+                Tab("搜索", systemImage: "magnifyingglass", value: .search, role: .search) {
                     tabStack(.search) { SearchView(query: "") }.tint(Theme.accent)
                 }
             }
         }
-        .tint(resolvedColorScheme == .dark ? .white : .black)
+        // Kumone 根控制器把 tintColor 设为其强调色（#EC4949）；Antunes
+        // 使用同一套主题红，让原生选中态跟随应用主题而不是固定黑/白。
+        .tint(Theme.accent)
     }
 
     private var customTabInterface: some View {
@@ -459,18 +461,18 @@ public struct IOSMainWindow: View {
                 Color.clear
                     .background(pageBackground(activeTab))
                 if settings.showHome {
-                    page(.home) { tabStack(.home) { HomeView() } }
+                    page(.home, width: size.width) { tabStack(.home) { HomeView() } }
                 }
                 if settings.showExplore {
-                    page(.explore) { tabStack(.explore) { ExploreView() } }
+                    page(.explore, width: size.width) { tabStack(.explore) { ExploreView() } }
                 }
                 if settings.showFM {
-                    page(.fm) { tabStack(.fm) { FMView() } }
+                    page(.fm, width: size.width) { tabStack(.fm) { FMView() } }
                 }
                 if settings.showSearch {
-                    page(.search) { tabStack(.search) { SearchView(query: "") } }
+                    page(.search, width: size.width) { tabStack(.search) { SearchView(query: "") } }
                 }
-                page(.library) { tabStack(.library) { IOSLibraryView(showLogin: $showLogin) } }
+                page(.library, width: size.width) { tabStack(.library) { IOSLibraryView(showLogin: $showLogin) } }
             }
             // 顶栏靠这个判断要不要换成渐进模糊；这里只取几何方向，和底栏
             // 的 `horizontal`（还要求有正在播放的歌）解耦。
@@ -709,7 +711,16 @@ public struct IOSMainWindow: View {
     }
 
     private var tabBar: some View {
-        GlassTabBar(items: visibleTabItems, selection: $selectedTab) { tab in
+        GlassTabBar(items: visibleTabItems, selection: Binding(get: { selectedTab }, set: { next in
+            guard next != selectedTab else { return }
+            slideRevision += 1
+            let revision = slideRevision
+            departingTab = reduceTabMotion ? nil : activeTab
+            selectedTab = next
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.39) {
+                if slideRevision == revision { departingTab = nil }
+            }
+        })) { tab in
             popToRoot(tab)
         }
         .frame(maxWidth: .infinity)
@@ -736,7 +747,7 @@ public struct IOSMainWindow: View {
             ZStack {
                 Circle().fill(.clear)
                 if let only = singleTabIcon {
-                    Image(systemName: only)
+                    (only == "dot.radiowaves.right" ? Image(uiImage: GlassTabBar.radioImage) : Image(systemName: only))
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(.secondary)
                 } else if let raw = account.profile?.avatarUrl, let url = URL(string: raw) {
@@ -782,8 +793,9 @@ public struct IOSMainWindow: View {
     }
 
     private var visibleTabItems: [GlassTabBar.Item] {
-        let enabled = Self.tabItems.filter { isTabEnabled($0.tab) }
-        guard !enabled.isEmpty else { return Self.tabItems.filter { $0.tab == .library } }
+        let items = tabItems
+        let enabled = items.filter { isTabEnabled($0.tab) }
+        guard !enabled.isEmpty else { return items.filter { $0.tab == .library } }
         let order = tabOrder.split(separator: ",").map(String.init)
         func rank(_ tab: IOSTab) -> Int {
             let i = order.firstIndex(of: tab.rawValue)
@@ -930,12 +942,16 @@ public struct IOSMainWindow: View {
     }
 
     private func page<Content: View>(
-        _ tab: IOSTab,
+        _ tab: IOSTab, width: CGFloat,
         @ViewBuilder _ content: () -> Content
     ) -> some View {
-        content()
+        let order = visibleTabItems.map(\.tab)
+        let side: CGFloat = (order.firstIndex(of: tab) ?? order.count) < (order.firstIndex(of: activeTab) ?? 0) ? -1 : 1
+        return content()
             .environment(\.pageBaseColor, pageBackground(tab))
-            .opacity(activeTab == tab ? 1 : 0)
+            .offset(x: activeTab == tab ? 0 : side * width)
+            .animation(reduceTabMotion ? nil : .timingCurve(0.32, 0.72, 0, 1, duration: 0.38), value: activeTab)
+            .opacity(activeTab == tab || departingTab == tab ? 1 : 0)
             .allowsHitTesting(activeTab == tab)
             .accessibilityHidden(activeTab != tab)
             .transformPreference(CoverFlowSurfacePreference.self) {
@@ -955,18 +971,52 @@ public struct IOSMainWindow: View {
     }
 }
 
+private struct FavoriteDestinationPresenter: ViewModifier {
+    let enabled: Bool
+    @ObservedObject private var likePicker = CrossPlatformLikePickerState.shared
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("选择收藏账号", isPresented: Binding(
+                get: { enabled && likePicker.favoriteTrack != nil },
+                set: { if enabled && !$0 { likePicker.favoriteTrack = nil } }
+            ), titleVisibility: .visible, presenting: likePicker.favoriteTrack) { track in
+                FavoriteAccountMenuItems(track: track)
+                Button("取消", role: .cancel) {}
+            }
+        .sheet(item: Binding(get: { enabled ? likePicker.pendingRequest : nil }, set: { if enabled { likePicker.pendingRequest = $0 } })) { req in
+            CrossPlatformCandidatePickerView(
+                originalTitle: req.original.name,
+                targetPlatform: req.targetPlatform,
+                candidates: req.candidates,
+                isRemoval: req.isRemoval,
+                onSelect: { chosen in
+                    likePicker.pendingRequest = nil
+                    Task { await req.onSelect(chosen) }
+                },
+                onCancel: {
+                    likePicker.pendingRequest = nil
+                }
+            )
+        }
+    }
+}
+
 enum IOSTab: String, Hashable {
     case home, explore, fm, search, library
 }
 
 extension IOSMainWindow {
-    static let tabItems: [GlassTabBar.Item] = [
-        .init(tab: .home, title: "推荐", icon: "house"),
-        .init(tab: .explore, title: "精选", icon: "square.grid.2x2"),
-        .init(tab: .fm, title: "漫游", icon: "dot.radiowaves.left.and.right"),
-        .init(tab: .search, title: "搜索", icon: "magnifyingglass"),
-        .init(tab: .library, title: "我的", icon: "person"),
-    ]
+    private var tabItems: [GlassTabBar.Item] {
+        let bold = bottomBarIconWeight == "bold"
+        return [
+            .init(tab: .home, title: "推荐", icon: "house"),
+            .init(tab: .explore, title: "精选", icon: bold ? "square.grid.2x2.fill" : "square.grid.2x2"),
+            .init(tab: .fm, title: "漫游", icon: bold ? "dot.radiowaves.right" : "dot.radiowaves.left.and.right"),
+            .init(tab: .search, title: "搜索", icon: "magnifyingglass"),
+            .init(tab: .library, title: "我的", icon: bold ? "person.crop.circle.fill" : "person"),
+        ]
+    }
 }
 
 /// 底栏展开/收起状态的家。
@@ -1090,7 +1140,7 @@ private struct IOSMiniPlayerAccessory: View {
     let transitionNamespace: Namespace.ID
 
     var body: some View {
-        IOSMiniPlayerBar(presentation: presentation)
+        KumoneSafariMiniPlayer(presentation: presentation)
             // Match the complete system accessory, never only its artwork.
             .nowPlayingTransitionSource(in: transitionNamespace)
             .onChange(of: placementIsInline, initial: true) { _, isInline in
@@ -1107,6 +1157,141 @@ private struct IOSMiniPlayerAccessory: View {
             placementIsInline: placementIsInline,
             lastKnownPlacementIsInline: lastKnownPlacementIsInline
         ) ? .inlineAccessory : .bottomAccessory
+    }
+}
+
+/// Kumone 原版 iOS 底部 accessory 播放控制器的 SwiftUI 移植。
+///
+/// 对应备用源码 `Features/Player/IOSMiniPlayerView+iOS.swift`：
+/// - 尺寸、圆角、字号、图标字重、间距和按钮命中区域都与原版一致；
+/// - 普通状态是「封面与歌曲信息 + 上一首 + 播放/暂停 + 下一首」；
+/// - 系统把 accessory 收进底栏时只保留封面、歌曲信息和播放/暂停；
+/// - 漫游中上一首置灰而不是替换成删除按钮，也不再保留 Antunes 自绘播放条
+///   的播放列表按钮。玻璃表面完全由系统 accessory 提供，避免嵌套材质。
+@available(iOS 26.0, *)
+private struct KumoneSafariMiniPlayer: View {
+    let presentation: IOSMiniPlayerBar.Presentation
+    @EnvironmentObject private var player: PlayerService
+
+    private var isInline: Bool { presentation == .inlineAccessory }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                player.showNowPlaying = true
+            } label: {
+                summary
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityHint("打开正在播放")
+            .accessibilityIdentifier("mini-player-now-playing")
+
+            if !isInline {
+                transportButton(
+                    symbol: "backward.fill",
+                    size: 14,
+                    weight: .semibold,
+                    tint: .secondary,
+                    label: "上一首",
+                    action: player.previous
+                )
+                .disabled(player.isFMMode)
+                .opacity(player.isFMMode ? 0.35 : 1)
+            }
+
+            transportButton(
+                symbol: player.isPlaying ? "pause.fill" : "play.fill",
+                size: 15,
+                weight: .bold,
+                tint: .primary,
+                label: player.isPlaying ? "暂停" : "播放",
+                action: player.togglePlayPause
+            )
+
+            if !isInline {
+                transportButton(
+                    symbol: "forward.fill",
+                    size: 14,
+                    weight: .semibold,
+                    tint: .secondary,
+                    label: "下一首",
+                    action: player.next
+                )
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .simultaneousGesture(expandGesture)
+    }
+
+    private var summary: some View {
+        HStack(alignment: .top, spacing: 8) {
+            CachedAsyncImage(url: player.currentTrack?.album.picUrl?.resizedImageURL(128))
+                .frame(width: artworkSize, height: artworkSize)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+                .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
+
+            VStack(alignment: .leading, spacing: metadataSpacing) {
+                Text(player.currentTrack?.name ?? "")
+                    .font(.system(size: isInline ? 10 : 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text(player.currentTrack?.artistNames ?? "")
+                    .font(.system(size: isInline ? 8 : 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(player.currentTrack == nil ? 0 : 1)
+    }
+
+    private var artworkSize: CGFloat { isInline ? 28 : 32 }
+    private var metadataSpacing: CGFloat { isInline ? 2 : 3 }
+
+    private func transportButton(
+        symbol: String,
+        size: CGFloat,
+        weight: Font.Weight,
+        tint: HierarchicalShapeStyle,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: weight))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(label)
+    }
+
+    private var accessibilityLabel: String {
+        let title = player.currentTrack?.name ?? String(localized: "正在播放")
+        guard let artist = player.currentTrack?.artistNames, !artist.isEmpty else {
+            return title
+        }
+        return "\(title)，\(artist)"
+    }
+
+    private var expandGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onEnded { value in
+                guard NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
+                    translation: value.translation.height,
+                    predictedTranslation: value.predictedEndTranslation.height
+                ) else { return }
+                player.showNowPlaying = true
+            }
     }
 }
 
@@ -1354,6 +1539,10 @@ struct IOSMiniPlayerBar: View {
 // MARK: - iOS Library View
 
 struct IOSLibraryView: View {
+    @AppStorage("showQuickAccount") private var showQuickAccount = true
+    @AppStorage("showQuickSearch") private var showQuickSearch = true
+    @AppStorage("showQuickMessages") private var showQuickMessages = true
+
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @Binding var showLogin: Bool
     @EnvironmentObject private var account: AccountStore
@@ -1932,6 +2121,15 @@ struct IOSLibraryView: View {
         .navigationTitle("我的")
         .task { allLikedModel.load() }
         // 其他账号的歌单与当前平台无关，挂在这里保证任何平台分支下都会加载一次。
+        .onReceive(NotificationCenter.default.publisher(for: PlaylistAddition.notification)) { note in
+            guard let change = note.object as? PlaylistAddition,
+                  OtherAccountPlaylistsModel.scopeKey(platform: change.platform, accountID: change.accountID) != activeAccountKey else { return }
+            Task {
+                await otherAccountPlaylists.reload(enabled: libraryShowsOtherAccountsPlaylists,
+                    hiddenScopes: OtherAccountPlaylistsModel.hiddenScopes(from: libraryHiddenOtherAccountScopes),
+                    excludingAccountKey: activeAccountKey, signature: otherAccountsTaskKey, force: true)
+            }
+        }
         .task(id: otherAccountsTaskKey) {
             await otherAccountPlaylists.reload(
                 enabled: libraryShowsOtherAccountsPlaylists,
@@ -1947,6 +2145,7 @@ struct IOSLibraryView: View {
             // 两个按钮放进同一个 HStack，间距由这里定。
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 12) {
+                    if showQuickAccount {
                     Button {
                         showQuickAccountPopover.toggle()
                     } label: {
@@ -1956,8 +2155,9 @@ struct IOSLibraryView: View {
                     .popover(isPresented: $showQuickAccountPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
                         quickAccountPopoverContent
                     }
+                    }
                     // 私信入口只留给网易云：QQ 音乐那套顶栏不放私信。
-                    if account.activePlatform == .netease {
+                    if showQuickMessages && account.activePlatform == .netease {
                         NavigationLink(value: Destination.messages) {
                             Image(systemName: "bubble.left.and.bubble.right")
                                 .overlay(alignment: .topTrailing) {
@@ -1970,6 +2170,7 @@ struct IOSLibraryView: View {
                         }
                         .accessibilityLabel(hasUnreadMessages ? "私信，有未读消息" : "私信")
                     }
+                    if showQuickSearch {
                     Button {
                         openSearch()
                     } label: {
@@ -1977,6 +2178,7 @@ struct IOSLibraryView: View {
                     }
                     .accessibilityLabel("搜索音乐")
                     .accessibilityIdentifier("library-search-button")
+                    }
                     Button {
                         presentSettingsSheet()
                     } label: {

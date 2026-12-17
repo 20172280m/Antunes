@@ -338,14 +338,12 @@ struct TrackRow: View {
             TrackDownloadButton(track: track, isVisible: false)
             #endif
             let liked = account.isLiked(track)
-            Button {
-                Task { await account.toggleLike(track: track) }
-            } label: {
+            FavoriteAccountButton(track: track) {
                 Image(systemName: liked ? "heart.fill" : "heart")
                     .font(.system(size: 12))
                     .foregroundStyle(liked ? AnyShapeStyle(Color(red: 1.0, green: 77 / 255, blue: 109 / 255)) : AnyShapeStyle(.secondary))
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.pressable)
             .opacity(liked || isHovering ? 1 : 0)
 
             #if os(iOS)
@@ -1347,6 +1345,8 @@ struct AddToPlaylistSheet: View {
                 } else {
                     try await MusicAPI.playlistTracks(op: "add", playlistID: playlist.id, trackIDs: resolved.map(\.id))
                 }
+                PlaylistAddition(platform: playlist.platform, playlistID: playlist.rawID,
+                                 accountID: playlist.accountID, tracks: resolved).publish()
                 await finishSuccess(playlistName: playlist.name)
             } catch {
                 await finishFailure(error)
@@ -1372,6 +1372,8 @@ struct AddToPlaylistSheet: View {
                 guard let resolved = await resolveTracksForCloud(tracks, targetPlatform: target) else { return }
                 if let id = try await MusicAPI.createPlaylist(name: name, isPrivate: false) {
                     try await MusicAPI.playlistTracks(op: "add", playlistID: id, trackIDs: resolved.map(\.id))
+                    PlaylistAddition(platform: target, playlistID: String(id),
+                                     accountID: activeAccountID(for: target) ?? "", tracks: resolved).publish()
                     await finishSuccess(playlistName: name)
                 }
             } catch {
@@ -1387,7 +1389,8 @@ struct AddToPlaylistSheet: View {
         // Now Playing cover (see #182).
         dismiss()
         ToastCenter.shared.show(message)
-        await account.refreshLibrary()
+        if account.activePlatform == .qq { await qqAuth.refreshLibrary() }
+        else { await account.refreshLibrary() }
     }
 
     @MainActor

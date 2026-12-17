@@ -312,6 +312,19 @@ final class MusicApi {
         return transport(path,payload,new JSONObject(account.credentials().toString()),-1,false,true);
     }
 
+    long likedPlaylistId(String accountId) throws Exception {
+        long uid = Long.parseLong(accountId);
+        JSONArray rows = requestAs(uid, "/user/playlist",
+                new JSONObject().put("uid", uid).put("limit", 1000).put("offset", 0)).optJSONArray("playlist");
+        for (int i = 0; rows != null && i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null || row.optInt("specialType") != 5) continue;
+            JSONObject creator = row.optJSONObject("creator");
+            if (creator != null && creator.optLong("userId") == uid) return row.getLong("id");
+        }
+        throw new IOException("未找到该账号的我喜欢歌单");
+    }
+
     JSONObject otherAccountModifyPlaylist(String accountId, long pid, JSONArray trackIds, boolean add) throws Exception {
         long targetUid = 0L;
         try { targetUid = Long.parseLong(accountId == null ? "" : accountId.trim()); } catch (Exception ignored) {}

@@ -2041,7 +2041,7 @@ final class PlayerService: ObservableObject {
         isSwitchingTrack = false
         endBackgroundTransitionTask()
         consecutiveFailures += 1
-        let reason = lastResolveFailure
+        let reason = (track.noCopyright && lastResolveFailure == nil ? TrackPlayability.noCopyright.reason : lastResolveFailure)
             ?? track.playability(privilege: nil,
                                  isLoggedIn: AccountStore.shared.isLoggedIn,
                                  vipType: AccountStore.shared.vipType).reason

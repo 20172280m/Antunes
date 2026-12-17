@@ -85,10 +85,9 @@ struct HomeFeedBlocksShelf: View {
     @State private var collapsed: Set<HomeFeedBlock> = []
     @State private var selectedPlatform: HomeFeedBlock?
     @AppStorage(HomeFeedGrouping.storageKey) private var storedGrouping = ""
-    @AppStorage(HomeFeedGrouping.legacyHeaderBarKey) private var legacyHeaderBar = true
 
     private var grouping: HomeFeedGrouping {
-        .resolved(storedGrouping, legacyHeaderBar: legacyHeaderBar)
+        .resolved(storedGrouping)
     }
 
     private var enabled: Set<HomeFeedBlock> {

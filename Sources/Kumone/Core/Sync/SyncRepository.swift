@@ -8,6 +8,12 @@ actor SyncRepository {
         case playback, preferences, login, localPlaylists
     }
 
+    /// Visible folder name used inside the iCloud container or a user-selected
+    /// sync parent. Manifests keep their historical application identifier so
+    /// repositories written by older versions remain readable.
+    private static let repositoryFolderName = "Antunes"
+    private static let legacyRepositoryFolderName = "Kumone"
+
     private var directory: URL?
     private var scopedURL: URL?
     private var connectionID: UUID?
@@ -47,8 +53,11 @@ actor SyncRepository {
             let containsRepository = FileManager.default.fileExists(
                 atPath: selectedURL.appendingPathComponent("repository.json").path
             )
-            let root = containsRepository || selectedURL.lastPathComponent == "Kumone"
-                ? selectedURL : selectedURL.appendingPathComponent("Kumone", isDirectory: true)
+            let root = containsRepository || selectedURL.lastPathComponent == Self.repositoryFolderName
+                ? selectedURL : selectedURL.appendingPathComponent(Self.repositoryFolderName, isDirectory: true)
+            if !containsRepository {
+                try migrateLegacyRepositoryIfNeeded(in: selectedURL, to: root)
+            }
             try coordinate(root, writing: true) { url in
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             }
@@ -67,7 +76,7 @@ actor SyncRepository {
         #else
         let options: URL.BookmarkResolutionOptions = .withoutUI
         #endif
-        let url: URL
+        var url: URL
         do {
             url = try URL(resolvingBookmarkData: bookmark, options: options, bookmarkDataIsStale: &stale)
         } catch {
@@ -77,8 +86,29 @@ actor SyncRepository {
         }
         // A deleted authorized folder requires a new grant. Do not recreate it
         // through an old bookmark or publish into a location the user removed.
-        if url.startAccessingSecurityScopedResource() { scopedURL = url }
+        let legacyScopeActive = url.startAccessingSecurityScopedResource()
+        if legacyScopeActive { scopedURL = url }
         do {
+            // Older builds stored the bookmark on the folder they created as
+            // "Kumone". Move that repository to its new visible name and issue
+            // a fresh bookmark instead of silently keeping the legacy path.
+            if url.lastPathComponent == Self.legacyRepositoryFolderName,
+               isLegacyRepository(at: url) {
+                let parent = url.deletingLastPathComponent()
+                let renamed = parent.appendingPathComponent(Self.repositoryFolderName, isDirectory: true)
+                if !FileManager.default.fileExists(atPath: renamed.path) {
+                    try coordinate(parent, writing: true) { _ in
+                        guard !FileManager.default.fileExists(atPath: renamed.path) else { return }
+                        try FileManager.default.moveItem(at: url, to: renamed)
+                    }
+                    if FileManager.default.fileExists(atPath: renamed.path) {
+                        let renamedScopeActive = renamed.startAccessingSecurityScopedResource()
+                        if legacyScopeActive { url.stopAccessingSecurityScopedResource() }
+                        url = renamed
+                        scopedURL = renamedScopeActive ? renamed : nil
+                    }
+                }
+            }
             try checkDirectory(url)
             return try connectAuthorizedDirectory(url, connectionID: connectionID)
         } catch {
@@ -110,8 +140,9 @@ actor SyncRepository {
     func connectContainer(connectionID: UUID) throws -> Bool {
         disconnect()
         guard let container = FileManager.default.url(forUbiquityContainerIdentifier: nil) else { return false }
-        let root = container.appendingPathComponent("Documents", isDirectory: true)
-            .appendingPathComponent("Kumone", isDirectory: true)
+        let documents = container.appendingPathComponent("Documents", isDirectory: true)
+        let root = documents.appendingPathComponent(Self.repositoryFolderName, isDirectory: true)
+        try migrateLegacyRepositoryIfNeeded(in: documents, to: root)
         try coordinate(root, writing: true) { url in
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         }
@@ -119,6 +150,29 @@ actor SyncRepository {
         directory = root
         self.connectionID = connectionID
         return true
+    }
+
+    /// Rename the folder created by versions that still used the template name.
+    /// Only a real Antunes repository is moved; an unrelated folder that happens
+    /// to be called Kumone is left untouched. If both folders already exist,
+    /// neither is merged or deleted: the new folder is authoritative.
+    private func migrateLegacyRepositoryIfNeeded(in parent: URL, to root: URL) throws {
+        let legacy = parent.appendingPathComponent(Self.legacyRepositoryFolderName, isDirectory: true)
+        guard !FileManager.default.fileExists(atPath: root.path),
+              isLegacyRepository(at: legacy) else { return }
+        let manifest = legacy.appendingPathComponent("repository.json")
+        try coordinate(parent, writing: true) { _ in
+            guard !FileManager.default.fileExists(atPath: root.path),
+                  FileManager.default.fileExists(atPath: manifest.path) else { return }
+            try FileManager.default.moveItem(at: legacy, to: root)
+        }
+    }
+
+    private func isLegacyRepository(at directory: URL) -> Bool {
+        let manifest = directory.appendingPathComponent("repository.json")
+        guard let data = try? Data(contentsOf: manifest),
+              let existing = try? JSONDecoder().decode(Manifest.self, from: data) else { return false }
+        return existing.application == "Kumone" && existing.schemaVersion == 1
     }
 
     func disconnect(connectionID: UUID? = nil) {

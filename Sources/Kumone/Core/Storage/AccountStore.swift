@@ -165,6 +165,21 @@ final class AccountStore: ObservableObject {
     func refreshLibrary() async {
         guard let uid = authenticatedAccountID else { return }
         let generation = bootstrapGeneration
+        if activePlatform == .qishui {
+            // 汽水的自建歌单、喜欢曲目共用 /luna/pc/me/playlist。以前这里并发
+            // 调用两次，收藏路径内部还会再拉一次；任意一次拿到 200 空壳 JSON
+            // 都会被 try? 当成成功空数组覆盖内存与快照。整份曲库现在一次取回，
+            // 任一步失败都保留现有数据，等下次前台/联网刷新恢复。
+            let snapshot = try? await ExtraPlatformRouter.shared.qishuiLibrarySnapshot()
+            guard !Task.isCancelled, generation == bootstrapGeneration, authenticatedAccountID == uid else { return }
+            if let snapshot {
+                userPlaylists = snapshot.playlists
+                likedTrackIDs = Set(snapshot.favoriteTracks.map(\.id))
+                saveSnapshot()
+            }
+            syncPlaylistContents()
+            return
+        }
         async let playlists = try? MusicAPI.userPlaylists(uid: uid)
         async let liked = try? MusicAPI.likedTrackIDs(uid: uid)
         let (fetchedPlaylists, fetchedLiked) = await (playlists, liked)
@@ -238,7 +253,13 @@ final class AccountStore: ObservableObject {
         return isLiked(id)
     }
 
-    func toggleLike(track: Track) async {
+    func toggleLike(track: Track, chooseAccount: Bool = true) async {
+        #if os(iOS)
+        if chooseAccount, PlaybackSources.shared.savedAccounts().count > 1 {
+            CrossPlatformLikePickerState.shared.favoriteTrack = track
+            return
+        }
+        #endif
         let origin = CrossPlatformTrackMatcher.originPlatform(for: track)
         let target = CrossPlatformTrackMatcher.activeTargetPlatform()
         if origin == target {

@@ -75,10 +75,15 @@ final class ExtraPlatformAuthStore: ObservableObject {
         guard let platform = activePlatform, !userID.isEmpty else { return nil }
         let uid = PlatformMusicAPI.identifier(provider: platform, kind: "user", value: userID)
         let vip = (!vipBadge.isEmpty && vipBadge != "非会员" && vipBadge != "普通会员") ? 11 : 0
+        let existingProfile = AccountStore.shared.profile
+        let savedAvatar = existingProfile?.userId == uid ? (existingProfile?.avatarUrl ?? "") : ""
+        let credentialAvatar = records.first(where: { $0.id == activeAccountID })?.credentials["avatar"] ?? ""
         let payload: [String: Any] = [
             "userId": uid,
             "nickname": nickname.isEmpty ? "\(platform.displayName)用户" : nickname,
-            "avatarUrl": avatarURL,
+            // 资料接口偶发超时或返回不含头像的载荷时，沿用该账号上一次
+            // 成功保存的头像，不让头部从真实图片突然退回音符占位图。
+            "avatarUrl": avatarURL.isEmpty ? (credentialAvatar.isEmpty ? savedAvatar : credentialAvatar) : avatarURL,
             "signature": records.first(where: { $0.id == activeAccountID })?.credentials["signature"] ?? "",
             "vipType": vip,
         ]
@@ -105,14 +110,10 @@ final class ExtraPlatformAuthStore: ObservableObject {
         if isLoggedIn {
             let membershipAccountID = activeAccountID
             Task { await self.refreshMembership(for: membershipAccountID) }
-            Task { @MainActor in
-                let scope = AccountStore.shared.offlineScope
-                DownloadManager.shared.activate(accountScope: scope)
-                #if os(iOS)
-                SettingsManager.shared.syncSectionSettings(forAccountKey: scope)
-                #endif
-                await AccountStore.shared.activateExtraPlatformProfile(self.syntheticProfile)
-            }
+            // 曲库恢复统一由 AccountStore.bootstrap() 启动。
+            // 这里曾经额外启动一份 activateExtraPlatformProfile，
+            // 两次激活会互相递增 bootstrapGeneration，并同时刷新汽水曲库；
+            // 先返回的那份被丢弃，后返回的那份一旦拿到空响应就会覆盖缓存。
         }
     }
 
@@ -406,7 +407,9 @@ final class ExtraPlatformAuthStore: ObservableObject {
             userID = active.userID
             nickname = active.nickname
             vipBadge = active.vipBadge
-            avatarURL = active.avatarURL
+            // 老版本保存的汽水记录可能只有登录凭证里的 avatar，
+            // 或资料刷新曾留下空头像字段；只要任一处仍有地址就不要退回占位图。
+            avatarURL = active.avatarURL.isEmpty ? (active.credentials["avatar"] ?? "") : active.avatarURL
         } else {
             activePlatform = nil
             userID = ""

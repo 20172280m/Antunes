@@ -715,6 +715,10 @@ final class DownloadManager: ObservableObject {
             // 汽水这类平台解析出来的直链本身就是「已在本地解密的音轨」（file://），
             // 后台下载会话不接受 file URL（NSURLErrorUnsupportedURL -1002），直接迁入离线库。
             if resource.url.isFileURL {
+                if needsFreshSQ(job, resource.descriptor, file: resource.url) {
+                    await retryAtLowerTier(job: job, resource: resource.descriptor, error: OfflineAudioError.invalidAudio)
+                    return
+                }
                 if await importLocalResource(resource, job: job) { return }
                 await retryAtLowerTier(job: job, resource: resource.descriptor, error: OfflineAudioError.incomplete)
                 return
@@ -806,7 +810,9 @@ final class DownloadManager: ObservableObject {
             try? await persist()
             guard current(job) else { transport.acknowledge(receipt); return }
             do {
-                try await store.importDownload(at: transport.inbox.appendingPathComponent(receipt.fileName), descriptor: descriptor)
+                let file = transport.inbox.appendingPathComponent(receipt.fileName)
+                if needsFreshSQ(job, descriptor, file: file) { throw OfflineAudioError.invalidAudio }
+                try await store.importDownload(at: file, descriptor: descriptor)
                 if current(job) { await complete(job: job, descriptor: descriptor) }
                 else { try? await store.remove(id: descriptor.identity.id) }
             } catch {
@@ -852,10 +858,44 @@ final class DownloadManager: ObservableObject {
         }
     }
 
+    private func canRefreshSQ(_ job: DownloadJob, _ resource: OfflineAudioDescriptor) -> Bool {
+        resource.identity.source == MusicAPI.playbackSourceTag &&
+            resource.identity.quality == "lossless" && job.retries == 0 &&
+            job.sourceMode != PlaybackSources.Mode.custom.rawValue &&
+            job.sourceMode != PlaybackSources.Mode.accounts.rawValue &&
+            resource.preservesDeclaredQuality != true &&
+            QQMusicAuth.shared.trackMeta(for: job.track.id) != nil
+    }
+
+    private func needsFreshSQ(_ job: DownloadJob, _ descriptor: OfflineAudioDescriptor, file: URL) -> Bool {
+        guard canRefreshSQ(job, descriptor),
+              let raw = OfflineAudioValidator.measuredQuality(url: file, bytes: descriptor.byteCount),
+              let measured = AudioQuality(rawValue: raw) else { return false }
+        return measured.qualityRank < AudioQuality.lossless.qualityRank
+    }
+
     private func retryAtLowerTier(job: DownloadJob, resource: OfflineAudioDescriptor, error: Error) async {
         guard current(job), let offline = error as? OfflineAudioError,
               [.incomplete, .invalidAudio, .invalidResponse, .checksumMismatch].contains(offline) else {
             await fail(job: job, error: error)
+            return
+        }
+        // A rejected playback snapshot must not skip the official SQ download.
+        if canRefreshSQ(job, resource) {
+            PlayerService.shared.forgetPlaybackStream(trackID: job.track.id)
+            if let token = job.token { await store.releaseDownloadReservation(token: token) }
+            try? await persistence.saveResumeData(nil, jobID: job.id)
+            guard current(job), let i = index(job.id) else { return }
+            catalog.jobs[i].retries += 1
+            catalog.jobs[i].attempt = nil
+            catalog.jobs[i].descriptor = nil
+            catalog.jobs[i].receivedBytes = 0
+            catalog.jobs[i].expectedBytes = 0
+            catalog.jobs[i].status = .queued
+            progress.values[job.id] = nil
+            publish()
+            try? await persist()
+            schedule()
             return
         }
         let wanted = MusicAPI.downloadFallbackLevels(from: job.fallbackQuality ?? job.quality)

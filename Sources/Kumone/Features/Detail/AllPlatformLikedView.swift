@@ -63,13 +63,33 @@ final class AllPlatformLikedModel: ObservableObject {
         return accounts.first(where: { $0.id == key })?.tracks ?? []
     }
 
+    /// Returns the target account's liked entries that correspond to `track`.
+    /// `nil` means membership is unknown (not synced yet or the account's
+    /// library failed to load), which callers must not treat as “not liked”.
+    func likedEntries(for accountKey: String, matching track: Track) -> [Track]? {
+        guard let collection = accounts.first(where: { $0.id == accountKey }),
+              collection.error == nil else { return nil }
+        let origin = CrossPlatformTrackMatcher.originPlatform(for: track)
+        if origin == collection.platform {
+            return collection.tracks.filter { $0.id == track.id }
+        }
+        switch CrossPlatformTrackMatcher.rank(track, collection.tracks, collection.platform) {
+        case .unique(let match):
+            return [match]
+        case .multiple(let matches):
+            return matches
+        case .samePlatform, .noCopyright, .notFound, .searchFailed:
+            return []
+        }
+    }
+
     func account(for key: String) -> LikedCollectionAccount? {
         guard key != "all" else { return nil }
         return accounts.first(where: { $0.id == key })
     }
 
     func load(force: Bool = false) {
-        guard !isLoading, force || !hasLoaded else { return }
+        guard force || (!isLoading && !hasLoaded) else { return }
         let saved = PlaybackSources.shared.savedAccounts()
         isLoading = true
         if force { errors = [] }
@@ -226,7 +246,7 @@ final class AllPlatformLikedModel: ObservableObject {
     }
 
     @MainActor
-    private static func profile(for account: SavedPlaybackAccount,
+    static func profile(for account: SavedPlaybackAccount,
                                 platform: MusicPlatform) -> (name: String, avatar: String?) {
         switch platform {
         case .netease:
@@ -252,7 +272,7 @@ final class AllPlatformLikedModel: ObservableObject {
         return tracks.filter { seen.insert($0.id).inserted }
     }
 
-    private static func isLikedName(_ name: String) -> Bool {
+    static func isLikedName(_ name: String) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return ["我喜欢", "我喜欢的音乐", "我的喜欢", "喜欢的音乐"].contains(trimmed)
     }
@@ -619,35 +639,43 @@ struct AllPlatformLikedView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
-                        HStack(spacing: 8) {
-                            Button { playAll() } label: {
-                                Label("播放全部", systemImage: "play.fill")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(selectedTracks.isEmpty)
-                            Button { shuffleAll() } label: {
-                                Label("随机播放", systemImage: "shuffle")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(selectedTracks.isEmpty)
-                            Button { showSearch.toggle() } label: {
-                                Image(systemName: "magnifyingglass")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            Button { model.load(force: true) } label: {
-                                Image(systemName: "arrow.clockwise")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(model.isLoading)
-                        }
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
+                // 封面与文案占满整行后，操作按钮单独放一行。原先按钮挤在右侧
+                // 文案栏里，「随机播放」在较窄的 iPhone 上会被压成两行。
+                HStack(spacing: 8) {
+                    Button { playAll() } label: {
+                        Label("播放全部", systemImage: "play.fill")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(selectedTracks.isEmpty)
+                    Button { shuffleAll() } label: {
+                        Label("随机播放", systemImage: "shuffle")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(selectedTracks.isEmpty)
+                    Button { showSearch.toggle() } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Button { model.load(force: true) } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(model.isLoading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
                 HStack(spacing: 8) {
                     accountSelector
                     allLikedMoveButton

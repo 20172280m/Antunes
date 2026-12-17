@@ -58,10 +58,10 @@ test('no false success on quota error and no overwrite on invalid JSON',()=>{
 });
 test('likes map to the target ID without confusing unrelated platform IDs',async()=>{
   const lib=library();
-  Object.assign(lib,{liked:new Set(),sessionGeneration:1,loggedIn:true,isQQMode:()=>false,
+  Object.assign(lib,{supportsAccountSwitching:false,tabViewCache:new Map(),liked:new Set(),sessionGeneration:1,loggedIn:true,isQQMode:()=>false,
     isExtraMode:()=>false,activePlatform:()=>'netease',platformShortName:p=>p,
     syncHeart(){},updateNowPlaying(){},api:async()=>{},resolveTrackForTargetPlatform:async()=>rank(candidate)});
-  vm.runInContext(section('const likeTargets=','async function subscribe('),lib);
+  vm.runInContext('let otherAccountPlaylistsCache,allLikedCache,allLikedPending,allLikedGeneration=0;'+section('const likeTargets=','async function subscribe('),lib);
   await lib.likeTrack(original);
   assert(lib.liked.has(candidate.id));
   assert(lib.isTrackLiked(original));
@@ -73,4 +73,34 @@ test('likes map to the target ID without confusing unrelated platform IDs',async
   lib.resolveTrackForTargetPlatform=async()=>{lib.sessionGeneration++;return rank(candidate);};
   await lib.likeTrack(original);
   assert.equal(lib.liked.size,0);
+});
+test('favorite chooser excludes expired accounts and writes only the matched destination',async()=>{
+  const lib=library(), writes=[];
+  const target={id:'42',platform:'netease'};
+  let choices;
+  Object.assign(lib,{supportsAccountSwitching:true,liked:new Set(),sessionGeneration:1,
+    activePlatform:()=>'qq',platformShortName:p=>p,route:{kind:'home'},ALL_LIKED_PLAYLIST_ID:'all',
+    menu:(_,rows)=>{choices=rows;},
+    native:async(method,data)=>{
+      if(method==='listAccounts')return [{id:'1',platform:'qq',active:true},target,{id:'2',platform:'qq',sessionExpired:true}];
+      writes.push({method,data});
+    },
+    resolveTrackForTargetPlatform:async(t,p)=>{assert.equal(t,original);assert.equal(p,target.platform);return rank(candidate);}
+  });
+  vm.runInContext('let otherAccountPlaylistsCache,allLikedCache,allLikedPending,allLikedGeneration=0;'+section('const likeTargets=','async function subscribe('),lib);
+  lib.tabViewCache.set('library',true);
+  await lib.likeTrack(original);
+  assert.equal(choices.length,2);
+  assert.equal(writes.length,0);
+  choices[1][2]();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(writes.length,1);
+  const [{method,data}]=writes;
+  assert.equal(method,'otherAccountPlaylistTracks');
+  assert.equal(data.accountId,target.id);
+  assert.equal(data.platform,target.platform);
+  assert.equal(data.playlist.favoriteTarget,true);
+  assert.deepEqual([...data.songIds],[candidate.id]);
+  assert.equal(lib.liked.size,0);
+  assert(!lib.tabViewCache.has('library'));
 });

@@ -679,12 +679,22 @@ final class QishuiMusicAPI: ObservableObject {
                 "aid": "386088", "iid": "27960026095955", "version_code": "30020100", "cursor": cursor, "count": "50"
             ], cookie: Self.accountCookie(account))
             guard isCurrentSession(account) else { throw CancellationError() }
-            for item in body["playlists"] as? [[String: Any]] ?? [] {
+            // HTTP 200 + 空壳 JSON 不是「这个账号没有歌单」。正常响应必定带
+            // playlists 数组（可以是空数组）；缺少该字段说明风控/网关给出了
+            // 不完整载荷，必须抛错让上层保留已有缓存，不能当成空曲库写回。
+            guard let rows = body["playlists"] as? [[String: Any]] else {
+                throw QishuiError.invalidResponse
+            }
+            let before = playlists.count
+            for item in rows {
                 if var playlist = Self.playlist(item), let id = playlist.qishui?.playlistID, seen.insert(id).inserted {
                     playlist.ownerID = account["userid"]
                     playlist.isOwned = !Self.isDouyinCollected(playlist.name)
                     playlists.append(playlist)
                 }
+            }
+            if !rows.isEmpty, playlists.count == before, playlists.isEmpty {
+                throw QishuiError.invalidResponse
             }
             if !Self.boolean(body["has_more"]) { return playlists }
             cursor = Self.string(body["next_cursor"])

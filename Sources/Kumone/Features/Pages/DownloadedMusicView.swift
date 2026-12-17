@@ -51,14 +51,18 @@ struct DownloadedMusicView: View {
         for entry in downloads.downloadedTracks {
             let assets = entry.assets.filter { !$0.retainedBy.isEmpty || $0.state == .complete }
             guard !assets.isEmpty else { continue }
-            let rank = AudioQuality.allCases.map(\.rawValue)
-            let best = assets.max { lhs, rhs in
-                let l = rank.firstIndex(of: lhs.descriptor.identity.quality) ?? -1
-                let r = rank.firstIndex(of: rhs.descriptor.identity.quality) ?? -1
-                return l < r
+            let isQQ = entry.track.platformSong?.source == .qq || entry.track.album.qqMid != nil
+                || QQMusicAuth.shared.trackMeta(for: entry.id) != nil
+            func effectiveQuality(_ asset: OfflineAudioRecord) -> String {
+                let declared = asset.descriptor.identity.quality
+                guard isQQ, asset.descriptor.preservesDeclaredQuality != true else { return declared }
+                return AudioQuality.confirmedTier(measured: asset.measuredQuality, declared: declared)
             }
-            guard let best else { continue }
-            let quality = best.descriptor.identity.quality
+            guard let best = assets.max(by: {
+                (AudioQuality(rawValue: effectiveQuality($0))?.qualityRank ?? -1)
+                    < (AudioQuality(rawValue: effectiveQuality($1))?.qualityRank ?? -1)
+            }) else { continue }
+            let quality = effectiveQuality(best)
             result[entry.id] = DownloadFacts(
                 bytes: best.descriptor.byteCount,
                 downloadedAt: assets.compactMap { $0.verifiedModificationDate ?? $0.lastPlayed }.max(),
@@ -166,7 +170,8 @@ struct DownloadedMusicView: View {
         for track in tracks {
             guard let fact = facts[track.id] else { continue }
             let size = ByteCountFormatter.string(fromByteCount: fact.bytes, countStyle: .file)
-            let platform = track.platformSong.flatMap { MusicPlatform(rawValue: $0.source.rawValue) }
+            let platform = track.platformSong?.source.platform
+                ?? (track.album.qqMid != nil || QQMusicAuth.shared.trackMeta(for: track.id) != nil ? MusicPlatform.qq : nil)
             if let quality = fact.quality, let tier = AudioQuality(rawValue: quality) {
                 labels[track.id] = "\(size) · \(tier.title(for: platform))"
             } else {
@@ -418,7 +423,13 @@ private struct DownloadTaskRow: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(job.track.name).font(.body.weight(.medium)).lineLimit(1)
-                        Text(job.track.artistNames).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(job.track.artistNames).lineLimit(1)
+                            if job.track.platformSong?.source == .qq || job.track.album.qqMid != nil || QQMusicAuth.shared.trackMeta(for: job.track.id) != nil,
+                               let tier = AudioQuality(rawValue: job.descriptor?.identity.quality ?? job.fallbackQuality ?? job.quality) {
+                                Text((job.descriptor == nil ? "目标 " : "") + tier.title(for: .qq)).fixedSize()
+                            }
+                        }.font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
                     if job.status.canResume {

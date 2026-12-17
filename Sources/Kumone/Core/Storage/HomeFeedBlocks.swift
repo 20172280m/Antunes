@@ -84,7 +84,6 @@ enum HomeFeedGrouping: String, CaseIterable, Identifiable {
     case fullScreen, ungrouped, horizontal
 
     static let storageKey = "homeFeedGrouping"
-    static let legacyHeaderBarKey = "homePlatformHeaderBar"
 
     var id: Self { self }
 
@@ -96,7 +95,9 @@ enum HomeFeedGrouping: String, CaseIterable, Identifiable {
         }
     }
 
-    static func resolved(_ stored: String, legacyHeaderBar: Bool) -> Self {
-        Self(rawValue: stored) ?? (legacyHeaderBar ? .fullScreen : .ungrouped)
+    /// 未选择过分组方式时默认横屏分组；已经保存的明确选择保持不变。
+    /// 回滚时把 horizontal 换回原先的 fullScreen/ungrouped 默认判定即可。
+    static func resolved(_ stored: String) -> Self {
+        Self(rawValue: stored) ?? .horizontal
     }
 }

@@ -76,7 +76,7 @@ final class PlaylistContent: ObservableObject {
     }
 
     func load(allowNetwork: Bool = true, summary: PlaylistSummary? = nil,
-              background: Bool = false, artworkSize: Int? = nil) async {
+              background: Bool = false, artworkSize: Int? = nil, skipSnapshot: Bool = false) async {
         loadGeneration += 1
         let generation = loadGeneration
         editedDescription = nil
@@ -101,7 +101,7 @@ final class PlaylistContent: ObservableObject {
         defer { if generation == loadGeneration { isLoading = false; isLoadingMore = false; isRefreshing = false } }
         // Without an account scope (the profile is still loading, or failed to)
         // there is no snapshot to read or write; the network still answers.
-        if let scope, let snapshots {
+        if !skipSnapshot, let scope, let snapshots {
             var saved = snapshots.cachedSnapshot(id: playlistID, scope: storageScope(scope))
             if saved == nil { saved = await snapshots.load(id: playlistID, scope: storageScope(scope)) }
             guard valid(generation, scope: scope) else { return }
@@ -283,6 +283,18 @@ final class PlaylistContent: ObservableObject {
         manualOrder = order
         UserDefaults.standard.set(order, forKey: manualOrderKey(scope: scope))
         sortOrder = .manual
+    }
+
+    func applyAddition(_ additions: [Track]) {
+        guard loadedScope == accountScope() else { return }
+        var seen = Set(tracks.map(\.id))
+        let new = additions.filter { seen.insert($0.id).inserted }
+        guard !new.isEmpty else { return }
+        removedTrackIDs.subtract(new.map(\.id))
+        tracks.insert(contentsOf: new, at: 0)
+        detail?.tracks = tracks
+        detail?.trackIds.insert(contentsOf: new.map { TrackIDRef(id: $0.id) }, at: 0)
+        detail?.trackCount += new.count
     }
 
     func remove(_ track: Track) async {

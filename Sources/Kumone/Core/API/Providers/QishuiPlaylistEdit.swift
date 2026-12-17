@@ -47,9 +47,11 @@ extension QishuiMusicAPI {
                          credentials: explicitCredentials)
     }
 
-    func deletePlaylistTracks(playlistID: String, trackIDs: [String]) async throws {
+    func deletePlaylistTracks(playlistID: String, trackIDs: [String],
+                              credentials explicitCredentials: [String: String]? = nil) async throws {
         try await mutate("/luna/pc/me/playlist/media/delete",
-                         payload: try Self.playlistMediaPayload(playlistID: playlistID, trackIDs: trackIDs))
+                         payload: try Self.playlistMediaPayload(playlistID: playlistID, trackIDs: trackIDs),
+                         credentials: explicitCredentials)
     }
 
     // MARK: - Search keywords

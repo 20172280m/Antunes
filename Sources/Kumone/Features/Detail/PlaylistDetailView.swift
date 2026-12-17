@@ -40,6 +40,9 @@ struct PlaylistDetailView: View {
     @State private var isSelecting = false
     @State private var selectedIDs: Set<Int> = []
     @State private var addSelectionToPlaylist = false
+    /// 竖屏经典封面的歌单操作按钮：只保存被关掉的按钮，新按钮和旧用户默认全部显示。
+    @AppStorage("playlistActionHidden") private var hiddenPlaylistActionIDs = ""
+    @State private var showPlaylistActionSettings = false
     #endif
 
     init(playlistID: Int, isLikedList: Bool = false, recommendationContext: RecommendationContext? = nil,
@@ -122,6 +125,42 @@ struct PlaylistDetailView: View {
         #endif
     }
 
+    #if os(iOS)
+    /// 经典竖屏歌单的次要操作按钮：只记录被用户关掉的按钮，新加的按钮默认仍然显示。
+    private func isPlaylistActionVisible(_ key: String) -> Bool {
+        !PlaylistActionVisibility.hidden(in: hiddenPlaylistActionIDs).contains(key)
+    }
+
+    private func setPlaylistActionVisibility(_ key: String, visible: Bool) {
+        guard PlaylistActionVisibility.editableKeys.contains(key) else { return }
+        var hidden = PlaylistActionVisibility.hidden(in: hiddenPlaylistActionIDs)
+        if visible { hidden.remove(key) } else { hidden.insert(key) }
+        hiddenPlaylistActionIDs = hidden.sorted().joined(separator: ",")
+    }
+
+    /// “播放全部”是歌单主操作，始终保留；其余按当前歌单实际可用的按钮列出。
+    private func playlistActionOptions(_ detail: PlaylistDetail) -> [PlaylistActionOption] {
+        var options: [PlaylistActionOption] = []
+        if !isNeteaseLikedPlaylist, !isOwnPlaylist, canUseCurrentAccount, account.isLoggedIn {
+            options.append(.init(id: "subscribe", title: "收藏歌单", systemImage: "star",
+                                 detail: "收藏或取消收藏这张歌单"))
+        }
+        options.append(.init(id: "shuffle", title: "随机播放", systemImage: "shuffle",
+                             detail: "打乱顺序播放当前歌单"))
+        if isNeteaseLikedPlaylist || isLikedList {
+            options.append(.init(id: "heartbeat", title: "心动模式", systemImage: "heart.circle.fill",
+                                 detail: "按口味生成心动歌曲"))
+        }
+        options.append(.init(id: "select", title: "选择歌曲", systemImage: "checkmark.circle",
+                             detail: "批量下载、收藏或添加到歌单"))
+        options.append(.init(id: "download", title: "下载全部", systemImage: "arrow.down.circle",
+                             detail: "下载歌单内全部歌曲"))
+        options.append(.init(id: "locate", title: "定位当前歌曲", systemImage: "scope",
+                             detail: "定位到正在播放的歌曲"))
+        return options
+    }
+    #endif
+
     /// Loading notes that mention search: always on the liked list, as
     /// before, and on any other playlist while it is being searched.
     private var showsSearchLoadingNotes: Bool {
@@ -146,9 +185,27 @@ struct PlaylistDetailView: View {
         #endif
     }
 
+    private var showsRegularHeartbeat: Bool {
+        #if os(iOS)
+        return isLikedList && isPlaylistActionVisible("heartbeat")
+        #else
+        return isLikedList
+        #endif
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             onlineContent(searchProxy: proxy)
+                .onReceive(NotificationCenter.default.publisher(for: PlaylistAddition.notification)) { note in
+                    guard let change = note.object as? PlaylistAddition,
+                          change.platform != .qq, change.playlistID == String(playlistID),
+                          change.platform == (sourcePlatform ?? account.activePlatform) else { return }
+                    let currentID = change.platform == .netease
+                        ? account.authenticatedAccountID.map(String.init)
+                        : ExtraPlatformAuthStore.shared.activeAccountID
+                    if change.accountID == currentID { model.applyAddition(change.tracks) }
+                    Task { await loadPlaylist(skipSnapshot: true) }
+                }
                 .task(id: "\(playlistID):\(account.offlineScope ?? ""):\(downloads.network.isKnown):\(downloads.network.connected)") {
                     await loadPlaylist()
                 }
@@ -180,7 +237,7 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private func loadPlaylist() async {
+    private func loadPlaylist(skipSnapshot: Bool = false) async {
         #if os(iOS)
         let artworkSize: Int? = LayoutSizeClass.isCompact(horizontal: horizontalSizeClass,
             vertical: verticalSizeClass, fallback: UIDevice.current.userInterfaceIdiom == .phone) ? 160 : 96
@@ -189,7 +246,7 @@ struct PlaylistDetailView: View {
         #endif
         await model.load(allowNetwork: !downloads.network.isKnown || downloads.network.connected,
                          summary: canUseCurrentAccount ? account.userPlaylists.first { $0.id == playlistID } : nil,
-                         artworkSize: artworkSize)
+                         artworkSize: artworkSize, skipSnapshot: skipSnapshot)
     }
 
     @ViewBuilder
@@ -261,12 +318,31 @@ struct PlaylistDetailView: View {
         .progressiveTopBarInLandscape()
         .background(Platform.windowBackgroundColor.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
+        .sheet(isPresented: $showPlaylistActionSettings) {
+            PlaylistActionSettingsSheet(
+                options: model.detail.map(playlistActionOptions) ?? [],
+                hiddenIDs: $hiddenPlaylistActionIDs
+            )
+            .presentationDetents([.height(540), .large])
+            .presentationDragIndicator(.visible)
+        }
         #endif
     }
 
     #if os(iOS)
     @ToolbarContentBuilder
     private func searchToolbar(_ proxy: ScrollViewProxy, usesGradient: Bool) -> some ToolbarContent {
+        if !usesGradient, !HomeView.splitsLandscape(containerSize), supportsPlaylistSearch, !isSearchActive {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    showPlaylistActionSettings = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .accessibilityLabel("编辑操作按钮")
+                .accessibilityIdentifier("playlist-action-display")
+            }
+        }
         if !usesGradient, isOwnLikedSongs && supportsPlaylistSearch && !isSearchActive {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
@@ -899,17 +975,26 @@ struct PlaylistDetailView: View {
                 }
                 .buttonStyle(.pressable)
                 .disabled(playable.isEmpty)
-                shuffleButton(detail)
 
-                if isNeteaseLikedPlaylist {
+                if isPlaylistActionVisible("shuffle") {
+                    shuffleButton(detail)
+                }
+
+                if isNeteaseLikedPlaylist, isPlaylistActionVisible("heartbeat") {
                     heartbeatCircleButton()
                 }
 
-                selectToggleButton()
+                if isPlaylistActionVisible("select") {
+                    selectToggleButton()
+                }
 
-                downloadButton(detail, compact: true)
+                if isPlaylistActionVisible("download") {
+                    downloadButton(detail, compact: true)
+                }
 
-                currentTrackLocator
+                if isPlaylistActionVisible("locate") {
+                    currentTrackLocator
+                }
             }
             }
         }
@@ -1031,11 +1116,15 @@ struct PlaylistDetailView: View {
             .disabled(playable.isEmpty)
 
             #if os(iOS)
-            shuffleButton(detail)
-            selectToggleButton()
+            if isPlaylistActionVisible("shuffle") {
+                shuffleButton(detail)
+            }
+            if isPlaylistActionVisible("select") {
+                selectToggleButton()
+            }
             #endif
 
-            if isLikedList {
+            if showsRegularHeartbeat {
                 Button {
                     startHeartbeat()
                 } label: {
@@ -1063,11 +1152,19 @@ struct PlaylistDetailView: View {
             }
             #endif
 
+            #if os(iOS)
+            if isPlaylistActionVisible("download") {
+                downloadButton(detail)
+            }
+            #else
             downloadButton(detail)
+            #endif
 
             #if os(iOS)
             Spacer(minLength: 0)
-            currentTrackLocator
+            if isPlaylistActionVisible("locate") {
+                currentTrackLocator
+            }
             #endif
 
             #if os(macOS)
@@ -1138,7 +1235,8 @@ struct PlaylistDetailView: View {
 
     @ViewBuilder
     private func collectionFavorite(_ detail: PlaylistDetail) -> some View {
-        if !isNeteaseLikedPlaylist, !isOwnPlaylist, canUseCurrentAccount, account.isLoggedIn {
+        if isPlaylistActionVisible("subscribe"),
+           !isNeteaseLikedPlaylist, !isOwnPlaylist, canUseCurrentAccount, account.isLoggedIn {
             Button { toggleSubscribe(detail) } label: {
                 Image(systemName: detail.subscribed ? "star.fill" : "star")
                     .font(.system(size: 15, weight: .semibold))
@@ -1327,6 +1425,79 @@ struct PlaylistLocateButton: View {
         .accessibilityLabel("定位当前歌曲")
         .accessibilityIdentifier("playlist-locate-current")
         .animation(AppAnimation.standard, value: isVisible)
+    }
+}
+#endif
+
+#if os(iOS)
+enum PlaylistActionVisibility {
+    static let editableKeys: Set<String> = ["heartbeat", "shuffle", "select", "download", "subscribe", "locate"]
+
+    static func hidden(in raw: String) -> Set<String> {
+        Set(raw.split(separator: ",").map(String.init)).intersection(editableKeys)
+    }
+}
+
+struct PlaylistActionOption: Identifiable {
+    let id: String
+    let title: String
+    let systemImage: String
+    let detail: String
+}
+
+/// 右上角「编辑操作按钮」打开的面板；修改即时写回偏好，列表与背景按钮共用同一组开关。
+struct PlaylistActionSettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let options: [PlaylistActionOption]
+    @Binding var hiddenIDs: String
+
+    private func visibilityBinding(for key: String) -> Binding<Bool> {
+        Binding(get: {
+            !PlaylistActionVisibility.hidden(in: hiddenIDs).contains(key)
+        }, set: { visible in
+            var hidden = PlaylistActionVisibility.hidden(in: hiddenIDs)
+            if visible { hidden.remove(key) } else { hidden.insert(key) }
+            hiddenIDs = hidden.sorted().joined(separator: ",")
+        })
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(options) { option in
+                        Toggle(isOn: visibilityBinding(for: option.id)) {
+                            HStack(spacing: 12) {
+                                Image(systemName: option.systemImage)
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(width: 26)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.title)
+                                        .font(.system(size: 16, weight: .medium))
+                                    Text(option.detail)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .tint(Theme.accent)
+                        .padding(.vertical, 3)
+                        .accessibilityIdentifier("playlist-action-toggle-\(option.id)")
+                    }
+                } footer: {
+                    Text("默认全部显示；关闭后只隐藏该按钮，「播放全部」始终显示。")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("操作按钮显示")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }
 #endif

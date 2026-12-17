@@ -282,26 +282,8 @@ final class ExtraPlatformRouter {
                 result.append(try registerPlaylist(item, owned: isOwned, liked: isLiked))
             }
         case .qishui:
-            async let createdTask = QishuiMusicAPI.shared.userPlaylists()
-            async let collectedTask = try? QishuiMusicAPI.shared.collectionItems(.playlist)
-            let lists = try await createdTask
-            let collectedRaw = await collectedTask ?? []
-            try MusicProviderContext.shared.check(ticket)
-            var seenQishui = Set<String>()
-            for item in lists {
-                if let pid = item.qishui?.playlistID { seenQishui.insert(pid) }
-                let isLiked = item.qishui?.type == 1 || item.name == "我喜欢的音乐"
-                // provider 已经按名字标好 isOwned=false（抖音同步过来的收藏歌单），要沿用；
-                // 只有 provider 没给时才退回 isSubscribed 推断。
-                let isOwned = isLiked || (item.isOwned ?? (item.isSubscribed != true))
-                result.append(try registerPlaylist(item, owned: isOwned, liked: isLiked))
-            }
-            for raw in collectedRaw {
-                guard let item = QishuiMusicAPI.playlist(raw),
-                      let pid = item.qishui?.playlistID,
-                      seenQishui.insert(pid).inserted else { continue }
-                result.append(try registerPlaylist(item, owned: false, liked: false))
-            }
+            let lists = try await QishuiMusicAPI.shared.userPlaylists()
+            result = try await qishuiPlaylistSummaries(created: lists, ticket: ticket)
         case .bodian:
             let lists = try await BodianMusicAPI.shared.userPlaylists()
             try MusicProviderContext.shared.check(ticket)
@@ -316,6 +298,55 @@ final class ExtraPlatformRouter {
         return result
     }
 
+    /// 把汽水的「我创建的」与「我收藏的」整理成一份曲库。
+    /// created 由调用方只拉一次后传入，避免每个调用点各自重复请求 /me/playlist。
+    private func qishuiPlaylistSummaries(created lists: [ProviderPlaylist], ticket: UUID) async throws -> [PlaylistSummary] {
+        async let collectedTask = try? QishuiMusicAPI.shared.collectionItems(.playlist)
+        let collectedRaw = await collectedTask ?? []
+        try MusicProviderContext.shared.check(ticket)
+        var result: [PlaylistSummary] = []
+        var seenQishui = Set<String>()
+        for item in lists {
+            if let pid = item.qishui?.playlistID { seenQishui.insert(pid) }
+            let isLiked = item.qishui?.type == 1 || item.name == "我喜欢的音乐"
+            // provider 已经按名字标好 isOwned=false（抖音同步过来的收藏歌单），要沿用；
+            // 只有 provider 没给时才退回 isSubscribed 推断。
+            let isOwned = isLiked || (item.isOwned ?? (item.isSubscribed != true))
+            result.append(try registerPlaylist(item, owned: isOwned, liked: isLiked))
+        }
+        for raw in collectedRaw {
+            guard let item = QishuiMusicAPI.playlist(raw),
+                  let pid = item.qishui?.playlistID,
+                  seenQishui.insert(pid).inserted else { continue }
+            result.append(try registerPlaylist(item, owned: false, liked: false))
+        }
+        return result
+    }
+
+    private func qishuiFavoriteSongs(from lists: [ProviderPlaylist]) async throws -> [ProviderSong] {
+        guard let liked = lists.first(where: { $0.qishui?.type == 1 || $0.name == "我喜欢的音乐" }),
+              let ref = liked.qishui else { return [] }
+        return try await QishuiMusicAPI.shared.playlistSongs(ref)
+    }
+
+    /// 汽水一次刷新同时返回歌单与「我喜欢的音乐」曲目。
+    /// 两者从同一份 /me/playlist 结果派生，避免并发重复请求触发风控后
+    /// 一份成功、一份拿到空载荷，把喜欢与创建的歌单同时从「我的」抹掉。
+    func qishuiLibrarySnapshot() async throws -> (playlists: [PlaylistSummary], favoriteTracks: [Track]) {
+        guard activePlatform == .qishui else { throw MusicProviderError.unsupported }
+        let ticket = MusicProviderContext.shared.ticket
+        let lists = try await QishuiMusicAPI.shared.userPlaylists()
+        let summaries = try await qishuiPlaylistSummaries(created: lists, ticket: ticket)
+        // 正常汽水账号一定有系统生成的「我喜欢的音乐」。列表有效却唯独
+        // 找不到它，说明上游给了降级/过滤后的数据，不能把这当成零喜欢。
+        guard lists.contains(where: { $0.qishui?.type == 1 || $0.name == "我喜欢的音乐" }) else {
+            throw QishuiError.invalidResponse
+        }
+        let songs = try await qishuiFavoriteSongs(from: lists)
+        try MusicProviderContext.shared.check(ticket)
+        return (summaries, tracks(songs))
+    }
+
     func favorites() async throws -> [Track] {
         guard let provider = activePlatform else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
@@ -327,9 +358,7 @@ final class ExtraPlatformRouter {
             songs = try await KugouMusicAPI.shared.playlistSongs(playlist: liked)
         case .qishui:
             let lists = try await QishuiMusicAPI.shared.userPlaylists()
-            guard let liked = lists.first(where: { $0.qishui?.type == 1 || $0.name == "我喜欢的音乐" }),
-                  let ref = liked.qishui else { return [] }
-            songs = try await QishuiMusicAPI.shared.playlistSongs(ref)
+            songs = try await qishuiFavoriteSongs(from: lists)
         case .bodian:
             guard let liked = try await BodianMusicAPI.shared.favoritesPlaylist(),
                   let ref = liked.bodian else { return [] }
@@ -1284,6 +1313,42 @@ final class ExtraPlatformRouter {
             let mids = songs.compactMap { $0.bodian?.musicID }.filter { !$0.isEmpty }
             guard !mids.isEmpty else { throw MusicProviderError.missingTrack }
             try await BodianMusicAPI.shared.updatePlaylist(pid, musicIDs: mids, remove: false, credentials: credentials)
+        default:
+            throw MusicProviderError.unsupported
+        }
+    }
+
+    /// Removes tracks from a saved account's playlist without switching the
+    /// active platform. Every provider receives that account's own credentials.
+    func removeTracksForOtherAccount(platform: MusicPlatform,
+                                     playlistID: Int,
+                                     tracks: [Track],
+                                     credentials: [String: String]) async throws {
+        ensureLoaded()
+        guard let playlist = catalog.playlists[playlistID] else {
+            throw MusicProviderError.unsupported
+        }
+        let songs: [ProviderSong] = try tracks.map { track in
+            if let ps = track.platformSong { return ps }
+            return try song(track.id)
+        }
+        guard !songs.isEmpty else { throw MusicProviderError.missingTrack }
+        switch platform {
+        case .kugou:
+            let api = KugouMusicAPI(playlistCredentials: credentials)
+            try await api.deleteSongs(listID: playlist.id, songs: songs)
+        case .qishui:
+            guard let pid = playlist.qishui?.playlistID else { throw MusicProviderError.missingTrack }
+            let tids = songs.compactMap { $0.qishui?.trackID }.filter { !$0.isEmpty }
+            guard !tids.isEmpty else { throw MusicProviderError.missingTrack }
+            try await QishuiMusicAPI.shared.deletePlaylistTracks(
+                playlistID: pid, trackIDs: tids, credentials: credentials
+            )
+        case .bodian:
+            guard let pid = playlist.bodian?.playlistID else { throw MusicProviderError.missingTrack }
+            let mids = songs.compactMap { $0.bodian?.musicID }.filter { !$0.isEmpty }
+            guard !mids.isEmpty else { throw MusicProviderError.missingTrack }
+            try await BodianMusicAPI.shared.updatePlaylist(pid, musicIDs: mids, remove: true, credentials: credentials)
         default:
             throw MusicProviderError.unsupported
         }

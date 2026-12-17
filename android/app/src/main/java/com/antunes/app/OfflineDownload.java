@@ -225,8 +225,9 @@ final class OfflineDownload {
                 throw new IOException("音频不完整或只有试听");
             if (checkSamples && !coversTrack(lastAudioSampleMs(file), Math.max(duration, expectedDurationMs)))
                 throw new IOException("音频数据未覆盖整曲");
-            if (flac) {
-                if (read == 42 && (header[4] & 0x7f) == 0 && header[5] == 0 && header[6] == 0 && header[7] == 34) {
+            // Leading tags can precede STREAMINFO. The extractor still identifies FLAC.
+            if (flac || "audio/flac".equalsIgnoreCase(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE))) {
+                if (flac && read == 42 && (header[4] & 0x7f) == 0 && header[5] == 0 && header[6] == 0 && header[7] == 34) {
                     long info = 0;
                     for (int i = 18; i < 26; i++) info = (info << 8) | (header[i] & 255L);
                     if ((info >>> 44) > 48_000 || ((info >>> 36) & 31) + 1 > 16) return "hires";

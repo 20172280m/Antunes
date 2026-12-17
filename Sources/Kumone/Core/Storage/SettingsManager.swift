@@ -359,6 +359,7 @@ final class SettingsManager: ObservableObject {
         static let nowPlayingMode = "settings.nowPlayingMode"
         static let landscapeNowPlayingStyle = "settings.landscapeNowPlayingStyle"
         static let motionCoverEnabled = "player.motionCoverEnabled"
+        static let lockScreenArtworkEnabled = "player.lockScreenArtworkEnabled"
         static let appleMusicPlayerEnabled = "player.appleMusicPlayerEnabled"
         static let playerBottomActions = "player.bottomActions"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
@@ -674,6 +675,11 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(motionCoverEnabled, forKey: Keys.motionCoverEnabled) }
     }
 
+    /// iOS 26+ 锁屏全屏封面：用本机生成的 3:4 静态封面视频作为动态插图。
+    @Published var lockScreenArtworkEnabled: Bool {
+        didSet { UserDefaults.standard.set(lockScreenArtworkEnabled, forKey: Keys.lockScreenArtworkEnabled) }
+    }
+
     @Published var appleMusicPlayerEnabled: Bool {
         didSet { UserDefaults.standard.set(appleMusicPlayerEnabled, forKey: Keys.appleMusicPlayerEnabled) }
     }
@@ -894,7 +900,7 @@ final class SettingsManager: ObservableObject {
     private static let accountSectionsKey = "settings.accountSections.v1"
     private static let lastActiveSectionAccountKey = "settings.lastActiveSectionAccountKey.v1"
     private static let sectionUserDefaultsKeys: [String] = [
-        "tabOrder", "startTab", "bottomBarLyrics", "lyricBarAlignment",
+        "tabOrder", "startTab", "bottomBarLyrics", "safariTabBar", "lyricBarAlignment",
         "tabBarShowsLabels", "librarySearchButton",
         "libraryOrder", "libraryShowsCreatedPlaylists", "libraryShowsCollectedPlaylists",
         "libraryShowsLiked", "libraryShowsLocalPlaylists", "libraryShowsDaily", "libraryShowsRecents", "libraryShowsRank",
@@ -1333,6 +1339,7 @@ final class SettingsManager: ObservableObject {
             Self.uiFontScaleRange.upperBound
         )
         motionCoverEnabled = defaults.object(forKey: Keys.motionCoverEnabled) as? Bool ?? false
+        lockScreenArtworkEnabled = defaults.object(forKey: Keys.lockScreenArtworkEnabled) as? Bool ?? false
         appleMusicPlayerEnabled = defaults.object(forKey: Keys.appleMusicPlayerEnabled) as? Bool ?? false
         playerBottomActions = PlayerBottomAction.normalize(defaults.stringArray(forKey: Keys.playerBottomActions) ?? [])
         lyricsScale = min(

@@ -557,6 +557,19 @@ struct MarqueeRow<Content: View>: View {
                     alignment: overflows ? .leading : (centered ? .center : .leading)
                 )
                 .clipped()
+                .mask(
+                    LinearGradient(
+                        stops: overflows
+                            ? [.init(color: .clear, location: 0),
+                               .init(color: .black, location: 0.06),
+                               .init(color: .black, location: 0.94),
+                               .init(color: .clear, location: 1)]
+                            : [.init(color: .black, location: 0),
+                               .init(color: .black, location: 1)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
             }
             .clipped()
             .background(

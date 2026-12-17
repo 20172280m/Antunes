@@ -51,6 +51,9 @@ struct QQPlaylistDetailView: View {
 
     #if os(iOS)
     private var coverPreference = CollectionCoverPreference()
+    /// 竖屏经典封面的操作按钮偏好与网易云歌单共用：只保存被关掉的按钮，默认全部显示。
+    @AppStorage("playlistActionHidden") private var hiddenPlaylistActionIDs = ""
+    @State private var showPlaylistActionSettings = false
     #endif
     @ObservedObject private var player = PlayerService.shared
 
@@ -74,6 +77,35 @@ struct QQPlaylistDetailView: View {
     private var isOwnPlaylist: Bool {
         !isOtherAccountPlaylist && effectiveDirID > 0
     }
+
+    /// 只有非本人、非榜单的普通歌单才有「收藏歌单」按钮。
+    private var showsCollectionFavorite: Bool {
+        !isLikedPlaylist && !isOwnPlaylist && !isOtherAccountPlaylist && !playlist.isToplist
+    }
+
+    #if os(iOS)
+    private func isPlaylistActionVisible(_ key: String) -> Bool {
+        !PlaylistActionVisibility.hidden(in: hiddenPlaylistActionIDs).contains(key)
+    }
+
+    /// “播放全部”是主操作始终保留；这里只列出这张歌单实际拥有的次要操作。
+    private var playlistActionOptions: [PlaylistActionOption] {
+        var options: [PlaylistActionOption] = []
+        if showsCollectionFavorite {
+            options.append(.init(id: "subscribe", title: "收藏歌单", systemImage: "star",
+                                 detail: "收藏或取消收藏这张歌单"))
+        }
+        options.append(.init(id: "shuffle", title: "随机播放", systemImage: "shuffle",
+                             detail: "打乱顺序播放当前歌单"))
+        options.append(.init(id: "select", title: "选择歌曲", systemImage: "checkmark.circle",
+                             detail: "批量下载、收藏或添加到歌单"))
+        options.append(.init(id: "download", title: "下载全部", systemImage: "arrow.down.circle",
+                             detail: "下载歌单内全部歌曲"))
+        options.append(.init(id: "locate", title: "定位当前歌曲", systemImage: "scope",
+                             detail: "定位到正在播放的歌曲"))
+        return options
+    }
+    #endif
 
     private var creatorDisplayName: String {
         if let ownerNameOverride, !ownerNameOverride.isEmpty { return ownerNameOverride }
@@ -188,6 +220,17 @@ struct QQPlaylistDetailView: View {
         .toolbar {
             #if os(iOS)
             if !wide || !showsGradient {
+                if !wide, !showsGradient, !showSearch {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showPlaylistActionSettings = true
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                        }
+                        .accessibilityLabel("编辑操作按钮")
+                        .accessibilityIdentifier("playlist-action-display")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         withAnimation(AppAnimation.standard) {
@@ -211,6 +254,22 @@ struct QQPlaylistDetailView: View {
         #endif
         .sheet(isPresented: $showEditSheet) {
             editSheetContent
+        }
+        #if os(iOS)
+        .sheet(isPresented: $showPlaylistActionSettings) {
+            PlaylistActionSettingsSheet(options: playlistActionOptions,
+                                        hiddenIDs: $hiddenPlaylistActionIDs)
+                .presentationDetents([.height(540), .large])
+                .presentationDragIndicator(.visible)
+        }
+        #endif
+        .onReceive(NotificationCenter.default.publisher(for: PlaylistAddition.notification)) { note in
+            guard let change = note.object as? PlaylistAddition, change.platform == .qq,
+                  change.accountID == (accountUinOverride ?? qqAuth.uin),
+                  change.playlistID == playlist.id else { return }
+            var ids = Set(tracks.map(\.id))
+            tracks.insert(contentsOf: change.tracks.filter { ids.insert($0.id).inserted }, at: 0)
+            Task { await load() }
         }
         .task(id: playlist.id) {
             if isOtherAccountPlaylist || publicRead {
@@ -525,7 +584,9 @@ struct QQPlaylistDetailView: View {
             } else {
                 HStack(spacing: 10) {
                     #if os(iOS)
-                    collectionFavorite
+                    if isPlaylistActionVisible("subscribe") {
+                        collectionFavorite
+                    }
                     #endif
                     Button {
                         player.play(tracks: orderedTracks, source: .none)
@@ -547,21 +608,41 @@ struct QQPlaylistDetailView: View {
                     .disabled(tracks.isEmpty)
 
                     #if os(iOS)
-                    CollectionShuffleButton(enabled: !orderedTracks.isEmpty, action: playShuffled)
-                        .accessibilityIdentifier("qq-playlist-shuffle")
+                    if isPlaylistActionVisible("shuffle") {
+                        CollectionShuffleButton(enabled: !orderedTracks.isEmpty, action: playShuffled)
+                            .accessibilityIdentifier("qq-playlist-shuffle")
+                    }
                     #else
                     shuffleButton()
                     #endif
 
+                    #if os(iOS)
+                    if isPlaylistActionVisible("select") {
+                        selectToggleButton()
+                    }
+                    #else
                     selectToggleButton()
+                    #endif
 
+                    #if os(iOS)
+                    if isPlaylistActionVisible("download") {
+                        downloadButton(compact: true)
+                    }
+                    #else
                     downloadButton(compact: true)
+                    #endif
 
                     #if os(macOS)
                     collectionFavorite
                     #endif
 
+                    #if os(iOS)
+                    if isPlaylistActionVisible("locate") {
+                        currentTrackLocator
+                    }
+                    #else
                     currentTrackLocator
+                    #endif
                 }
             }
         }
@@ -570,7 +651,7 @@ struct QQPlaylistDetailView: View {
 
     @ViewBuilder
     private var collectionFavorite: some View {
-        if !isLikedPlaylist, !isOwnPlaylist, !isOtherAccountPlaylist, !playlist.isToplist {
+        if showsCollectionFavorite {
             Button { toggleFavorite() } label: {
                 Image(systemName: isSubscribed ? "star.fill" : "star")
                     .font(.system(size: 15, weight: .semibold))

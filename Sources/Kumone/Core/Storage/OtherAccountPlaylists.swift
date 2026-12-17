@@ -151,7 +151,7 @@ final class OtherAccountPlaylistsModel: ObservableObject {
             .compactMap { try? ExtraPlatformRouter.shared.registerProviderPlaylist($0, owned: true) }
     }
 
-    private static func netease(accountID: String, credentials: [String: String]) async -> [PlaylistSummary] {
+    private static func netease(accountID: String, credentials: [String: String], favoritesOnly: Bool = false) async -> [PlaylistSummary] {
         guard let uid = Int(accountID), uid > 0,
               let token = credentials["MUSIC_U"], !token.isEmpty else { return [] }
         let configuration = URLSessionConfiguration.ephemeral
@@ -168,11 +168,67 @@ final class OtherAccountPlaylistsModel: ObservableObject {
                                                 ["uid": uid, "limit": 500, "offset": 0, "includeVideo": false],
                                                 requiringAuthentication: binding),
               let response = try? client.decoded(Response.self, from: data) else { return [] }
+        if favoritesOnly { return response.playlist.filter { $0.creator?.userId == uid && $0.isLikedSongsList } }
         let includeLiked = await MainActor.run { SettingsManager.shared.showLikedInCreated }
         return response.playlist.filter { $0.creator?.userId == uid && (includeLiked || !$0.isLikedSongsList) }
     }
 
-    /// Writes matched tracks into another saved account's created playlist without switching the active session.
+    /// Resolves the account's own 「我喜欢」 playlist. For QQ, directory 201
+    /// addresses the liked songs directly, so no playlist id is required.
+    private static func favoritePlaylistTarget(platform: MusicPlatform,
+                                               accountID: String,
+                                               credentials: [String: String]) async throws -> (pid: String, dirid: Int) {
+        switch platform {
+        case .qq:
+            return ("0", 201)
+        case .netease:
+            let lists = await netease(accountID: accountID, credentials: credentials, favoritesOnly: true)
+            guard let liked = lists.first else { throw MusicProviderError.missingTrack }
+            return (String(liked.id), 0)
+        case .kugou, .qishui, .bodian:
+            let liked: ProviderPlaylist?
+            if platform == .kugou {
+                let api = KugouMusicAPI(playlistCredentials: credentials)
+                let rows = await api.createdPlaylists(credentials: credentials)
+                liked = rows.first { AllPlatformLikedModel.isLikedName($0.name) }
+            } else if platform == .qishui {
+                let rows = await QishuiMusicAPI.shared.createdPlaylists(credentials: credentials)
+                liked = rows.first { $0.qishui?.type == 1 || AllPlatformLikedModel.isLikedName($0.name) }
+            } else {
+                liked = try await BodianMusicAPI.shared.favoritesPlaylist(account: credentials)
+            }
+            guard let liked else { throw MusicProviderError.missingTrack }
+            return (String(try ExtraPlatformRouter.shared.registerProviderPlaylist(liked, owned: true).id), 0)
+        }
+    }
+
+    static func addFavorite(track: Track, platform: MusicPlatform, accountID: String) async throws {
+        guard let target = PlaybackSources.shared.savedAccounts().first(where: {
+            $0.id == accountID && $0.platform.platform == platform
+        }) else { throw MusicProviderError.missingTrack }
+        let (pid, dirid) = try await favoritePlaylistTarget(
+            platform: platform, accountID: accountID, credentials: target.credentials
+        )
+        try await addTracks(platform: platform, accountID: accountID, playlistID: pid,
+                            dirid: dirid, tracks: [track])
+        PlaylistAddition(platform: platform, playlistID: pid, accountID: accountID, tracks: [track]).publish()
+        AllPlatformLikedModel.shared.load(force: true)
+    }
+
+    /// Removes a track from another saved account's likable 「我喜欢」 playlist,
+    /// using only that account's stored credentials.
+    static func removeFavorite(track: Track, platform: MusicPlatform, accountID: String) async throws {
+        guard let target = PlaybackSources.shared.savedAccounts().first(where: {
+            $0.id == accountID && $0.platform.platform == platform
+        }) else { throw MusicProviderError.missingTrack }
+        let (pid, dirid) = try await favoritePlaylistTarget(
+            platform: platform, accountID: accountID, credentials: target.credentials
+        )
+        try await removeTracks(platform: platform, accountID: accountID, playlistID: pid,
+                               dirid: dirid, tracks: [track])
+        AllPlatformLikedModel.shared.load(force: true)
+    }
+
     static func addTracks(platform: MusicPlatform,
                           accountID: String,
                           playlistID: String,
@@ -234,5 +290,73 @@ final class OtherAccountPlaylistsModel: ObservableObject {
                 credentials: account.credentials
             )
         }
+    }
+
+    static func removeTracks(platform: MusicPlatform,
+                             accountID: String,
+                             playlistID: String,
+                             dirid: Int,
+                             tracks: [Track]) async throws {
+        guard !tracks.isEmpty else { return }
+        guard let account = await MainActor.run(body: {
+            PlaybackSources.shared.savedAccounts().first {
+                $0.platform.platform == platform && $0.id == accountID
+            }
+        }) else {
+            throw NSError(domain: "OtherAccountPlaylists", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到该平台的已登录账号"])
+        }
+        switch platform {
+        case .netease:
+            guard let pid = Int(playlistID), pid > 0 else { throw MusicProviderError.missingTrack }
+            let trackIDs = tracks.compactMap { $0.id > 0 ? $0.id : nil }
+            guard !trackIDs.isEmpty else { throw MusicProviderError.missingTrack }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 12
+            configuration.timeoutIntervalForResource = 20
+            let client = MusicClient(configuration: configuration, persistsCookies: false)
+            _ = client.setCookies(account.credentials)
+            guard let binding = client.authenticationFingerprint else {
+                throw NeteaseAPIError.needLogin
+            }
+            let ids = "[" + trackIDs.map(String.init).joined(separator: ",") + "]"
+            let data = try await client.eapi("/playlist/manipulate/tracks",
+                                             ["op": "remove", "pid": pid, "trackIds": ids, "imme": "true"],
+                                             requiringAuthentication: binding)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let code = obj["code"] as? Int, code != 200 {
+                throw MusicAPIError.business(code: code, message: obj["message"] as? String)
+            }
+        case .qq:
+            let songIDs = tracks.compactMap { $0.id > 0 ? $0.id : nil }
+            let tid = Int(playlistID) ?? 0
+            try await QQMusicAuth.shared.updateOtherAccountPlaylistTracks(
+                uin: accountID,
+                credentials: account.credentials,
+                dirid: dirid,
+                tid: tid,
+                songIDs: songIDs,
+                adding: false
+            )
+        case .kugou, .qishui, .bodian:
+            guard let pid = Int(playlistID) else { throw MusicProviderError.missingTrack }
+            try await ExtraPlatformRouter.shared.removeTracksForOtherAccount(
+                platform: platform,
+                playlistID: pid,
+                tracks: tracks,
+                credentials: account.credentials
+            )
+        }
+    }
+}
+
+struct PlaylistAddition {
+    static let notification = Notification.Name("AntunesPlaylistAddition")
+    let platform: MusicPlatform
+    let playlistID: String
+    let accountID: String
+    let tracks: [Track]
+
+    @MainActor func publish() {
+        NotificationCenter.default.post(name: Self.notification, object: self)
     }
 }

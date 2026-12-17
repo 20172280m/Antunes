@@ -74,7 +74,14 @@ struct SettingsView: View {
     private var coverPreference = CollectionCoverPreference()
     #endif
     @AppStorage("tabBarShowsLabels") private var showsTabBarLabels = false
+    @AppStorage("showQuickAccount") private var showQuickAccount = true
+    @AppStorage("showQuickSearch") private var showQuickSearch = true
+    @AppStorage("showQuickMessages") private var showQuickMessages = true
+    @AppStorage("bottomBarIconWeight") private var bottomBarIconWeight = "thin"
     @AppStorage("bottomBarLyrics") private var bottomBarLyrics = true
+    /// iOS 26+ 原生 Safari 式底栏：直接从 Kumone 原版移植的独立外观。
+    /// 默认关闭，关闭时继续使用 Antunes 原有的自绘底栏和播放条。
+    @AppStorage("safariTabBar") private var safariTabBar = false
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     #if os(iOS)
     // 「我的」页壁纸：横竖屏各存一张 JPEG，键名与安卓端 prefs 对应
@@ -85,11 +92,9 @@ struct SettingsView: View {
     @AppStorage("lyricBarAlignment") private var lyricBarAlignment = "center"
     @AppStorage("tabOrder") private var tabOrder = "home,explore,fm,search,library"
     @AppStorage("startTab") private var startTab = "library"
-    @AppStorage(HomeFeed.hiddenSectionsKey) private var hiddenHomeSections = ""
     @AppStorage("libraryOrder") private var libraryOrder = "liked,localPlaylists,daily,recents,collections,downloads,cloud,rank"
     @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
     @AppStorage(HomeFeedGrouping.storageKey) private var storedHomeFeedGrouping = ""
-    @AppStorage(HomeFeedGrouping.legacyHeaderBarKey) private var legacyHomePlatformHeaderBar = true
     @AppStorage(HomeFeedBlock.orderKey) private var homeFeedOrder = HomeFeedBlock.defaultOrder
     @AppStorage("libraryShowsCreatedPlaylists") private var libraryShowsCreatedPlaylists = true
     @AppStorage("libraryShowsCollectedPlaylists") private var libraryShowsCollectedPlaylists = true
@@ -266,23 +271,24 @@ struct SettingsView: View {
     }
 
     private var matchesCustomSourcesSection: Bool { matchesSearch("自定义音源", "音源", "脚本", "导入") }
-    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏歌词", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
+    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏管理", "底栏歌词", "Safari底栏", "Safari", "原生底栏", "底栏图标粗细", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
     private var matchesLibraryRowsGroup: Bool { matchesSearch("我的音乐板块", "我喜欢的音乐", "每日推荐", "最近播放", "我的收藏", "我的下载", "音乐云盘", "听歌排行", "板块管理") }
     private var matchesLibraryPlaylistsGroup: Bool { matchesSearch("主页歌单展示", "展示创建的歌单", "展示收藏的歌单", "我喜欢的音乐显示在创建的歌单", "展示其他已登录账号的歌单", "板块管理") }
-    private var matchesRecommendedSectionsGroup: Bool { matchesSearch("推荐页板块", "推荐歌单", "新碟上架", "排行榜", "推荐歌手", "听歌模式", "精选电台", "热播", "板块管理") }
-    private var matchesMultiPlatformFeedGroup: Bool { matchesSearch("多平台推荐页", "分组方式", "横屏分组", "网易云", "QQ音乐", "酷狗", "汽水", "波点", "板块管理") }
+    private var matchesRecommendedSectionsGroup: Bool { matchesSearch("推荐页板块", "推荐板块", "分组方式", "全屏分组", "不分组", "横屏分组", "网易云", "QQ音乐", "酷狗", "汽水", "波点", "板块管理") }
+    private var matchesQuickActions: Bool { matchesSearch("板块管理", "右上角功能管理", "切换账号", "搜索按钮", "私信") }
     private var matchesSectionManagement: Bool {
-        matchesSearch("板块管理") || matchesHomeTabsGroup || matchesLibraryRowsGroup
-            || matchesLibraryPlaylistsGroup || matchesRecommendedSectionsGroup || matchesMultiPlatformFeedGroup
+        matchesSearch("板块管理") || matchesQuickActions || matchesHomeTabsGroup || matchesLibraryRowsGroup
+            || matchesLibraryPlaylistsGroup || matchesRecommendedSectionsGroup
     }
 
     private var matchesPortraitCoverRow: Bool { matchesSearch("竖屏歌单封面风格", "经典歌单封面", "渐变封面柔和", "渐变封面压暗", "外观") }
     private var matchesLandscapeCoverRow: Bool { matchesSearch("横屏歌单封面风格", "Cover Flow", "渐变封面流光", "外观") }
     private var matchesMotionCoverRow: Bool { matchesSearch("动态封面", "Apple Music 网页") }
+    private var matchesLockScreenArtworkRow: Bool { matchesSearch("锁屏全屏封面", "锁屏", "全屏静态封面", "锁屏封面") }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
     private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局") }
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesAppleMusicPlayerRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesAppleMusicPlayerRow || matchesBottomActionsRow
     }
     private var matchesLibraryGlassRow: Bool { matchesSearch("我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
     private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
@@ -371,71 +377,6 @@ struct SettingsView: View {
         case "downloads": return $libraryShowsDownloads
         case "cloud": return $libraryShowsCloud
         default: return .constant(true)
-        }
-    }
-
-    private func homeSectionToggle(_ title: String, key: String) -> some View {
-        Toggle(title, isOn: Binding(
-            get: { !hiddenHomeSections.split(separator: ",").contains(Substring(key)) },
-            set: { enabled in
-                var hidden = Set(hiddenHomeSections.split(separator: ",").map(String.init))
-                if enabled {
-                    hidden.remove(key)
-                } else {
-                    hidden.insert(key)
-                }
-                hiddenHomeSections = hidden.sorted().joined(separator: ",")
-            }
-        ))
-    }
-
-    private var recommendedSectionControls: some View {
-        DisclosureGroup("推荐页板块", isExpanded: groupExpanded("recommended")) {
-            switch account.activePlatform {
-            case .qq:
-                ForEach(HomeSupplement.shortcuts, id: \.self) { section in
-                    homeSectionToggle(section.title, key: section.rawValue)
-                }
-                homeSectionToggle("推荐歌单", key: HomeFeedSlot.recommendedPlaylists.rawValue)
-                homeSectionToggle("新歌首发", key: HomeFeedSlot.regionalHits.rawValue)
-                homeSectionToggle("排行榜", key: HomeFeedSlot.charts.rawValue)
-                homeSectionToggle("新碟上架", key: HomeSupplement.newAlbums.rawValue)
-                homeSectionToggle("推荐歌手", key: HomeSupplement.topArtists.rawValue)
-            case .kugou:
-                homeSectionToggle(HomeSupplement.daily.title, key: HomeSupplement.daily.rawValue)
-                homeSectionToggle(HomeSupplement.privateFM.title, key: HomeSupplement.privateFM.rawValue)
-                homeSectionToggle("近期热播", key: ExtraHomeSectionKey.kugouTrending)
-                homeSectionToggle("专属好歌", key: ExtraHomeSectionKey.kugouForYou)
-                homeSectionToggle("新歌速递", key: ExtraHomeSectionKey.kugouNewSongs)
-                homeSectionToggle("小众宝藏", key: ExtraHomeSectionKey.kugouHiddenGems)
-                homeSectionToggle("排行榜", key: HomeFeedSlot.charts.rawValue)
-                homeSectionToggle("推荐歌单", key: HomeFeedSlot.recommendedPlaylists.rawValue)
-                homeSectionToggle("新碟上架", key: HomeSupplement.newAlbums.rawValue)
-                homeSectionToggle("推荐歌手", key: HomeSupplement.topArtists.rawValue)
-            case .qishui:
-                homeSectionToggle("听歌模式", key: ExtraHomeSectionKey.qishuiListeningModes)
-                homeSectionToggle("排行榜", key: HomeFeedSlot.charts.rawValue)
-                homeSectionToggle("精选电台", key: ExtraHomeSectionKey.qishuiRadios)
-            case .bodian:
-                homeSectionToggle(HomeSupplement.daily.title, key: HomeSupplement.daily.rawValue)
-                homeSectionToggle(HomeSupplement.privateFM.title, key: HomeSupplement.privateFM.rawValue)
-                homeSectionToggle("偶遇心动单曲", key: ExtraHomeSectionKey.bodianEncounterSongs)
-                homeSectionToggle("心动收藏相似推荐", key: ExtraHomeSectionKey.bodianSimilarSongs)
-                homeSectionToggle("排行榜", key: HomeFeedSlot.charts.rawValue)
-                homeSectionToggle("个性化歌单", key: ExtraHomeSectionKey.bodianPersonalPlaylists)
-                homeSectionToggle("宝藏歌单库", key: ExtraHomeSectionKey.bodianTreasurePlaylists)
-                homeSectionToggle("你的主题歌单", key: ExtraHomeSectionKey.bodianThemePlaylists)
-            case .netease:
-                ForEach(HomeSupplement.shortcuts, id: \.self) { section in
-                    homeSectionToggle(section.title, key: section.rawValue)
-                }
-                ForEach(HomeFeedSlot.allCases, id: \.self) { slot in
-                    homeSectionToggle(HomeFeed.defaultTitle(for: slot), key: slot.rawValue)
-                }
-                ForEach(HomeSupplement.shelves, id: \.self) { section in
-                    homeSectionToggle(section.title, key: section.rawValue)
-                }
-            }
         }
     }
 
@@ -584,10 +525,10 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private var multiPlatformFeedSection: some View {
-        DisclosureGroup("多平台推荐页", isExpanded: groupExpanded("multiPlatform")) {
+    private var recommendedSectionsSection: some View {
+        DisclosureGroup("推荐页板块", isExpanded: groupExpanded("recommendedSections")) {
             Picker("分组方式", selection: Binding<HomeFeedGrouping>(
-                get: { .resolved(storedHomeFeedGrouping, legacyHeaderBar: legacyHomePlatformHeaderBar) },
+                get: { .resolved(storedHomeFeedGrouping) },
                 set: { storedHomeFeedGrouping = $0.rawValue }
             )) {
                 ForEach(HomeFeedGrouping.allCases) { mode in
@@ -638,12 +579,15 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
                     .background { dragHandleSurface }
-                    .frame(width: 44, height: 44)
+                    .frame(width: 44, height: 32)
                     .contentShape(Rectangle())
             }
             .menuIndicator(.hidden)
             .accessibilityLabel("调整顺序：\(title)")
         }
+        #if os(iOS)
+        .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 16))
+        #endif
     }
 
     private func sectionRow(_ key: String) -> some View {
@@ -883,10 +827,18 @@ struct SettingsView: View {
             if matchesSectionManagement {
             Section("板块管理") {
                 if matchesHomeTabsGroup {
-                DisclosureGroup("主页板块", isExpanded: groupExpanded("homeTabs")) {
+                DisclosureGroup("底栏管理", isExpanded: groupExpanded("homeTabs")) {
                     Toggle("底栏歌词", isOn: $bottomBarLyrics)
                         .moveDisabled(true)
-                    Divider()
+                    Toggle("Safari底栏", isOn: $safariTabBar)
+                        .moveDisabled(true)
+                    Picker("底栏图标粗细", selection: $bottomBarIconWeight) {
+                        Text("细").tag("thin")
+                        Text("粗").tag("bold")
+                    }
+                        .pickerStyle(.menu)
+                        .moveDisabled(true)
+                        .padding(.bottom, 5)
                     ForEach(orderedTabs, id: \.self) { tab in
                         sectionRow(tab)
                     }
@@ -896,6 +848,9 @@ struct SettingsView: View {
                 }
                 }
 
+                if matchesRecommendedSectionsGroup {
+                recommendedSectionsSection
+                }
                 if matchesLibraryRowsGroup {
                 DisclosureGroup("我的音乐板块", isExpanded: groupExpanded("libraryRows")) {
                     ForEach(orderedLibraryRows, id: \.self) { key in
@@ -905,13 +860,6 @@ struct SettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                }
-
-                if matchesRecommendedSectionsGroup {
-                recommendedSectionControls
-                }
-                if matchesMultiPlatformFeedGroup {
-                multiPlatformFeedSection
                 }
 
                 if matchesLibraryPlaylistsGroup {
@@ -938,6 +886,13 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 }
+                if matchesQuickActions {
+                    DisclosureGroup("右上角功能管理", isExpanded: groupExpanded("quickActions")) {
+                        Toggle("切换账号", isOn: $showQuickAccount)
+                        Toggle("搜索按钮", isOn: $showQuickSearch)
+                        Toggle("私信", isOn: $showQuickMessages)
+                    }
+                }
             }
             }
             #endif
@@ -945,7 +900,7 @@ struct SettingsView: View {
             if matchesSectionManagement {
             Section("板块管理") {
                 if matchesHomeTabsGroup {
-                DisclosureGroup("主页板块", isExpanded: groupExpanded("homeTabs")) {
+                DisclosureGroup("底栏管理", isExpanded: groupExpanded("homeTabs")) {
                     ForEach(orderedTabs, id: \.self) { tab in
                         sectionRow(tab)
                     }
@@ -954,15 +909,15 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 }
+                if matchesRecommendedSectionsGroup {
+                recommendedSectionsSection
+                }
                 if matchesLibraryRowsGroup {
                 DisclosureGroup("我的音乐板块", isExpanded: groupExpanded("libraryRows")) {
                     ForEach(orderedLibraryRows, id: \.self) { key in
                         librarySectionRow(key)
                     }
                 }
-                }
-                if matchesMultiPlatformFeedGroup {
-                multiPlatformFeedSection
                 }
                 if matchesLibraryPlaylistsGroup {
                 DisclosureGroup("主页歌单展示", isExpanded: groupExpanded("libraryPlaylists")) {
@@ -980,9 +935,6 @@ struct SettingsView: View {
                     }
                 }
                 }
-                if matchesRecommendedSectionsGroup {
-                recommendedSectionControls
-                }
             }
             }
             #endif
@@ -994,6 +946,16 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("动态封面")
                         Text("用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                }
+                if matchesSearch("播放器") || matchesLockScreenArtworkRow {
+                Toggle(isOn: $settings.lockScreenArtworkEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("锁屏全屏封面")
+                        Text("在支持的锁定屏幕上显示全屏静态封面。视频由封面在本机生成并缓存，最多占用 100 MiB。实际展示由系统及辅助功能设置决定。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

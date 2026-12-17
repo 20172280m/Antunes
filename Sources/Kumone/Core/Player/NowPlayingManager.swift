@@ -21,8 +21,12 @@ final class NowPlayingManager {
     private var currentTrackID: Int?
     private var artworkTask: Task<Void, Never>?
     #if os(iOS)
-    private var motionArtworkTask: Task<Void, Never>?
-    private var motionArtworkTrackID: Int?
+    /// Full-screen artwork shown by the system (iOS 26+). The generated
+    /// lock-screen movie takes priority over the Apple Music motion cover.
+    private enum AnimatedArtworkSource: Equatable { case lockScreenCover, motionCover }
+    private var animatedArtworkTask: Task<Void, Never>?
+    private var animatedArtworkTrackID: Int?
+    private var animatedArtworkSource: AnimatedArtworkSource?
     #endif
     private var playbackStateCancellables: Set<AnyCancellable> = []
     private var lyricCancellables: Set<AnyCancellable> = []
@@ -74,14 +78,12 @@ final class NowPlayingManager {
         SettingsManager.shared.$motionCoverEnabled
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] enabled in
-                guard let self else { return }
-                if !enabled {
-                    self.clearMotionArtwork(updateInfoCenter: true)
-                } else if let track = self.player?.currentTrack, !self.info.isEmpty {
-                    self.refreshMotionArtwork(for: track)
-                }
-            }
+            .sink { [weak self] _ in self?.animatedArtworkSettingChanged() }
+            .store(in: &lyricCancellables)
+        SettingsManager.shared.$lockScreenArtworkEnabled
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.animatedArtworkSettingChanged() }
             .store(in: &lyricCancellables)
         #endif
     }
@@ -192,7 +194,7 @@ final class NowPlayingManager {
         center.likeCommand.addTarget { [weak player] _ in
             guard let track = player?.currentTrack else { return .noActionableNowPlayingItem }
             Task { @MainActor in
-                await AccountStore.shared.toggleLike(track: track)
+                await AccountStore.shared.toggleLike(track: track, chooseAccount: false)
                 NowPlayingManager.shared.refreshLikeState()
             }
             return .success
@@ -291,16 +293,17 @@ final class NowPlayingManager {
             infoCenter.playbackState = playing ? .playing : .paused
             refreshLikeState()
             #if os(iOS)
-            if motionArtworkTrackID != track.id && motionArtworkTask == nil {
-                refreshMotionArtwork(for: track)
+            if animatedArtworkTrackID != track.id && animatedArtworkTask == nil {
+                refreshAnimatedArtwork(for: track)
             }
             #endif
             if info[MPMediaItemPropertyArtwork] != nil { return }
         } else {
             #if os(iOS)
-            motionArtworkTask?.cancel()
-            motionArtworkTask = nil
-            motionArtworkTrackID = nil
+            animatedArtworkTask?.cancel()
+            animatedArtworkTask = nil
+            animatedArtworkTrackID = nil
+            animatedArtworkSource = nil
             #endif
             info = [
                 MPMediaItemPropertyTitle: titleLine,
@@ -317,7 +320,7 @@ final class NowPlayingManager {
             infoCenter.playbackState = playing ? .playing : .paused
             refreshLikeState()
             #if os(iOS)
-            refreshMotionArtwork(for: track)
+            refreshAnimatedArtwork(for: track)
             #endif
         }
 
@@ -364,9 +367,10 @@ final class NowPlayingManager {
         artworkTask?.cancel()
         artworkTask = nil
         #if os(iOS)
-        motionArtworkTask?.cancel()
-        motionArtworkTask = nil
-        motionArtworkTrackID = nil
+        animatedArtworkTask?.cancel()
+        animatedArtworkTask = nil
+        animatedArtworkTrackID = nil
+        animatedArtworkSource = nil
         #endif
         currentTrackID = nil
         info = [:]
@@ -379,10 +383,28 @@ final class NowPlayingManager {
     }
 
     #if os(iOS)
-    private func clearMotionArtwork(updateInfoCenter: Bool) {
-        motionArtworkTask?.cancel()
-        motionArtworkTask = nil
-        motionArtworkTrackID = nil
+    /// Generated lock-screen art is opt-in and takes precedence; otherwise the
+    /// existing Apple Music motion cover remains the animated artwork source.
+    private var preferredAnimatedArtworkSource: AnimatedArtworkSource? {
+        let settings = SettingsManager.shared
+        if settings.lockScreenArtworkEnabled { return .lockScreenCover }
+        if settings.motionCoverEnabled { return .motionCover }
+        return nil
+    }
+
+    private func animatedArtworkSettingChanged() {
+        guard let track = player?.currentTrack, !info.isEmpty else {
+            clearAnimatedArtwork(updateInfoCenter: true)
+            return
+        }
+        refreshAnimatedArtwork(for: track)
+    }
+
+    private func clearAnimatedArtwork(updateInfoCenter: Bool) {
+        animatedArtworkTask?.cancel()
+        animatedArtworkTask = nil
+        animatedArtworkTrackID = nil
+        animatedArtworkSource = nil
         if #available(iOS 26.0, *) {
             info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
             info.removeValue(forKey: MPNowPlayingInfoProperty1x1AnimatedArtwork)
@@ -392,45 +414,67 @@ final class NowPlayingManager {
         }
     }
 
-    private func refreshMotionArtwork(for track: Track) {
+    private func refreshAnimatedArtwork(for track: Track) {
         guard #available(iOS 26.0, *) else { return }
         let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
-        guard SettingsManager.shared.motionCoverEnabled, !supportedKeys.isEmpty else { return }
+        guard !supportedKeys.isEmpty else {
+            clearAnimatedArtwork(updateInfoCenter: true)
+            return
+        }
 
-        motionArtworkTask?.cancel()
+        animatedArtworkTask?.cancel()
+        animatedArtworkTask = nil
+        animatedArtworkTrackID = nil
+        animatedArtworkSource = nil
+        // Never leave artwork from the previously selected source attached
+        // while the new source is still loading (or if it turns out to fail).
+        info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
+        info.removeValue(forKey: MPNowPlayingInfoProperty1x1AnimatedArtwork)
+        if !info.isEmpty { infoCenter.nowPlayingInfo = info }
+
+        guard let source = preferredAnimatedArtworkSource else { return }
         let expectedTrackID = track.id
-        motionArtworkTask = Task { [weak self] in
-            if MotionCoverStore.shared.cached(for: track) == nil {
-                guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+        animatedArtworkTask = Task { [weak self] in
+            let videoURL: URL?
+            switch source {
+            case .lockScreenCover:
+                videoURL = await LockScreenArtworkStore.shared.video(for: track)
+            case .motionCover:
+                if MotionCoverStore.shared.cached(for: track) == nil {
+                    guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+                }
+                guard !Task.isCancelled else { return }
+                videoURL = await MotionCoverStore.shared.video(for: track)
             }
             guard !Task.isCancelled else { return }
-            guard let videoURL = await MotionCoverStore.shared.video(for: track), !Task.isCancelled else {
+            guard let videoURL else {
                 await MainActor.run {
                     guard let self, self.currentTrackID == expectedTrackID else { return }
-                    self.motionArtworkTask = nil
+                    self.animatedArtworkTask = nil
                 }
                 return
             }
             let extracted = await Self.extractMotionArtworkAsset(from: videoURL)
             guard let self, !Task.isCancelled else { return }
             if self.currentTrackID == expectedTrackID {
-                self.motionArtworkTask = nil
+                self.animatedArtworkTask = nil
             }
             guard let extracted,
                   self.currentTrackID == expectedTrackID,
-                  SettingsManager.shared.motionCoverEnabled,
+                  self.preferredAnimatedArtworkSource == source,
                   !self.info.isEmpty else { return }
 
             let key: String
             let otherKey: String
-            if abs(extracted.ratio - 0.75) <= 0.15 {
+            // Generated lock-screen artwork uses iOS 26's native 3:4 movie
+            // format. Keep the nearest-slot fallback for downloaded square
+            // motion covers as well.
+            if abs(extracted.ratio - 0.75) <= abs(extracted.ratio - 1.0) {
                 key = MPNowPlayingInfoProperty3x4AnimatedArtwork
                 otherKey = MPNowPlayingInfoProperty1x1AnimatedArtwork
-            } else if abs(extracted.ratio - 1.0) <= 0.15 {
+            } else {
                 key = MPNowPlayingInfoProperty1x1AnimatedArtwork
                 otherKey = MPNowPlayingInfoProperty3x4AnimatedArtwork
-            } else {
-                return
             }
             guard MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) else { return }
 
@@ -446,7 +490,8 @@ final class NowPlayingManager {
             )
             self.info.removeValue(forKey: otherKey)
             self.info[key] = animatedArtwork
-            self.motionArtworkTrackID = expectedTrackID
+            self.animatedArtworkTrackID = expectedTrackID
+            self.animatedArtworkSource = source
             self.infoCenter.nowPlayingInfo = self.info
         }
     }

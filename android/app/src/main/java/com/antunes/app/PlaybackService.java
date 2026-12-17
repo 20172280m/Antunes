@@ -576,6 +576,10 @@ public class PlaybackService extends Service {
                     loading=false;
                     releaseTransitionWakeLock();
                     error = e.getMessage()==null ? "歌曲加载失败" : e.getMessage();
+                    if (track.optBoolean("noCopyright") && !(e instanceof java.net.SocketException)
+                            && !(e instanceof java.net.UnknownHostException) && !(e instanceof java.net.SocketTimeoutException)) {
+                        error = "当前平台无版权，所选播放来源暂无可用音源";
+                    }
                     showNotification(); changed();
                 });
             }

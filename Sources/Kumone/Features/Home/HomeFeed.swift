@@ -92,6 +92,7 @@ struct HomeFeedSection: Identifiable {
 }
 
 enum HomeFeed {
+    /// 旧版逐项管理键名，不再参与推荐页板块的可见性过滤。
     static let hiddenSectionsKey = "homeHiddenSections"
 
     /// 服务端的 block → 固定顺序的板块列表。同类板块只取第一个 block（与参考实现一致）。

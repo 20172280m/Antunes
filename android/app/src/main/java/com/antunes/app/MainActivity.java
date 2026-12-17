@@ -604,6 +604,7 @@ public class MainActivity extends Activity {
                             long pid = 0L;
                             JSONObject pl = a.optJSONObject("playlist");
                             try { pid = Long.parseLong(pl != null ? pl.optString("id", "0") : "0"); } catch (Exception ignored) {}
+                            if (pl != null && pl.optBoolean("favoriteTarget")) pid = api.likedPlaylistId(aid);
                             result = api.otherAccountModifyPlaylist(aid, pid, a.optJSONArray("songIds"), adding);
                         } else if ("qq".equals(p)) {
                             JSONObject pl = a.optJSONObject("playlist");
@@ -1170,18 +1171,26 @@ public class MainActivity extends Activity {
         IOException last = null;
         for (String tier : MusicApi.qualityFallbacks(quality)) {
             requireDownloadOwner(owner,session,revision);
-            try { return downloadAt(track,session,owner,tier,mode,revision); }
-            catch (TransferRejected error) { last = error; }
+            try { return downloadAt(track,session,owner,tier,mode,revision,true); }
+            catch (TransferRejected error) {
+                last = error;
+                if (error.reusedQQ && "lossless".equals(tier)) {
+                    requireDownloadOwner(owner,session,revision);
+                    try { return downloadAt(track,session,owner,tier,mode,revision,false); }
+                    catch (TransferRejected retry) { last = retry; }
+                }
+            }
         }
         throw last != null ? last : new IOException("当前歌曲暂无完整音源");
     }
 
     private static final class TransferRejected extends IOException {
+        boolean reusedQQ;
         TransferRejected(String message) { super(message); }
         TransferRejected(IOException error) { super(error.getMessage(),error); }
     }
 
-    private JSONObject downloadAt(JSONObject track,long submittedSession,String owner,String quality,PlaybackSources.Mode sourceMode,long revision)throws Exception{
+    private JSONObject downloadAt(JSONObject track,long submittedSession,String owner,String quality,PlaybackSources.Mode sourceMode,long revision,boolean allowReuse)throws Exception{
         long id=track.getLong("id");if(id<=0)throw new IOException("歌曲无效");
         String platform=track.optString("platform","");
         boolean isQQ="qq".equals(platform)||!track.optString("mid").isEmpty();
@@ -1191,7 +1200,7 @@ public class MainActivity extends Activity {
         boolean usingCustom = sourceMode == PlaybackSources.Mode.CUSTOM;
         boolean usingMember = sourceMode == PlaybackSources.Mode.ACCOUNTS;
         PlaybackService.ActivePlaybackStream playing = PlaybackService.current != null ? PlaybackService.current.activeStream : null;
-        boolean reusedPlaying = playing != null && playing.trackId == id && !playing.preview
+        boolean reusedPlaying = allowReuse && playing != null && playing.trackId == id && !playing.preview
                 && playing.url != null && !playing.url.isEmpty()
                 && OfflineDownload.sameLevel(playing.quality, quality)
                 && !track.has("pc") && track.optString("kugouCloudAudioId","").isEmpty();
@@ -1241,7 +1250,7 @@ public class MainActivity extends Activity {
             url=ra.url;
             extraHeaders=ra.headers;
         }else if(isQQ){
-            QQMusicAuth.ResolvedAudio ra=qqAuth.resolveAudio(track.optString("mid"),track.optString("mediaMid"),quality);
+            QQMusicAuth.ResolvedAudio ra=qqAuth.resolveDownload(track,quality);
             url=ra.url;
         }else{
             url=api.downloadAudioURL(id,quality,submittedSession);
@@ -1297,6 +1306,9 @@ public class MainActivity extends Activity {
             final String actualQuality;
             try { actualQuality=OfflineDownload.verify(tmp,track.optLong("duration",track.optLong("dt",0))); }
             catch (IOException invalid) { throw new TransferRejected(invalid); }
+            if (reusedPlaying && isQQ && !usingCustom && !usingMember && !reusedPlayingCustom
+                    && "lossless".equals(quality) && MusicApi.qualityTierRank(actualQuality) < MusicApi.qualityTierRank(quality))
+                throw new TransferRejected("播放缓存低于 SQ，重新获取下载地址");
             if(!reusedPlayingCustom && MusicApi.qualityTierRank(actualQuality)>MusicApi.qualityTierRank(quality))
                 throw new TransferRejected("实际音质高于所选档位");
             requireDownloadOwner(owner,submittedSession,revision);
@@ -1312,6 +1324,9 @@ public class MainActivity extends Activity {
             track.put("quality",shownQuality).put("verifiedAudio",true).put("downloadedAt",System.currentTimeMillis());
             OfflineDownload.publish(dir,fileKey,tmp,track,owner);
             return track;
+        } catch (TransferRejected error) {
+            error.reusedQQ = reusedPlaying && isQQ && !usingCustom && !usingMember && !reusedPlayingCustom;
+            throw error;
         } finally {
             if(con!=null)con.disconnect();
             tmp.delete();

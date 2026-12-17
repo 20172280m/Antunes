@@ -1754,6 +1754,29 @@ final class QQMusicAuth {
     }
 
     ResolvedAudio resolveAudio(String songmid, String mediaMid, String preferredQuality) throws Exception {
+        return resolveCurrent(songmid, mediaMid, preferredQuality, null);
+    }
+
+    ResolvedAudio resolveDownload(JSONObject track, String quality) throws Exception {
+        return resolveCurrent(track.optString("mid"), track.optString("mediaMid"), quality, track);
+    }
+
+    private String refreshedMediaMid(JSONObject track, String songMid) {
+        String query = (track.optString("name") + " " + track.optString("artist")).trim();
+        if (query.isEmpty()) return null;
+        try {
+            JSONArray rows = search(query, 1, 15).getJSONObject("result").getJSONArray("songs");
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row != null && songMid.equals(row.optString("mid"))) return row.optString("mediaMid", songMid);
+            }
+        } catch (Exception unavailable) {
+            // An optional metadata refresh must not prevent ordinary fallback.
+        }
+        return null;
+    }
+
+    private ResolvedAudio resolveCurrent(String songmid, String mediaMid, String preferredQuality, JSONObject download) throws Exception {
         final String uin;
         final String cookie;
         final JSONObject cookiesObj;
@@ -1764,7 +1787,7 @@ final class QQMusicAuth {
             cookiesObj = rec != null ? rec.optJSONObject("cookies") : null;
             cookie = effectiveCookieHeader();
         }
-        return resolveAudioAs(songmid, mediaMid, preferredQuality, uin, cookie, cookiesObj);
+        return resolveAudioAs(songmid, mediaMid, preferredQuality, uin, cookie, cookiesObj, download);
     }
 
     /**
@@ -1776,11 +1799,11 @@ final class QQMusicAuth {
         String header = account == null ? "" : buildCookieHeader(account.credentials());
         String uin = account == null ? "" : account.credentials().optString("uin", account.id());
         if (header.isBlank() || uin.isBlank()) return resolveAudio(songmid, mediaMid, preferredQuality);
-        return resolveAudioAs(songmid, mediaMid, preferredQuality, uin, header, account.credentials());
+        return resolveAudioAs(songmid, mediaMid, preferredQuality, uin, header, account.credentials(), null);
     }
 
     private ResolvedAudio resolveAudioAs(String songmid, String mediaMid, String preferredQuality,
-                                         String currentUin, String cookieHeader, JSONObject cookiesObj) throws Exception {
+                                         String currentUin, String cookieHeader, JSONObject cookiesObj, JSONObject download) throws Exception {
         if (songmid == null || songmid.trim().isEmpty()) {
             throw new IOException("缺少 QQ 音乐歌曲标识");
         }
@@ -1846,6 +1869,15 @@ final class QQMusicAuth {
         for (String[] tier : tiers) {
             String filename = tier[0] + mmid + "." + tier[1];
             String url = requestVkeyURL(smid, filename, currentUin, guid, cookieHeader, cookiesObj);
+            if (download != null && "lossless".equals(tier[2])) {
+                if (isLossyDownload(url)) url = null;
+                if (url == null || url.isEmpty()) {
+                    String fresh = refreshedMediaMid(download, smid);
+                    if (fresh == null || fresh.isEmpty()) fresh = mmid;
+                    url = requestVkeyURL(smid, tier[0] + fresh + "." + tier[1], currentUin, guid, cookieHeader, cookiesObj);
+                    if (isLossyDownload(url)) url = null;
+                }
+            }
             if (url != null && !url.isEmpty()) {
                 // vkey 会对不存在的 AI00/Q000/RS01 也签出 404 链接；先做一次轻量 HEAD 确认文件真实存在，否则顺滑降级到下一档。
                 if (("AI00".equals(tier[0]) || "Q000".equals(tier[0]) || "RS01".equals(tier[0])) && !isReachableAudioUrl(url)) {
@@ -1865,6 +1897,13 @@ final class QQMusicAuth {
             return new ResolvedAudio(fallback, type, "standard");
         }
         throw new IOException("QQ 音乐暂无可用音源（可能需要 VIP 或无版权）");
+    }
+
+    private static boolean isLossyDownload(String url) {
+        if (url == null) return false;
+        try {
+            return new URL(url).getPath().matches("(?i).*\\.(mp3|m4a|aac)");
+        } catch (java.net.MalformedURLException invalid) { return true; }
     }
 
     private static boolean isReachableAudioUrl(String url) {

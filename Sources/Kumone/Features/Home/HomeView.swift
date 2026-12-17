@@ -205,7 +205,6 @@ struct HomeView: View {
     @StateObject private var isolatedModel = HomeViewModel()
     @ObservedObject private var sharedModel = HomeViewModel.shared
     private var model: HomeViewModel { neteaseOnly ? isolatedModel : sharedModel }
-    @AppStorage(HomeFeed.hiddenSectionsKey) private var hiddenHomeSections = ""
     /// 当前平台（网易云）自己的推荐页也用同一个可折叠标题。
     @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
     /// 内嵌形态：作为「多平台推荐」里的网易云板块出现时，不套 ScrollView、不显示导航标题。
@@ -365,9 +364,8 @@ struct HomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func showsHomeSection(_ key: String) -> Bool {
-        !hiddenHomeSections.split(separator: ",").contains(Substring(key))
-    }
+    // 推荐页板块不再提供管理开关，固定全部展示。
+    private func showsHomeSection(_ key: String) -> Bool { true }
 
     private func loadedBody(cardSize: CGFloat,
                             featureCardWidth: CGFloat = FeatureCard.designWidth,

@@ -117,16 +117,64 @@ final class CrossPlatformLikePickerState: ObservableObject {
         let original: Track
         let targetPlatform: MusicPlatform
         let candidates: [Track]
+        var isRemoval = false
         let onSelect: @MainActor (Track) async -> Void
     }
 
     @Published var pendingRequest: Request?
+    @Published var favoriteTrack: Track?
+
+    func add(_ track: Track, platform: MusicPlatform, accountID: String) async {
+        let perform: @MainActor (Track) async -> Void = { chosen in
+            do {
+                try await OtherAccountPlaylistsModel.addFavorite(track: chosen, platform: platform, accountID: accountID)
+                ToastCenter.shared.show("已收藏到\(platform.displayName)")
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription)
+            }
+        }
+        switch await CrossPlatformTrackMatcher.match(track: track, targetPlatform: platform) {
+        case .samePlatform(let item), .unique(let item): await perform(item)
+        case .multiple(let options):
+            pendingRequest = Request(original: track, targetPlatform: platform, candidates: options, onSelect: perform)
+        case .noCopyright: ToastCenter.shared.show("\(platform.displayName)暂无该歌曲版权")
+        case .notFound: ToastCenter.shared.show("未找到匹配歌曲")
+        case .searchFailed: ToastCenter.shared.show("匹配请求失败，请稍后重试")
+        }
+    }
+
+    /// Cancels a like in another account. When a platform has several liked
+    /// versions of the same song, reuse the candidate sheet to pick the exact
+    /// entry to remove instead of guessing.
+    func remove(_ track: Track, platform: MusicPlatform, accountID: String, likedCandidates: [Track]? = nil) async {
+        let perform: @MainActor (Track) async -> Void = { chosen in
+            do {
+                try await OtherAccountPlaylistsModel.removeFavorite(
+                    track: chosen, platform: platform, accountID: accountID
+                )
+                ToastCenter.shared.show("已取消在\(platform.displayName)的收藏")
+            } catch {
+                ToastCenter.shared.show(error.localizedDescription)
+            }
+        }
+        guard let likedCandidates else {
+            await perform(track)
+            return
+        }
+        if likedCandidates.count == 1 {
+            await perform(likedCandidates[0])
+        } else if !likedCandidates.isEmpty {
+            pendingRequest = Request(original: track, targetPlatform: platform,
+                                     candidates: likedCandidates, isRemoval: true, onSelect: perform)
+        }
+    }
 }
 
 struct CrossPlatformCandidatePickerView: View {
     let originalTitle: String
     let targetPlatform: MusicPlatform
     let candidates: [Track]
+    var isRemoval = false
     let onSelect: (Track) -> Void
     let onCancel: () -> Void
 
@@ -162,7 +210,9 @@ struct CrossPlatformCandidatePickerView: View {
                         .buttonStyle(.plain)
                     }
                 } header: {
-                    Text("在\(targetPlatform.shortBadge)找到多个《\(originalTitle)》候选版本，请选择：")
+                    Text(isRemoval
+                         ? "\(targetPlatform.shortBadge)收藏中有多个《\(originalTitle)》版本，请选择要取消的版本："
+                         : "在\(targetPlatform.shortBadge)找到多个《\(originalTitle)》候选版本，请选择：")
                 }
             }
             .navigationTitle("选择匹配歌曲")

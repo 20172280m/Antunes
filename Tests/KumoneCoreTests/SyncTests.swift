@@ -128,7 +128,7 @@ struct SyncTests {
         let connection = UUID()
         let bookmark = try await repository.connect(to: root, connectionID: connection)
         await repository.disconnect(connectionID: connection)
-        let folder = root.appendingPathComponent("Kumone")
+        let folder = root.appendingPathComponent("Antunes")
         var saved = bookmark
         switch failure {
         case "invalid-bookmark": saved = Data("invalid bookmark".utf8)
@@ -147,7 +147,7 @@ struct SyncTests {
         await service.connect(to: replacement)
         #expect(service.connected && service.enabled && service.errorMessage == nil)
         #expect(defaults.data(forKey: "sync.directoryBookmark") != saved)
-        #expect(FileManager.default.fileExists(atPath: replacement.appendingPathComponent("Kumone/repository.json").path))
+        #expect(FileManager.default.fileExists(atPath: replacement.appendingPathComponent("Antunes/repository.json").path))
         await service.disable()
     }
 
@@ -177,7 +177,7 @@ struct SyncTests {
         await service.connect(to: root)
         #expect(service.sessions.count == 1 && service.logins.count == 1)
         let bookmark = defaults.data(forKey: "sync.directoryBookmark")
-        let folder = root.appendingPathComponent("Kumone")
+        let folder = root.appendingPathComponent("Antunes")
         try FileManager.default.removeItem(at: folder)
         if replacedWithFile { try Data("not a directory".utf8).write(to: folder) }
         await service.synchronizeNow()
@@ -1069,14 +1069,14 @@ struct SyncTests {
         let record = SyncRecord(revision: .init(counter: 5, deviceID: UUID()), deviceName: "Mac", payload: SyncedPreferences())
         try await repository.write(record, domain: .preferences, connectionID: firstConnection)
         await repository.disconnect(connectionID: firstConnection)
-        let original = root.appendingPathComponent("Kumone")
+        let original = root.appendingPathComponent("Antunes")
         let renamed = root.appendingPathComponent("Renamed")
         try FileManager.default.moveItem(at: original, to: renamed)
         let connection = UUID()
         _ = try await repository.connect(to: renamed, connectionID: connection)
         let records = try await repository.read(.preferences, as: SyncedPreferences.self, connectionID: connection)
         #expect(records.map(\.id) == [record.id])
-        #expect(!FileManager.default.fileExists(atPath: renamed.appendingPathComponent("Kumone").path))
+        #expect(!FileManager.default.fileExists(atPath: renamed.appendingPathComponent("Antunes").path))
 
         let file = renamed.appendingPathComponent("Devices").appendingPathComponent(record.id.uuidString)
             .appendingPathComponent("preferences.json")
@@ -1090,6 +1090,26 @@ struct SyncTests {
             try await repository.read(.preferences, as: SyncedPreferences.self, connectionID: connection)
         }
         #expect(try Data(contentsOf: file) == newer)
+        await repository.disconnect(connectionID: connection)
+    }
+
+    @Test func legacyNamedSyncFolderIsRenamedWithoutLosingData() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent("antunes-sync-folder-rename-\(UUID())")
+        let legacy = parent.appendingPathComponent("Kumone", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try Data(#"{"application":"Kumone","schemaVersion":1}"#.utf8)
+            .write(to: legacy.appendingPathComponent("repository.json"), options: .atomic)
+        try Data("existing-device".utf8)
+            .write(to: legacy.appendingPathComponent("marker.txt"), options: .atomic)
+
+        let repository = SyncRepository()
+        let connection = UUID()
+        _ = try await repository.connect(to: parent, connectionID: connection)
+        let renamed = parent.appendingPathComponent("Antunes", isDirectory: true)
+        #expect(!FileManager.default.fileExists(atPath: legacy.path))
+        #expect(FileManager.default.fileExists(atPath: renamed.appendingPathComponent("repository.json").path))
+        #expect(try Data(contentsOf: renamed.appendingPathComponent("marker.txt")) == Data("existing-device".utf8))
         await repository.disconnect(connectionID: connection)
     }
 }

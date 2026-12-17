@@ -200,6 +200,7 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
 .avatar-button .avatar-button-icon svg{width:26px;height:26px;color:var(--ink)}
 /* 板块排序手柄 */
 .section-row{gap:8px}
+[data-section-group] .list-row.section-row{padding-block:3px;min-height:50px}
 /* 「我的」锁住时（其它板块还开着）整行变淡，开关不可点。 */
 .section-row.is-locked .section-label span{opacity:.45}
 .section-row.is-locked input.toggle{opacity:.4}
@@ -1713,3 +1714,13 @@ html[data-libwall=on]:not([data-libwall-all=on]) #page[data-route=library]{
 .hot-word{font-size:.9375rem;font-weight:500;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hot-artist{font-size:.75rem;color:var(--secondary);line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hot-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding:36px 20px;color:var(--secondary);font-size:.875rem}
+
+/* 竖屏经典歌单：右上角在搜索左侧放操作按钮显示开关；左右等宽，标题保持居中。 */
+.playlist-nav-leading,.playlist-nav-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.playlist-nav-leading{width:96px;justify-content:flex-start}
+.playlist-nav-actions{width:96px;justify-content:flex-end}
+.playlist-action-setting small{display:block;margin-top:2px;color:var(--secondary);line-height:1.35}
+@media (orientation:landscape){
+  .playlist-nav-actions .playlist-action-display{display:none}
+  .playlist-nav-leading,.playlist-nav-actions{width:44px}
+}

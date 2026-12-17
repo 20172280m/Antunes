@@ -856,7 +856,8 @@ struct SearchView: View {
     private func qqPlaylistCards(_ items: some Collection<QQMusicAuth.PlaylistSummary>) -> some View {
         ForEach(Array(items)) { item in
             NavigationLink {
-                QQPlaylistDetailView(playlist: item)
+                // 搜索结果来自公开目录，详情按只读方式读取，不作为当前账号的私人歌单缓存。
+                QQPlaylistDetailView(playlist: item, publicRead: true)
             } label: {
                 CoverCardBody(
                     coverURL: URL(string: item.coverURL),
@@ -915,7 +916,7 @@ struct SearchView: View {
         ForEach(Array(items)) { item in
             NavigationLink {
                 switch item {
-                case .qq(let q): QQPlaylistDetailView(playlist: q)
+                case .qq(let q): QQPlaylistDetailView(playlist: q, publicRead: true)
                 case .standard(let s, _): PlaylistDetailView(playlistID: s.id)
                 }
             } label: {

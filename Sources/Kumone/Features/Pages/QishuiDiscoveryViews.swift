@@ -19,10 +19,6 @@ enum ExtraHomeSectionKey {
     static let bodianThemePlaylists = "bodianThemePlaylists"
 }
 
-private func isSectionVisible(_ key: String, hiddenRaw: String) -> Bool {
-    !hiddenRaw.split(separator: ",").contains(Substring(key))
-}
-
 /// 探索页各分类货架的内存缓存（按账号 scope + 平台 + 分类隔离）。
 /// 避免 `LazyVStack` 滚出视口回收子视图后，滑回来重复触发 `.task` 重新拉取导致闪烁/刷新。
 @MainActor
@@ -171,7 +167,6 @@ struct QishuiHomeView: View {
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var model = QishuiHomeViewModel.shared
-    @AppStorage(HomeFeed.hiddenSectionsKey) private var hiddenHomeSections = ""
     /// 当前平台自己的推荐页也用同一个可折叠标题。
     @State private var feedCollapsed = false
     @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
@@ -179,9 +174,8 @@ struct QishuiHomeView: View {
     /// 只有还开着别的平台时，才需要给自己的推荐页加标题来区分。
     private var showsMultiPlatformFeed: Bool { HomeFeedBlock.enabled(homeFeedBlocks).count > 1 }
 
-    private func shows(_ key: String) -> Bool {
-        isSectionVisible(key, hiddenRaw: hiddenHomeSections)
-    }
+    // 推荐页板块不再提供管理开关，固定全部展示。
+    private func shows(_ key: String) -> Bool { true }
 
     /// 内嵌成「多平台推荐」板块时，以汽水音乐自己的身份拉首页数据。
     @MainActor private func asSelf<T>(_ body: () async throws -> T) async rethrows -> T {
@@ -410,7 +404,6 @@ struct KugouHomeView: View {
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var model = KugouHomeViewModel.shared
-    @AppStorage(HomeFeed.hiddenSectionsKey) private var hiddenHomeSections = ""
     /// 当前平台自己的推荐页也用同一个可折叠标题。
     @State private var feedCollapsed = false
     @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
@@ -418,9 +411,7 @@ struct KugouHomeView: View {
     /// 只有还开着别的平台时，才需要给自己的推荐页加标题来区分。
     private var showsMultiPlatformFeed: Bool { HomeFeedBlock.enabled(homeFeedBlocks).count > 1 }
 
-    private func shows(_ key: String) -> Bool {
-        isSectionVisible(key, hiddenRaw: hiddenHomeSections)
-    }
+    private func shows(_ key: String) -> Bool { true }
 
     /// 内嵌成「多平台推荐」板块时，以酷狗音乐自己的身份拉首页数据。
     @MainActor private func asSelf<T>(_ body: () async throws -> T) async rethrows -> T {
@@ -685,7 +676,6 @@ struct BodianHomeView: View {
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var model = BodianHomeViewModel.shared
-    @AppStorage(HomeFeed.hiddenSectionsKey) private var hiddenHomeSections = ""
     /// 当前平台自己的推荐页也用同一个可折叠标题。
     @State private var feedCollapsed = false
     @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
@@ -693,9 +683,7 @@ struct BodianHomeView: View {
     /// 只有还开着别的平台时，才需要给自己的推荐页加标题来区分。
     private var showsMultiPlatformFeed: Bool { HomeFeedBlock.enabled(homeFeedBlocks).count > 1 }
 
-    private func shows(_ key: String) -> Bool {
-        isSectionVisible(key, hiddenRaw: hiddenHomeSections)
-    }
+    private func shows(_ key: String) -> Bool { true }
 
     /// 内嵌成「多平台推荐」板块时，以波点音乐自己的身份拉首页数据。
     @MainActor private func asSelf<T>(_ body: () async throws -> T) async rethrows -> T {

@@ -31,9 +31,16 @@ final class QQMusicCatalog {
     static JSONObject normalizeQQSong(JSONObject s, int fallbackIndex) throws JSONException {
         String mid = s.optString("mid", s.optString("songmid", "")).trim();
         JSONObject fileObj = s.optJSONObject("file");
-        String mediaMid = fileObj != null ? fileObj.optString("media_mid", "") : "";
-        if (mediaMid.isEmpty()) mediaMid = s.optString("strMediaMid", mid);
-        if (mediaMid.isEmpty()) mediaMid = mid;
+        String mediaMid = mid;
+        for (JSONObject fields : new JSONObject[]{fileObj, s}) {
+            if (fields == null) continue;
+            for (String key : new String[]{"media_mid", "mediaMid", "strMediaMid"}) {
+                if (fields.isNull(key)) continue;
+                String value = fields.optString(key, "").trim();
+                if (!value.isEmpty() && !value.equals(mid)) { mediaMid = value; break; }
+            }
+            if (!mediaMid.equals(mid)) break;
+        }
         long id = s.optLong("id", s.optLong("songid", 0L));
         if (id <= 0) id = Math.abs((long) mid.hashCode()) + 1_000_000_000L;
         String name = s.optString("name", s.optString("songname", "未知歌曲"));

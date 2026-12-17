@@ -3,7 +3,6 @@ import SwiftUI
 struct QQHomeView: View {
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var qqAuth = QQMusicAuth.shared
-    @AppStorage(HomeFeed.hiddenSectionsKey) private var hiddenHomeSections = ""
     private let player = PlayerService.shared
 
     @State private var playlists: [QQMusicAuth.PlaylistSummary]
@@ -32,9 +31,8 @@ struct QQHomeView: View {
         _loadedHomeUin = State(initialValue: QQMusicAuth.shared.homeAccountUin)
     }
 
-    private func showsHomeSection(_ key: String) -> Bool {
-        !hiddenHomeSections.split(separator: ",").contains(Substring(key))
-    }
+    // 推荐页板块不再提供管理开关，固定全部展示。
+    private func showsHomeSection(_ key: String) -> Bool { true }
 
     private enum QQHomeColumn { case all, left, right }
 

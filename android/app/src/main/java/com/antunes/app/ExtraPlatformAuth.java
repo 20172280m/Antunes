@@ -1400,6 +1400,9 @@ final class ExtraPlatformAuth {
             }
         }
         if (match == null) throw new IOException("该平台账号未登录或凭证已失效");
+        if (playlist != null && playlist.optBoolean("favoriteTarget")) {
+            playlist = likedPlaylistForRecord(match);
+        }
         return playlistTracksForRecord(match, playlist, tracks, adding);
     }
 

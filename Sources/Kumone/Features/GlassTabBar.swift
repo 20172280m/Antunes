@@ -8,6 +8,18 @@ import UIKit
 ///   使原生胶囊 1:1 精确贴合 Antunes 原有的 `navTargetWidth × 64` 槽位；
 /// • iOS < 26 回退到自定义磨砂胶囊实现。
 struct GlassTabBar: View {
+    static let radioImage = UIGraphicsImageRenderer(size: CGSize(width: 23, height: 23)).image { renderer in
+        let c = renderer.cgContext
+        c.fillEllipse(in: CGRect(x: 0, y: 0, width: 23, height: 23))
+        c.setBlendMode(.clear)
+        c.setLineWidth(1.55)
+        c.setLineCap(.round)
+        for radius: CGFloat in [4, 7, 10] {
+            c.addArc(center: CGPoint(x: 6.5, y: 11.5), radius: radius, startAngle: -0.66, endAngle: 0.66, clockwise: false)
+            c.strokePath()
+        }
+    }.withRenderingMode(.alwaysTemplate)
+
     struct Item: Identifiable {
         let tab: IOSTab
         let title: LocalizedStringKey
@@ -260,6 +272,7 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
         private var configuredTabs: [IOSTab] = []
         private var configuredShowsLabels: Bool?
         private var configuredAccentHex: String = ""
+        private var configuredIcons: [String] = []
         private static var iconCache: [String: UIImage] = [:]
 
         init(parent: NativeGlassTabBarRepresentable) {
@@ -274,10 +287,12 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
 
             let nextTabs = parent.items.map(\.tab)
             let accentHex = parent.accentColor.description
-            let needsRebuild = configuredTabs != nextTabs || configuredShowsLabels != parent.showsLabels
+            let icons = parent.items.map(\.icon)
+            let needsRebuild = configuredTabs != nextTabs || configuredIcons != icons || configuredShowsLabels != parent.showsLabels
 
             if needsRebuild {
                 configuredTabs = nextTabs
+                configuredIcons = icons
                 configuredShowsLabels = parent.showsLabels
                 configuredAccentHex = accentHex
 
@@ -304,9 +319,9 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
         private func makeTabBarItem(item: GlassTabBar.Item, showsLabels: Bool) -> UITabBarItem {
             let labelText = Self.title(for: item.tab)
             if showsLabels {
-                let normalImage = UIImage(systemName: item.icon)
+                let normalImage = item.icon == "dot.radiowaves.right" ? Self.radioIcon : UIImage(systemName: item.icon)
                 let filledName = Self.filledSymbol(for: item.icon)
-                let selectedImage = UIImage(systemName: filledName) ?? normalImage
+                let selectedImage = item.icon == "dot.radiowaves.right" ? normalImage : (UIImage(systemName: filledName) ?? normalImage)
                 let tabItem = UITabBarItem(title: labelText, image: normalImage, selectedImage: selectedImage)
                 tabItem.accessibilityLabel = labelText
                 tabItem.accessibilityIdentifier = "section-tab-\(item.tab.rawValue)"
@@ -344,10 +359,12 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
             }
         }
 
+        private static var radioIcon: UIImage { GlassTabBar.radioImage }
+
         private static func renderedIconOnlyArtwork(symbol: String, pointSize: CGFloat) -> UIImage? {
             let key = "\(symbol)_\(Int(pointSize))"
             if let cached = iconCache[key] { return cached }
-            let glyph = Image(systemName: symbol)
+            let glyph = (symbol == "dot.radiowaves.right" ? Image(uiImage: Self.radioIcon) : Image(systemName: symbol))
                 .font(.system(size: pointSize, weight: .semibold))
                 .foregroundStyle(.black)
             let renderer = ImageRenderer(content: glyph)
@@ -416,12 +433,18 @@ private struct LegacyGlassTabBar: View {
                     .fill(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.085))
                     .frame(width: max(cellW - 8, 44), height: contentHeight)
                     .position(x: pillX, y: geo.size.height / 2)
+                    // 只给旧版底栏自己的选中胶囊做弹簧动画。不要把 selection
+                    // 的写入包进 withAnimation：那会把同一个 transaction 传给
+                    // 各板块的 NavigationStack，低版本在淡出大标题时会连带做
+                    // 垂直布局动画，旧标题下移约 6pt，和新标题上下错位。
+                    // 板块本身的左右平移由 IOSMainWindow.page 的显式动画负责。
+                    .animation(isDragging ? nil : settle, value: pillX)
                     .allowsHitTesting(false)
 
                 HStack(spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { offset, item in
                         VStack(spacing: showsLabels ? 3 : 0) {
-                            Image(systemName: item.icon)
+                            (item.icon == "dot.radiowaves.right" ? Image(uiImage: GlassTabBar.radioImage) : Image(systemName: item.icon))
                                 .font(.system(size: 23, weight: .semibold))
                                 .symbolVariant(offset == litIndex ? .fill : .none)
                             if showsLabels {
@@ -438,10 +461,11 @@ private struct LegacyGlassTabBar: View {
                         .accessibilityAddTraits(item.tab == selection ? .isSelected : [])
                         .accessibilityAction {
                             if item.tab == selection { onReselect(item.tab) }
-                            else { withAnimation(settle) { selection = item.tab } }
+                            else { selection = item.tab }
                         }
                     }
                 }
+                .animation(isDragging ? nil : settle, value: litIndex)
             }
             .contentShape(Rectangle())
             .highPriorityGesture(
@@ -455,11 +479,12 @@ private struct LegacyGlassTabBar: View {
                         let idx = min(max(Int(value.location.x / cellW), 0), count - 1)
                         let tab = items[idx].tab
                         if isDragging {
-                            withAnimation(settle) { selection = tab; dragX = nil }
+                            selection = tab
+                            dragX = nil
                         } else if tab == selection {
                             onReselect(tab)
                         } else {
-                            withAnimation(settle) { selection = tab }
+                            selection = tab
                         }
                         isDragging = false
                     }

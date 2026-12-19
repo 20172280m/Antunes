@@ -81,13 +81,13 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 ### 两种播放器风格
 
-<p>常规播放器与 Apple Music 风格播放器，封面、歌词、进度与底部功能按钮各有性格。</p>
+<p>默认播放器与 Apple Music 风格播放器，封面、歌词、进度与底部功能按钮各有性格。</p>
 
 <table>
   <tr>
     <td align="center" valign="top" width="25%">
-      <a href="docs/screenshots/09-player-classic-cover.jpg"><img src="docs/screenshots/09-player-classic-cover.jpg" width="180" alt="常规播放器封面页"></a><br>
-      <sub>常规播放器 · 封面</sub>
+      <a href="docs/screenshots/09-player-classic-cover.jpg"><img src="docs/screenshots/09-player-classic-cover.jpg" width="180" alt="Apple Music 风格播放器封面页"></a><br>
+      <sub>Apple Music 风格 · 封面</sub>
     </td>
     <td align="center" valign="top" width="25%">
       <a href="docs/screenshots/10-player-apple-music-lyrics.jpg"><img src="docs/screenshots/10-player-apple-music-lyrics.jpg" width="180" alt="Apple Music 风格播放器歌词页"></a><br>
@@ -98,8 +98,8 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
       <sub>歌词页 · 自定义字体</sub>
     </td>
     <td align="center" valign="top" width="25%">
-      <a href="docs/screenshots/12-player-cover-lyrics.jpg"><img src="docs/screenshots/12-player-cover-lyrics.jpg" width="180" alt="常规播放器封面与歌词同屏"></a><br>
-      <sub>封面与歌词 · 同屏</sub>
+      <a href="docs/screenshots/12-player-cover-lyrics.jpg"><img src="docs/screenshots/12-player-cover-lyrics.jpg" width="180" alt="默认播放器封面与歌词同屏"></a><br>
+      <sub>默认播放器 · 封面与歌词同屏</sub>
     </td>
   </tr>
 </table>

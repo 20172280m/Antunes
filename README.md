@@ -33,29 +33,29 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" valign="top" width="33%">
       <a href="docs/screenshots/01-bottom-pill-with-labels.jpg"><img src="docs/screenshots/01-bottom-pill-with-labels.jpg" width="240" alt="胶囊迷你播放器与带文字底栏"></a><br>
       <sub>胶囊播放器 · 文字底栏</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" valign="top" width="33%">
       <a href="docs/screenshots/02-bottom-miniplayer-lyrics.jpg"><img src="docs/screenshots/02-bottom-miniplayer-lyrics.jpg" width="240" alt="极简双胶囊底栏，含歌词与头像"></a><br>
       <sub>极简双胶囊 · 歌词与头像</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" valign="top" width="33%">
       <a href="docs/screenshots/03-bottom-minimal-three.jpg"><img src="docs/screenshots/03-bottom-minimal-three.jpg" width="240" alt="圆形首页按钮、胶囊迷你播放器与圆形头像"></a><br>
       <sub>圆形常用入口 · 轻量布局</sub>
     </td>
   </tr>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" valign="top" width="33%">
       <a href="docs/screenshots/04-bottom-labeled-tabs.jpg"><img src="docs/screenshots/04-bottom-labeled-tabs.jpg" width="240" alt="胶囊迷你播放器与图标文字底栏"></a><br>
       <sub>图标文字底栏 · 一眼直达</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" valign="top" width="33%">
       <a href="docs/screenshots/05-account-switcher.jpg"><img src="docs/screenshots/05-account-switcher.jpg" width="240" alt="底栏头像唤出的账号切换浮层"></a><br>
       <sub>底栏头像 · 账号快捷切换</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" valign="top" width="33%">
       <a href="docs/screenshots/06-bottom-vertical-dock.jpg"><img src="docs/screenshots/06-bottom-vertical-dock.jpg" width="240" alt="右侧竖排底栏与底部迷你播放器"></a><br>
       <sub>竖式底栏 · 横竖都顺手</sub>
     </td>
@@ -68,11 +68,11 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/07-favorites-account-picker.jpg"><img src="docs/screenshots/07-favorites-account-picker.jpg" width="250" alt="全平台收藏歌单的账号筛选面板"></a><br>
       <sub>按账号查看收藏</sub>
     </td>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/08-favorites-all-accounts.jpg"><img src="docs/screenshots/08-favorites-all-accounts.jpg" width="250" alt="全平台收藏歌单列表页"></a><br>
       <sub>全部账号 · 统一管理</sub>
     </td>
@@ -85,19 +85,19 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" width="25%">
+    <td align="center" valign="top" width="25%">
       <a href="docs/screenshots/09-player-classic-cover.jpg"><img src="docs/screenshots/09-player-classic-cover.jpg" width="180" alt="常规播放器封面页"></a><br>
       <sub>常规播放器 · 封面</sub>
     </td>
-    <td align="center" width="25%">
+    <td align="center" valign="top" width="25%">
       <a href="docs/screenshots/10-player-apple-music-lyrics.jpg"><img src="docs/screenshots/10-player-apple-music-lyrics.jpg" width="180" alt="Apple Music 风格播放器歌词页"></a><br>
       <sub>Apple Music 风格 · 歌词</sub>
     </td>
-    <td align="center" width="25%">
+    <td align="center" valign="top" width="25%">
       <a href="docs/screenshots/11-player-lyrics-font.jpg"><img src="docs/screenshots/11-player-lyrics-font.jpg" width="180" alt="常规播放器歌词页与自定义字体"></a><br>
       <sub>歌词页 · 自定义字体</sub>
     </td>
-    <td align="center" width="25%">
+    <td align="center" valign="top" width="25%">
       <a href="docs/screenshots/12-player-cover-lyrics.jpg"><img src="docs/screenshots/12-player-cover-lyrics.jpg" width="180" alt="常规播放器封面与歌词同屏"></a><br>
       <sub>封面与歌词 · 同屏</sub>
     </td>
@@ -113,11 +113,11 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/13-lyrics-display-settings.jpg"><img src="docs/screenshots/13-lyrics-display-settings.jpg" width="230" alt="歌词显示设置面板"></a><br>
       <sub>歌词样式 · 随手可调</sub>
     </td>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/15-lyrics-source-menu.jpg"><img src="docs/screenshots/15-lyrics-source-menu.jpg" width="230" alt="更多菜单与歌词来源切换"></a><br>
       <sub>歌词来源 · 单曲指定</sub>
     </td>
@@ -128,15 +128,15 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" valign="top" width="33%">
       <a href="docs/screenshots/18-recommend.jpg"><img src="docs/screenshots/18-recommend.jpg" width="210" alt="推荐页"></a><br>
       <sub>推荐</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" valign="top" width="33%">
       <a href="docs/screenshots/17-featured.jpg"><img src="docs/screenshots/17-featured.jpg" width="210" alt="精选页"></a><br>
       <sub>精选</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" valign="top" width="33%">
       <a href="docs/screenshots/16-comments-panel.jpg"><img src="docs/screenshots/16-comments-panel.jpg" width="210" alt="跨平台评论区"></a><br>
       <sub>评论区 · 跨平台串门</sub>
     </td>
@@ -149,21 +149,21 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/19-home-playlist-display-settings.jpg"><img src="docs/screenshots/19-home-playlist-display-settings.jpg" width="300" alt="主页歌单展示设置"></a><br>
       <sub>主页歌单展示</sub>
     </td>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/20-my-music-sections-settings.jpg"><img src="docs/screenshots/20-my-music-sections-settings.jpg" width="300" alt="我的音乐板块自定义"></a><br>
       <sub>我的音乐板块</sub>
     </td>
   </tr>
   <tr>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/21-recommend-page-sections-settings.jpg"><img src="docs/screenshots/21-recommend-page-sections-settings.jpg" width="300" alt="推荐页板块设置"></a><br>
       <sub>推荐页板块与分组方式</sub>
     </td>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/22-bottom-bar-management-settings.jpg"><img src="docs/screenshots/22-bottom-bar-management-settings.jpg" width="300" alt="底栏管理与图标粗细设置"></a><br>
       <sub>底栏管理与图标粗细</sub>
     </td>
@@ -176,19 +176,19 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" width="25%">
+    <td align="center" valign="top" width="25%">
       <a href="docs/screenshots/23-lyrics-style-customization.jpg"><img src="docs/screenshots/23-lyrics-style-customization.jpg" width="185" alt="歌词字体与字号自定义"></a><br>
       <sub>歌词字体 · 字号自定义</sub>
     </td>
-    <td align="center" width="25%">
+    <td align="center" valign="top" width="25%">
       <a href="docs/screenshots/24-lock-screen-lyrics-cover.jpg"><img src="docs/screenshots/24-lock-screen-lyrics-cover.jpg" width="185" alt="锁屏动态歌词与迷你控制栏"></a><br>
       <sub>锁屏 · 动态歌词与控制</sub>
     </td>
-    <td align="center" width="25%">
+    <td align="center" valign="top" width="25%">
       <a href="docs/screenshots/25-lock-screen-full-cover.jpg"><img src="docs/screenshots/25-lock-screen-full-cover.jpg" width="185" alt="锁屏全屏封面"></a><br>
       <sub>锁屏 · 全屏封面</sub>
     </td>
-    <td align="center" width="25%">
+    <td align="center" valign="top" width="25%">
       <a href="docs/screenshots/26-player-dynamic-cover.jpg"><img src="docs/screenshots/26-player-dynamic-cover.jpg" width="185" alt="播放器动态封面"></a><br>
       <sub>播放器 · 动态封面</sub>
     </td>
@@ -201,33 +201,32 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/30-playlist-portrait-classic.jpg"><img src="docs/screenshots/30-playlist-portrait-classic.jpg" width="230" alt="竖屏歌单经典风格"></a><br>
       <sub>竖屏 · 经典</sub>
     </td>
-    <td align="center" width="50%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/31-playlist-portrait-gradient.jpg"><img src="docs/screenshots/31-playlist-portrait-gradient.jpg" width="230" alt="竖屏歌单渐变风格"></a><br>
       <sub>竖屏 · 渐变</sub>
     </td>
   </tr>
 </table>
 
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <a href="docs/screenshots/28-playlist-landscape-classic.jpg"><img src="docs/screenshots/28-playlist-landscape-classic.jpg" width="250" alt="横屏歌单经典风格"></a><br>
-      <sub>横屏 · 经典</sub>
-    </td>
-    <td align="center" width="33%">
-      <a href="docs/screenshots/27-playlist-landscape-flow.jpg"><img src="docs/screenshots/27-playlist-landscape-flow.jpg" width="250" alt="横屏歌单流光风格"></a><br>
-      <sub>横屏 · 流光</sub>
-    </td>
-    <td align="center" width="33%">
-      <a href="docs/screenshots/29-playlist-landscape-cover-flow.jpg"><img src="docs/screenshots/29-playlist-landscape-cover-flow.jpg" width="250" alt="横屏歌单 Cover Flow 风格"></a><br>
-      <sub>横屏 · Cover Flow</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <a href="docs/screenshots/28-playlist-landscape-classic.jpg"><img src="docs/screenshots/28-playlist-landscape-classic.jpg" width="660" alt="横屏歌单经典风格"></a><br>
+  <sub>横屏 · 经典</sub>
+</p>
+
+<p align="center">
+  <a href="docs/screenshots/27-playlist-landscape-flow.jpg"><img src="docs/screenshots/27-playlist-landscape-flow.jpg" width="660" alt="横屏歌单流光风格"></a><br>
+  <sub>横屏 · 流光</sub>
+</p>
+
+<p align="center">
+  <a href="docs/screenshots/29-playlist-landscape-cover-flow.jpg"><img src="docs/screenshots/29-playlist-landscape-cover-flow.jpg" width="660" alt="横屏歌单 Cover Flow 风格"></a><br>
+  <sub>横屏 · Cover Flow</sub>
+</p>
+
 
 ## 亮点
 
@@ -384,8 +383,8 @@ Antunes 开源免费。如果它对你有帮助，欢迎自愿捐赠，支持后
 
 <table>
 <tr>
-<td align="center"><img src="docs/wechat-pay.svg" width="220" alt="微信收款码" /><br /><b>微信</b></td>
-<td align="center"><img src="docs/alipay.svg" width="220" alt="支付宝收款码" /><br /><b>支付宝</b></td>
+<td align="center" valign="top"><img src="docs/wechat-pay.svg" width="220" alt="微信收款码" /><br /><b>微信</b></td>
+<td align="center" valign="top"><img src="docs/alipay.svg" width="220" alt="支付宝收款码" /><br /><b>支付宝</b></td>
 </tr>
 </table>
 

@@ -143,6 +143,92 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
   </tr>
 </table>
 
+### 高度自由化：界面自定义
+
+<p>主页、推荐页、底栏和「我的」音乐板块都能按自己的习惯开关与排序。</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/19-home-playlist-display-settings.jpg"><img src="docs/screenshots/19-home-playlist-display-settings.jpg" width="300" alt="主页歌单展示设置"></a><br>
+      <sub>主页歌单展示</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/20-my-music-sections-settings.jpg"><img src="docs/screenshots/20-my-music-sections-settings.jpg" width="300" alt="我的音乐板块自定义"></a><br>
+      <sub>我的音乐板块</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/21-recommend-page-sections-settings.jpg"><img src="docs/screenshots/21-recommend-page-sections-settings.jpg" width="300" alt="推荐页板块设置"></a><br>
+      <sub>推荐页板块与分组方式</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/22-bottom-bar-management-settings.jpg"><img src="docs/screenshots/22-bottom-bar-management-settings.jpg" width="300" alt="底栏管理与图标粗细设置"></a><br>
+      <sub>底栏管理与图标粗细</sub>
+    </td>
+  </tr>
+</table>
+
+### 播放器字体、动态封面与锁屏封面
+
+<p>歌词字体和字号随手可调；动态封面与锁屏全屏封面让播放器从点亮屏幕起就进入状态。</p>
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <a href="docs/screenshots/23-lyrics-style-customization.jpg"><img src="docs/screenshots/23-lyrics-style-customization.jpg" width="185" alt="歌词字体与字号自定义"></a><br>
+      <sub>歌词字体 · 字号自定义</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="docs/screenshots/24-lock-screen-lyrics-cover.jpg"><img src="docs/screenshots/24-lock-screen-lyrics-cover.jpg" width="185" alt="锁屏动态歌词与迷你控制栏"></a><br>
+      <sub>锁屏 · 动态歌词与控制</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="docs/screenshots/25-lock-screen-full-cover.jpg"><img src="docs/screenshots/25-lock-screen-full-cover.jpg" width="185" alt="锁屏全屏封面"></a><br>
+      <sub>锁屏 · 全屏封面</sub>
+    </td>
+    <td align="center" width="25%">
+      <a href="docs/screenshots/26-player-dynamic-cover.jpg"><img src="docs/screenshots/26-player-dynamic-cover.jpg" width="185" alt="播放器动态封面"></a><br>
+      <sub>播放器 · 动态封面</sub>
+    </td>
+  </tr>
+</table>
+
+### 歌单界面：竖屏与横屏多风格
+
+<p>竖屏支持经典与渐变风格，横屏支持经典、流光与 Cover Flow 三种展示。</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/30-playlist-portrait-classic.jpg"><img src="docs/screenshots/30-playlist-portrait-classic.jpg" width="230" alt="竖屏歌单经典风格"></a><br>
+      <sub>竖屏 · 经典</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/screenshots/31-playlist-portrait-gradient.jpg"><img src="docs/screenshots/31-playlist-portrait-gradient.jpg" width="230" alt="竖屏歌单渐变风格"></a><br>
+      <sub>竖屏 · 渐变</sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <a href="docs/screenshots/28-playlist-landscape-classic.jpg"><img src="docs/screenshots/28-playlist-landscape-classic.jpg" width="250" alt="横屏歌单经典风格"></a><br>
+      <sub>横屏 · 经典</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="docs/screenshots/27-playlist-landscape-flow.jpg"><img src="docs/screenshots/27-playlist-landscape-flow.jpg" width="250" alt="横屏歌单流光风格"></a><br>
+      <sub>横屏 · 流光</sub>
+    </td>
+    <td align="center" width="33%">
+      <a href="docs/screenshots/29-playlist-landscape-cover-flow.jpg"><img src="docs/screenshots/29-playlist-landscape-cover-flow.jpg" width="250" alt="横屏歌单 Cover Flow 风格"></a><br>
+      <sub>横屏 · Cover Flow</sub>
+    </td>
+  </tr>
+</table>
+
 ## 亮点
 
 - **隐患先修干净**：跨平台收藏不再误配歌曲，多个候选手动选，红心状态跨平台同步；付费、无版权与搜索失败分开提示；本地聚合歌单如实反馈保存结果，iCloud 歌单合并保留多设备独立增删记录；Android 补齐汽水音乐安全验证解析，iOS 聚合搜索按时超时；双端更新安装包强制执行 SHA-256 校验。

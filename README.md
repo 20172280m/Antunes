@@ -34,30 +34,30 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 <table>
   <tr>
     <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/01-bottom-pill-with-labels.jpg"><img src="docs/screenshots/01-bottom-pill-with-labels.jpg" width="240" alt="胶囊迷你播放器与带文字底栏"></a><br>
-      <sub>胶囊播放器 · 文字底栏</sub>
+      <a href="docs/screenshots/01-bottom-pill-with-labels.jpg"><img src="docs/screenshots/01-bottom-pill-with-labels.jpg" width="240" alt="仅板块底栏"></a><br>
+      <sub>仅板块底栏</sub>
     </td>
     <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/02-bottom-miniplayer-lyrics.jpg"><img src="docs/screenshots/02-bottom-miniplayer-lyrics.jpg" width="240" alt="极简双胶囊底栏，含歌词与头像"></a><br>
-      <sub>极简双胶囊 · 歌词与头像</sub>
+      <a href="docs/screenshots/02-bottom-miniplayer-lyrics.jpg"><img src="docs/screenshots/02-bottom-miniplayer-lyrics.jpg" width="240" alt="歌词底栏"></a><br>
+      <sub>歌词底栏</sub>
     </td>
     <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/03-bottom-minimal-three.jpg"><img src="docs/screenshots/03-bottom-minimal-three.jpg" width="240" alt="圆形首页按钮、胶囊迷你播放器与圆形头像"></a><br>
-      <sub>圆形常用入口 · 轻量布局</sub>
+      <a href="docs/screenshots/03-bottom-minimal-three.jpg"><img src="docs/screenshots/03-bottom-minimal-three.jpg" width="240" alt="Safari 底栏 · 极简"></a><br>
+      <sub>Safari 底栏 · 极简</sub>
     </td>
   </tr>
   <tr>
     <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/04-bottom-labeled-tabs.jpg"><img src="docs/screenshots/04-bottom-labeled-tabs.jpg" width="240" alt="胶囊迷你播放器与图标文字底栏"></a><br>
-      <sub>图标文字底栏 · 一眼直达</sub>
+      <a href="docs/screenshots/04-bottom-labeled-tabs.jpg"><img src="docs/screenshots/04-bottom-labeled-tabs.jpg" width="240" alt="Safari 底栏 · 图标文字"></a><br>
+      <sub>Safari 底栏 · 图标文字</sub>
     </td>
     <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/05-account-switcher.jpg"><img src="docs/screenshots/05-account-switcher.jpg" width="240" alt="底栏头像唤出的账号切换浮层"></a><br>
-      <sub>底栏头像 · 账号快捷切换</sub>
+      <a href="docs/screenshots/05-account-switcher.jpg"><img src="docs/screenshots/05-account-switcher.jpg" width="240" alt="竖式底栏 · 长按切账号"></a><br>
+      <sub>竖式底栏 · 长按切账号</sub>
     </td>
     <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/06-bottom-vertical-dock.jpg"><img src="docs/screenshots/06-bottom-vertical-dock.jpg" width="240" alt="右侧竖排底栏与底部迷你播放器"></a><br>
-      <sub>竖式底栏 · 横竖都顺手</sub>
+      <a href="docs/screenshots/06-bottom-vertical-dock.jpg"><img src="docs/screenshots/06-bottom-vertical-dock.jpg" width="240" alt="竖式底栏 · 单点切板块"></a><br>
+      <sub>竖式底栏 · 单点切板块</sub>
     </td>
   </tr>
 </table>

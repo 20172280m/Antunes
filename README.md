@@ -228,48 +228,6 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 </p>
 
 
-### 跨平台管理歌单
-
-歌单跨平台统一管理：任意平台的歌曲都能添加到其他平台的歌单，也能跨平台删除。
-
-<table>
-  <tr>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/32-playlist-cross-platform-add.svg"><img src="docs/screenshots/32-playlist-cross-platform-add.svg" width="240" alt="批量选择歌曲收藏到歌单"></a><br>
-      <sub>跨平台添加 · 批量收藏</sub>
-    </td>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/33-playlist-cross-platform-other.svg"><img src="docs/screenshots/33-playlist-cross-platform-other.svg" width="240" alt="收藏到其他平台创建的歌单"></a><br>
-      <sub>跨平台添加 · 其他平台歌单</sub>
-    </td>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/37-playlist-cross-platform-remove.svg"><img src="docs/screenshots/37-playlist-cross-platform-remove.svg" width="240" alt="从其他平台歌单中移除歌曲"></a><br>
-      <sub>跨平台删除</sub>
-    </td>
-  </tr>
-</table>
-
-### 界面风格自定义
-
-三种界面风格自由切换：自建磨砂玻璃可调透明度；全界面原生满血液态玻璃可改背景，横竖屏分别设置；也可以用默认纯色。
-
-<table>
-  <tr>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/34-style-frosted-glass.svg"><img src="docs/screenshots/34-style-frosted-glass.svg" width="240" alt="自建磨砂玻璃界面风格"></a><br>
-      <sub>自建磨砂玻璃 · 可调透明度</sub>
-    </td>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/35-style-liquid-glass.svg"><img src="docs/screenshots/35-style-liquid-glass.svg" width="240" alt="全界面原生满血液态玻璃界面风格"></a><br>
-      <sub>原生满血液态玻璃 · 背景可改，横竖屏分别设置</sub>
-    </td>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/36-style-default-solid.svg"><img src="docs/screenshots/36-style-default-solid.svg" width="240" alt="默认纯色界面风格"></a><br>
-      <sub>默认纯色</sub>
-    </td>
-  </tr>
-</table>
-
 ## 亮点
 
 - **隐患先修干净**：跨平台收藏不再误配歌曲，多个候选手动选，红心状态跨平台同步；付费、无版权与搜索失败分开提示；本地聚合歌单如实反馈保存结果，iCloud 歌单合并保留多设备独立增删记录；Android 补齐汽水音乐安全验证解析，iOS 聚合搜索按时超时；双端更新安装包强制执行 SHA-256 校验。

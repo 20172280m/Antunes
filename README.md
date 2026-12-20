@@ -33,35 +33,37 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/01-bottom-pill-with-labels.jpg"><img src="docs/screenshots/01-bottom-pill-with-labels.jpg" width="240" alt="仅板块底栏"></a><br>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/01-bottom-pill-with-labels.jpg"><img src="docs/screenshots/01-bottom-pill-with-labels.jpg" width="360" alt="仅板块底栏"></a><br>
       <sub>仅板块底栏</sub>
     </td>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/02-bottom-miniplayer-lyrics.jpg"><img src="docs/screenshots/02-bottom-miniplayer-lyrics.jpg" width="240" alt="歌词底栏"></a><br>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/02-bottom-miniplayer-lyrics.jpg"><img src="docs/screenshots/02-bottom-miniplayer-lyrics.jpg" width="360" alt="歌词底栏"></a><br>
       <sub>歌词底栏</sub>
-    </td>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/03-bottom-minimal-three.jpg"><img src="docs/screenshots/03-bottom-minimal-three.jpg" width="240" alt="Safari 底栏 · 极简"></a><br>
-      <sub>Safari 底栏 · 极简</sub>
     </td>
   </tr>
   <tr>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/04-bottom-labeled-tabs.jpg"><img src="docs/screenshots/04-bottom-labeled-tabs.jpg" width="240" alt="Safari 底栏 · 图标文字"></a><br>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/03-bottom-minimal-three.jpg"><img src="docs/screenshots/03-bottom-minimal-three.jpg" width="360" alt="Safari 底栏 · 极简"></a><br>
+      <sub>Safari 底栏 · 极简</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/04-bottom-labeled-tabs.jpg"><img src="docs/screenshots/04-bottom-labeled-tabs.jpg" width="360" alt="Safari 底栏 · 图标文字"></a><br>
       <sub>Safari 底栏 · 图标文字</sub>
     </td>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/05-account-switcher.jpg"><img src="docs/screenshots/05-account-switcher.jpg" width="240" alt="竖式底栏 · 长按切账号"></a><br>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/05-account-switcher.jpg"><img src="docs/screenshots/05-account-switcher.jpg" width="360" alt="竖式底栏 · 长按切账号"></a><br>
       <sub>竖式底栏 · 长按切账号</sub>
     </td>
-    <td align="center" valign="top" width="33%">
-      <a href="docs/screenshots/06-bottom-vertical-dock.jpg"><img src="docs/screenshots/06-bottom-vertical-dock.jpg" width="240" alt="竖式底栏 · 单点切板块"></a><br>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/06-bottom-vertical-dock.jpg"><img src="docs/screenshots/06-bottom-vertical-dock.jpg" width="360" alt="竖式底栏 · 单点切板块"></a><br>
       <sub>竖式底栏 · 单点切板块</sub>
     </td>
   </tr>
   <tr>
-    <td colspan="3" align="center" valign="top">
+    <td colspan="2" align="center" valign="top">
       <a href="docs/screenshots/35-dual-player-dock.jpg"><img src="docs/screenshots/35-dual-player-dock.jpg" width="620" alt="双播放器底栏 · 主副播放器独立控制"></a><br>
       <sub>双播放器底栏 · 主副播放器独立控制</sub>
     </td>

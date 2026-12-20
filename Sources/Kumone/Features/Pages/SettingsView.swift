@@ -59,6 +59,7 @@ struct SettingsView: View {
     }
     #if os(iOS)
     @AppStorage("carPlayEnabled") private var carPlayEnabled = false
+    @ObservedObject private var carPlayAccess = CarPlayAccess.shared
     @StateObject private var scrollMemory = SettingsScrollMemory()
     #endif
     @State private var playbackSourcesInfoPresented = false
@@ -352,6 +353,40 @@ struct SettingsView: View {
     }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
     private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局") }
+    #if os(iOS)
+    private var carPlaySetting: some View {
+        let available = carPlayAccess.state == .available
+        let preference = Binding(
+            get: { available && carPlayEnabled },
+            set: { enabled in
+                guard available else { return }
+                carPlayEnabled = enabled
+                CarPlayConnector.shared.applyPreference(enabled)
+            }
+        )
+        return Toggle(isOn: preference) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("CarPlay")
+                Group {
+                    switch carPlayAccess.state {
+                    case .available:
+                        Text("在车载屏幕上浏览歌单并控制播放。")
+                    case .unauthorized:
+                        Text("当前签名没有 CarPlay 音频权限，手机播放不受影响。")
+                    case .missingScene:
+                        Text("当前安装包缺少 CarPlay 车载组件。")
+                    case .unknown:
+                        Text("暂时无法确认 CarPlay 权限，连接车机后将自动检测。")
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .disabled(!available)
+        .accessibilityIdentifier("carPlayEnabled")
+    }
+    #endif
+
     private var matchesCarPlay: Bool {
         #if os(iOS)
         matchesSearch("CarPlay", "车载", "车机")
@@ -1097,22 +1132,7 @@ struct SettingsView: View {
                 }
                 #if os(iOS)
                 if matchesSearch("播放器") || matchesCarPlay {
-                    Toggle(isOn: $carPlayEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("CarPlay")
-                            if Bundle.main.object(forInfoDictionaryKey: "UISupportsCarPlay") as? Bool == true {
-                                Text("在车载屏幕上浏览歌单并控制播放。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                Text("当前安装包未集成 CarPlay，开启后将保留偏好，需安装获授权的版本。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("carPlayEnabled")
-                    .onChange(of: carPlayEnabled) { enabled in
-                        CarPlayConnector.shared.applyPreference(enabled)
-                    }
+                    carPlaySetting
                 }
                 #endif
             }

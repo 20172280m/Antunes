@@ -351,6 +351,7 @@ Android 和 iOS 启动时查询本仓库最新正式 Release。仅发现更高�
 - 将 `Antunes-4.5.apk` 和 `Antunes-4.5.ipa` 作为 Release 附件上传，在正文填写更新说明。仅提交分支、标签或 dist 文件不会触发客户端提示。
 - 将 `.github/workflows/mobile-update.yml` 放到默认分支并启用 Actions。正式发布或编辑 Release 时，工作流读取最新正式版并附加 `update.json`，供 API 不可用时读取。若附件在发布后补传，或用其他工作流的 GITHUB_TOKEN 发布，请手动运行 Mobile update manifest 刷新清单。清单未生成时仍可通过 GitHub API 检查。
 - Android 由系统安装器确认覆盖安装。iOS 可下载 IPA 后分享给签名工具，也可直接将远程链接交给 TrollStore。应用内下载会核对文件长度及可用的 SHA-256 摘要，交给 TrollStore 的链接由它自行下载。
+- iOS 侧载使用同一个 IPA。普通证书重签时，请让签名工具按描述文件匹配权限，保留未授权的 CarPlay 权限可能导致安装失败。TrollStore 安装后也以系统实际授予的权限为准。可在「设置 → 播放器 → CarPlay」查看状态。
 
 ## 本分支：4.5
 

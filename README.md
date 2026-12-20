@@ -60,6 +60,12 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
       <sub>竖式底栏 · 单点切板块</sub>
     </td>
   </tr>
+  <tr>
+    <td colspan="3" align="center" valign="top">
+      <a href="docs/screenshots/35-dual-player-dock.jpg"><img src="docs/screenshots/35-dual-player-dock.jpg" width="620" alt="双播放器底栏 · 主副播放器独立控制"></a><br>
+      <sub>双播放器底栏 · 主副播放器独立控制</sub>
+    </td>
+  </tr>
 </table>
 
 ### 全平台收藏歌单

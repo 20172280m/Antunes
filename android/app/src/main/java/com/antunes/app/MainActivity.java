@@ -43,6 +43,13 @@ public class MainActivity extends Activity {
     private String customSourcePickerRequest;
     private String lyricFontRequest;
     private boolean appleLyricFont;
+    private final Object lyricFontLock=new Object();
+    private String pendingFontToken;
+    private boolean pendingFontApple;
+    private File lyricFontFile(boolean apple){
+        return new File(getFilesDir(),apple?"apple-lyric-font.bin":"lyric-font.bin");
+    }
+    private File pendingFontFile(){return new File(getFilesDir(),"lyric-font.pending");}
     final BroadcastReceiver playback=new BroadcastReceiver(){public void onReceive(Context c,Intent i){emitState();}};
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
@@ -493,13 +500,26 @@ public class MainActivity extends Activity {
                     return;
                 case "lyricFontLoad":{
                     org.json.JSONObject payload=new org.json.JSONObject();
-                    java.io.File file=new java.io.File(getFilesDir(),a.optBoolean("appleMusic")?"apple-lyric-font.bin":"lyric-font.bin");
+                    File file=lyricFontFile(a.optBoolean("appleMusic"));
                     payload.put("data",file.isFile()?android.util.Base64.encodeToString(java.nio.file.Files.readAllBytes(file.toPath()),android.util.Base64.NO_WRAP):"");
                     result=payload;
                     break;
                 }
+                case "finishLyricFont":{
+                    synchronized(lyricFontLock){
+                        if(!a.getString("token").equals(pendingFontToken))throw new IOException("字体选择已过期，请重试");
+                        File candidate=pendingFontFile();
+                        if(a.optBoolean("commit")){
+                            // WebView 已解码成功，同目录原子替换，写入失败保留原字体。
+                            java.nio.file.Files.move(candidate.toPath(),lyricFontFile(pendingFontApple).toPath(),
+                                java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        }else candidate.delete();
+                        pendingFontToken=null;
+                    }
+                    break;
+                }
                 case "lyricFontClear":{
-                    java.io.File file=new java.io.File(getFilesDir(),a.optBoolean("appleMusic")?"apple-lyric-font.bin":"lyric-font.bin");
+                    File file=lyricFontFile(a.optBoolean("appleMusic"));
                     org.json.JSONObject payload=new org.json.JSONObject();
                     payload.put("cleared",file.delete()||!file.exists());
                     result=payload;
@@ -1038,11 +1058,19 @@ public class MainActivity extends Activity {
                     int b0=bytes[0]&0xff,b1=bytes[1]&0xff,b2=bytes[2]&0xff,b3=bytes[3]&0xff;
                     boolean ttf=(b0==0&&b1==1&&b2==0&&b3==0)||(b0=='O'&&b1=='T'&&b2=='T'&&b3=='O');
                     if(!ttf)throw new IOException("只支持 .ttf / .otf 字体文件");
-                    try(OutputStream out=new FileOutputStream(new java.io.File(getFilesDir(),appleMusic?"apple-lyric-font.bin":"lyric-font.bin"))){
-                        out.write(bytes);
-                    }
-                    org.json.JSONObject payload=new org.json.JSONObject();
+                    JSONObject payload=new JSONObject();
                     payload.put("name",name);
+                    payload.put("data",android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP));
+                    synchronized(lyricFontLock){
+                        pendingFontToken=null;
+                        try(FileOutputStream out=new FileOutputStream(pendingFontFile())){
+                            out.write(bytes);
+                            out.getFD().sync();
+                        }
+                        pendingFontApple=appleMusic;
+                        pendingFontToken=UUID.randomUUID().toString();
+                        payload.put("token",pendingFontToken);
+                    }
                     reply(request,payload,null);
                 }catch(Throwable e){reply(request,null,e.getMessage()==null?"字体导入失败":e.getMessage());}
             });

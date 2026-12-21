@@ -1765,12 +1765,7 @@ html[data-libwall=on]:not([data-libwall-all=on]) body:has(>#page[data-route=libr
 
 /* Reveal the native video only after its first frame. Keep the image wallpaper's contrast veil. */
 html[data-wall-playing]{background:transparent}
-html[data-wall-playing] body{
-  background:linear-gradient(180deg,rgba(248,249,251,.20),rgba(248,249,251,.38))!important
-}
-html[data-theme=dark][data-wall-playing] body{
-  background:linear-gradient(180deg,rgba(12,13,16,.28),rgba(12,13,16,.46))!important
-}
+html[data-wall-playing] body{background:transparent!important}
 html[data-wall-playing] #page[data-route]{background:transparent}
 
 /* 双播放器共用右侧控制列，歌曲标题优先收缩。 */
@@ -1830,3 +1825,28 @@ body.chrome-hidden #chrome.dual-dock{display:none}
 }
 @keyframes dock-rail-in{from{opacity:0;transform:scale(.62)}}
 @keyframes dock-line-in{from{opacity:0;transform:translateY(9px)}}
+
+/* 设置目录和详情共用固定标题栏，只有内容区滚动。 */
+.settings-sheet.sheet{display:flex;flex-direction:column;overflow:hidden;padding-bottom:0}
+.settings-sheet>.sheet-header,.settings-sheet>.drag{flex:none}
+.settings-sheet>.sheet-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-bottom:calc(var(--safe-bottom) + 22px)}
+.settings-sheet .settings-back{display:flex;align-items:center;gap:3px}
+.settings-back svg{width:16px;height:16px}
+.settings-sheet .settings-search{min-height:40px;border-radius:14px}
+.settings-index{display:grid;gap:16px;padding:2px 16px 10px}
+.settings-index .group{margin:0;min-width:0;border-radius:20px;overflow:hidden}
+.settings-link{display:flex;align-items:center;gap:12px;width:100%;min-height:49px;padding:8px 14px;text-align:left;position:relative;color:var(--ink);font-size:1rem}
+.settings-link+.settings-link:before{content:"";position:absolute;left:55px;right:0;top:0;height:1px;background:var(--line)}
+.settings-index .settings-link:active{background:color-mix(in srgb,var(--ink) 7%,transparent)}
+.settings-symbol{display:grid;place-items:center;flex:0 0 29px;height:29px;border-radius:8px;color:white}
+.settings-index .settings-symbol svg{height:18px;width:18px;color:white}
+.settings-link>small{margin-left:auto;color:var(--secondary);font-size:.82rem;flex:none}
+.settings-index .chevron{width:15px;height:15px;color:var(--secondary);flex:none}
+.settings-profile{padding-block:13px}
+.settings-profile>span{min-width:0;flex:1}
+.settings-profile strong,.settings-profile small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.settings-profile small{color:var(--secondary);font-size:.83rem;margin-top:3px}
+.settings-index .settings-avatar{width:46px;height:46px;flex:none;object-fit:cover;border-radius:50%;color:var(--secondary)}
+.settings-target{animation:settings-flash 1.6s ease-out}
+@keyframes settings-flash{from{background:color-mix(in srgb,var(--accent) 19%,transparent)}to{background:transparent}}
+@media(prefers-reduced-motion:reduce){.settings-target{animation:none}}

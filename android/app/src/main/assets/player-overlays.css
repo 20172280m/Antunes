@@ -73,8 +73,8 @@
 .np-am-util-btn{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;color:rgba(255,255,255,.72)}
 .np-am-util-btn svg{width:20px;height:20px}
 .np-am-panel-buttons{display:flex;align-items:center;gap:8px}
-.np-am-panel-btn{width:44px;height:44px;border-radius:10px;display:grid;place-items:center;color:rgba(255,255,255,.68);transition:background-color .2s ease,color .2s ease}
-.np-am-panel-btn.active{background:rgba(255,255,255,.16);color:#fff}
+.np-am-panel-btn{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:rgba(255,255,255,.68);transition:background-color .2s ease,color .2s ease}
+.np-am-panel-btn.active{background:rgba(255,255,255,.18);color:#fff}
 .np-am-panel-btn svg{width:21px;height:21px}
 .np-am-panel-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 0}
 .np-am-queue-head{display:flex;align-items:center;justify-content:space-between;padding:4px 4px 10px;font-size:.8125rem;color:rgba(255,255,255,.75)}

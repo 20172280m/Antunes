@@ -819,7 +819,7 @@ function bottomStyleRow(){
   const current=bottomStyle(),label=bottomStyles.find(([id])=>id===current)[1];
   const help={
     safari:'上滑收起，下滑或轻点左侧图标展开。收起后右侧显示最后一个板块，若为「我的」则显示账号头像。',
-    vertical:'轻点右下角圆钮展开或收起板块，长按切换账号。板块从上到下按这里的顺序排列。',
+    vertical:'轻点右下角圆钮展开或收起板块，长按切换账号。在板块栏外轻点或滑动也可收起。板块从上到下按这里的顺序排列。',
     dual:'轻点一行选中播放器，长按右下角统一播放键可调节音量、平衡或互换主副。'
   }[current];
   return button('<span>底栏风格</span><span class="row-value">'+label+'</span>'+icon('chevron')+
@@ -900,6 +900,16 @@ function wireRail(trigger,position){
   trigger.onpointercancel=trigger.onpointerup=trigger.onpointerleave=()=>clearTimeout(hold);
   trigger.oncontextmenu=ev=>ev.preventDefault();
 }
+function handleRailOutsidePointerDown(ev){
+  const chrome=$('#chrome');
+  if(!chrome||!chrome.classList.contains('rail-open'))return;
+  const target=ev.target;
+  if(target&&typeof target.closest==='function'&&target.closest('#chrome .tabs, #chrome .rail-trigger'))return;
+  expandRail(false);
+}
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+  document.addEventListener('pointerdown',handleRailOutsidePointerDown,{capture:true,passive:true});
+}
 function dockSections(chrome,tabs,vertical){
   const current=tabs.find(([id])=>id===tab)||tabs[0];
   const nav=tabs.length?'<nav class="tabs glass" aria-label="主导航">'+tabs.map(([id,label,glyph])=>
@@ -907,7 +917,7 @@ function dockSections(chrome,tabs,vertical){
   const currentIcon=current?dockIcon(current[0],current[2]):icon('user');
   if(!vertical)return {nav,currentIcon};
   const trigger=button(currentIcon,()=>expandRail(!chrome.classList.contains('rail-open')),'glass dock-circle rail-trigger','展开板块');
-  return {nav:button('',()=>expandRail(false),'rail-dismiss','关闭板块')+nav,trigger};
+  return {nav,trigger};
 }
 function renderAlternateDock(chrome,tabs,t,style){
   const vertical=style==='vertical',current=tabs.find(([id])=>id===tab)||tabs[0],last=tabs[tabs.length-1];
@@ -4439,6 +4449,7 @@ function setupSearch(){
   });
 }
 function showOverlay(kind,body,{title='',compact=false,raw=false,replace=false,headerExtra='',onDone=()=>closeOverlay()}={}){
+  if(overlayKind==='settings'&&kind!=='settings')rememberSettingsPosition();
   if(overlayKind&&!replace)overlayHistory.push({kind:overlayKind,html:$('#overlay').innerHTML});
   clearTimeout(overlayTimer);overlayKind=kind;
   const sheetClass=`sheet ${compact?'compact-sheet':''}${kind==='settings'?' settings-sheet':''}${kind==='comments'?' comments-sheet':''}${kind==='login'||kind.startsWith('login-')||kind.startsWith('qq-login-')||kind.startsWith('extra-login-')?' login-sheet':''}${kind==='storage'?' storage-sheet':''}${kind==='playlistPicker'?' playlist-picker-sheet':''}${kind==='playlistEditor'?' playlist-editor-sheet':''}${kind==='bottomActions'?' bottom-actions-sheet':''}`;
@@ -4457,10 +4468,11 @@ function showOverlay(kind,body,{title='',compact=false,raw=false,replace=false,h
   $('#overlay').innerHTML=raw?body:`<div class="scrim" ${bind(()=>closeOverlay())}></div><section class="${sheetClass}" role="dialog" aria-modal="true" aria-label="${e(title)}"><div class="drag"></div><div class="sheet-header"><h2>${e(title)}</h2><span class="sheet-head-actions">${headerExtra}${button('完成',onDone)}</span></div><div class="sheet-body">${body}</div></section>`;
 }
 function closeOverlay(all=false){
+  if(overlayKind==='settings')rememberSettingsPosition();
   if(!all&&overlayKind==='playlistEditor'&&$('.playlist-editor[aria-busy="true"]'))return;
   if(overlayKind.startsWith('login-')||overlayKind.startsWith('extra-login-')){loginGeneration++;cancelAccountLogin();}
   if(overlayKind==='qq-login-web'||overlayKind==='extra-login-qishui-web'){stopQQWebEmbed();}
-  closePopover();closeComments();const wasSettings=overlayKind==='settings';clearTimeout(overlayTimer);const prev=all?null:overlayHistory.pop();if(all)overlayHistory=[];if(prev){overlayKind=prev.kind;$('#overlay').innerHTML=prev.html;if(overlayKind==='nowPlaying')updateNowPlaying(true);else if(overlayKind==='settings')refreshSettings();}else{overlayKind='';$('#overlay').innerHTML='';overlayHistory=[];}
+  closePopover();closeComments();const wasSettings=overlayKind==='settings';clearTimeout(overlayTimer);const prev=all?null:overlayHistory.pop();if(all)overlayHistory=[];if(prev){overlayKind=prev.kind;$('#overlay').innerHTML=prev.html;if(overlayKind==='nowPlaying')updateNowPlaying(true);else if(overlayKind==='settings')refreshSettings(true);}else{overlayKind='';$('#overlay').innerHTML='';overlayHistory=[];}
   if(overlayKind!=='nowPlaying'){clearTimeout(amIdleTimer);closePlayPanel();mountFlow(null);resetMotionCover();}
   else refreshLandscapePalette();
   fmLyricKey='';updateFmPlaybackLyrics();
@@ -5348,13 +5360,51 @@ function trackHasAlbumLink(t){
   if(!a)return false;
   return !!((a.id&&Number(a.id)>0)||a.mid||(t.kugouAlbumId&&String(t.kugouAlbumId)!=='0'));
 }
-function trackMenuArtists(t){
+function trackMenuArtists(t,limit=3,byName=false){
   const raw=[t.artists,t.ar];
   for(const list of raw){
     if(!Array.isArray(list))continue;
-    return list.filter(a=>a&&typeof a==='object'&&a.name&&((a.id&&Number(a.id)>0)||a.mid)).slice(0,3);
+    const artists=list.filter(a=>a&&typeof a==='object'&&a.name&&(byName||Number(a.id)>0||a.mid));
+    if(artists.length)return artists.slice(0,limit);
   }
   return [];
+}
+function trackMetaTrigger(){
+  return `role="button" aria-haspopup="menu" tabindex="0" ${bind(ev=>{
+    if(performance.now()<npSwipeSuppressUntil)return;
+    openTrackMetaMenu(player.queue[player.index],ev.target.closest('.np-meta-trigger'));
+  })}`;
+}
+document.addEventListener('keydown',ev=>{
+  if((ev.key==='Enter'||ev.key===' ')&&ev.target.matches?.('.np-meta-trigger')){
+    ev.preventDefault();
+    if(!ev.repeat)ev.target.click();
+  }
+});
+function openTrackMetaMenu(t,anchor){
+  if(!t)return;
+  // QQ 和扩展平台可以按名称解析，网易云详情必须有有效 ID。
+  const byName=t.platform?t.platform!=='netease':!!(t.mid||t.kugouHash||t.qishuiTrackId||t.musicId);
+  const artists=trackMenuArtists(t,Infinity,byName);
+  if(byName&&!artists.length){
+    const names=String(t.artist||'').split(/[、&\/]+/).map(name=>name.trim()).filter(Boolean);
+    for(const name of new Set(names))artists.push({name});
+  }
+  const albumName=String(t.album?.name||'').trim();
+  const hasAlbum=albumName&&(byName||trackHasAlbumLink(t));
+  if(!artists.length&&!hasAlbum)return;
+  let rows=artists.map(artist=>button(icon('search')+'<span>'+e(artist.name)+'</span>',()=>{
+    closePopover();
+    openTrackEntity(t,'artist',artist);
+  },'menu-action')).join('');
+  if(hasAlbum){
+    if(artists.length)rows+='<hr class="np-source-divider"><div class="popover-head">前往专辑</div>';
+    rows+=button(icon('album')+'<span>'+e(albumName)+'</span>',()=>{
+      closePopover();
+      openAlbumForTrack(t);
+    },'menu-action');
+  }
+  openPopover(artists.length?'前往歌手':'前往专辑',rows,anchor);
 }
 function copyTextToClipboard(text){
   const fallback=()=>{
@@ -6880,15 +6930,29 @@ function homeSectionToggle(label,key,orderKey){
   })}></label>${renameButton('tabOrder',orderKey||key,label)}</div>`;
 }
 let selecting=false,picked=new Set(),settingsSearchQuery='';
-let settingsCategory='',settingsHomeScroll=0;
+let settingsCategory='',settingsHomeScroll=0,settingsResultsScroll=0;
+const settingsScrollByCategory=new Map();
+function rememberSettingsPosition(){
+  if(overlayKind!=='settings')return;
+  const body=$('#overlay .sheet-body');
+  if(!body)return;
+  const index=body.querySelector('.settings-index');
+  if(index){
+    if(settingsSearchQuery.trim())settingsResultsScroll=index.scrollTop;
+    else settingsHomeScroll=index.scrollTop;
+  }else if(settingsCategory)settingsScrollByCategory.set(settingsCategory,body.scrollTop);
+}
+function settingsIndexScroll(){
+  return settingsSearchQuery.trim()?settingsResultsScroll:settingsHomeScroll;
+}
 const expandedSettingsGroups=new Set();
 const settingsCatalog=[
   ["accounts","账号管理","user","#3478ea","当前账号|个人简介,添加账号|切换账号 退出登录 重新登录,导出登录数据|剪贴板,导入登录数据|剪贴板"],
   ["playback","播放与音效","music","#ed4563","播放来源|音源模式 路径优先 官方,Wi-Fi 音质|无损 Hi-Res wifi,移动数据音质|蜂窝,下载音质,自动续播|主动暂停时不续播,允许与其他应用同时播放|共同播放 混音播放,音效|均衡器 EQ,睡眠定时|定时关闭,自动混音|智能衔接 淡入淡出 mix"],
   ["sources","音源管理","fm","#e58221","自定义音源|脚本 导入"],
-  ["player","播放器与歌单风格","play","#e94c43","动态封面,Apple Music播放器|AppleMusic 播放器风格,底部常用功能管理|底部按钮,竖屏歌单封面风格|经典 渐变,横屏歌单封面风格|Cover Flow 流光"],
   ["appearance","主页外观与壁纸","album","#645ad7","主题|浅色 深色 跟随系统,我的页玻璃|液态玻璃,自定义壁纸|视频壁纸 视频 图片 横屏壁纸 竖屏壁纸 壁纸用于其他板块页,玻璃样式|自建玻璃 高透磨砂 清透玻璃 原生磨砂,平台主题色,主界面环境色|背景色强度,全局字体大小|缩放"],
   ["sections","底栏与板块","grid","#3478ea","底栏风格|板块管理 底栏管理 双播放器底栏 竖式底栏 Safari底栏 歌词底栏 仅板块底栏,底栏图标粗细,底栏文字,底栏歌词对齐,冷启动板块|启动页,推荐页板块|分组方式 横屏分组 QQ音乐 网易云 酷狗 汽水 波点,我的音乐板块|最近播放 每日推荐 我的收藏 我的下载 音乐云盘 听歌排行,主页歌单展示|创建的歌单 收藏的歌单 我喜欢的音乐 其他已登录账号,右上角功能管理|切换账号 搜索按钮 私信"],
+  ["player","播放器与歌单风格","play","#e94c43","动态封面,Apple Music播放器|AppleMusic 播放器风格,底部常用功能管理|底部按钮,竖屏歌单封面风格|经典 渐变,横屏歌单封面风格|Cover Flow 流光"],
   ["general","通用","gear","#7c8390","触控反馈|振动,Android Auto|车载 车机"],
   ["storage","存储空间","download","#df8828","缓存管理|清除缓存,已下载"],
   ["about","关于","shield","#7c8390","关于 Antunes|版本 更新,开源许可"]
@@ -6898,7 +6962,7 @@ function settingsIndexHTML(){
   const avatar=current?.avatarUrl?cover(current.avatarUrl,'settings-avatar'):icon('navUser','settings-avatar');
   const identity=current?platformFullName(activePlatform()):'账号管理';
   const name=current?.nickname||(current?'当前账号':'登录或添加账号');
-  const groups=[['playback','sources'],['player','appearance','sections'],['general','storage','about']];
+  const groups=[['playback','sources'],['appearance','sections','player'],['general','storage','about']];
   const row=(c,target='')=>{
     const value=target?c.title:c.id==='about'?APP_VERSION:'';
     return `<button type="button" class="settings-link" data-category="${c.id}" data-target="${e(target)}">
@@ -6918,6 +6982,14 @@ function settingsIndexHTML(){
     ${avatar}<span><strong>${e(name)}</strong><small>${e(identity)}</small></span>${icon('chevron','chevron')}</button></div>`+
     groups.map(ids=>'<div class="group">'+ids.map(id=>row(settingsCatalog.find(c=>c.id===id))).join('')+'</div>').join('');
 }
+function fitSettingsKeyboard(){
+  const viewport=window.visualViewport;
+  const home=document.querySelector('.settings-sheet>.settings-home');
+  if(!viewport||!home)return;
+  // 部分 WebView 只缩小可视区域，已由系统调整窗口高度时无需再次避让。
+  const inset=Math.max(0,Math.round(innerHeight-viewport.height-viewport.offsetTop));
+  home.style.setProperty('--settings-keyboard',inset+'px');
+}
 function setupSettingsSearch(body){
   for(const group of body.querySelectorAll('details[data-section-group]')){
     group.ontoggle=()=>{
@@ -6927,20 +6999,37 @@ function setupSettingsSearch(body){
     };
   }
   const input=body.querySelector('#settings-search-input');
+  body.classList.toggle('settings-home',!!input);
   if(!input)return;
+  fitSettingsKeyboard();
   const clear=body.querySelector('.settings-search-clear'),index=body.querySelector('.settings-index');
+  const cancel=body.querySelector('.settings-search-cancel');
+  clear.hidden=!input.value;
+  cancel.hidden=document.activeElement!==input;
+  input.onfocus=()=>{cancel.hidden=false;};
+  input.onblur=ev=>{if(ev.relatedTarget!==cancel)cancel.hidden=true;};
+  cancel.onblur=()=>{cancel.hidden=document.activeElement!==input;};
+  for(const button of [clear,cancel])button.onpointerdown=ev=>ev.preventDefault();
   function search(){
+    if(!settingsSearchQuery.trim())settingsHomeScroll=index.scrollTop;
     settingsSearchQuery=input.value;
+    settingsResultsScroll=0;
     clear.hidden=!settingsSearchQuery;
     index.innerHTML=settingsIndexHTML();
-    body.scrollTop=0;
+    index.scrollTop=settingsIndexScroll();
   }
+  cancel.onclick=()=>{
+    input.value='';
+    search();
+    input.blur();
+    cancel.hidden=true;
+  };
   input.oninput=search;
   clear.onclick=()=>{input.value='';search();input.focus();};
   index.onclick=ev=>{
     const row=ev.target.closest('[data-category]');
     if(!row)return;
-    settingsHomeScroll=body.scrollTop;
+    rememberSettingsPosition();
     input.blur();
     const {category,target}=row.dataset;
     if(category==='about')return target==='开源许可'?openLicenses():openAbout();
@@ -6953,7 +7042,7 @@ function setupSettingsSearch(body){
 }
 function locateSettingsTarget(body,target,scroll){
   if(!target)return;
-  const label=({'自定义壁纸':prefs.libraryGlass?'壁纸':'我的页玻璃','导出登录数据':'导出','导入登录数据':'导入'})[target]||target;
+  const label=({'自定义壁纸':prefs.libraryGlass?'壁纸':'全局玻璃以及壁纸','导出登录数据':'导出','导入登录数据':'导入'})[target]||target;
   const normalize=text=>text.replace(/[“”\s]/g,'').toLowerCase();
   const title=normalize(label);
   const rows=[...body.querySelectorAll('.list-row,.group-label,.account-current-group,details[data-section-group] > summary')];
@@ -6967,10 +7056,11 @@ function locateSettingsTarget(body,target,scroll){
   if(scroll)body.scrollTop+=row.getBoundingClientRect().top-body.getBoundingClientRect().top-body.clientHeight/3;
   row.classList.add('settings-target');
 }
-function showSettingsCategory(id,target=''){
+function showSettingsCategory(id,target='',replace=true){
+  if(replace)rememberSettingsPosition();
   settingsCategory=id;
   const title=settingsCatalog.find(c=>c.id===id)?.title||'设置';
-  showOverlay('settings',settingsHTML(),{title,replace:true});
+  showOverlay('settings',settingsHTML(),{title,replace});
   const body=$('#overlay .sheet-body');
   setupSettingsSearch(body);
   const header=$('#overlay .sheet-header');
@@ -6978,7 +7068,8 @@ function showSettingsCategory(id,target=''){
   if(id){
     header.insertAdjacentHTML('afterbegin',button(icon('back')+'设置',()=>showSettingsCategory(''),'settings-back','返回设置'));
   }
-  body.scrollTop=id?0:settingsHomeScroll;
+  body.scrollTop=id&&!target?(settingsScrollByCategory.get(id)||0):0;
+  if(!id)body.querySelector('.settings-index').scrollTop=settingsIndexScroll();
   body.dataset.searchTarget=target;
   body.dataset.highlightUntil=String(performance.now()+1600);
   locateSettingsTarget(body,target,true);
@@ -6986,17 +7077,21 @@ function showSettingsCategory(id,target=''){
   if(id==='playback')void loadPlaybackSources().then(()=>{if(overlayKind==='settings'&&settingsCategory===id)refreshSettings();}).catch(()=>{});
   if(id==='accounts')void loadSavedAccounts().catch(errorToast);
 }
-function refreshSettings(){
+function refreshSettings(fromHistory=false){
   const body=overlayKind==='settings'?$('#overlay .sheet-body'):null;
   if(!body)return;
-  const y=body.scrollTop;
-  if(!settingsCategory&&body.querySelector('.settings-index')){
-    body.querySelector('.settings-index').innerHTML=settingsIndexHTML();
+  const index=body.querySelector('.settings-index');
+  // 从存储或关于页面返回时 HTML 快照不含滚动位置和输入框的实时值。
+  const restored=fromHistory===true||(index&&!index.onclick);
+  const y=restored?(index?settingsIndexScroll():settingsScrollByCategory.get(settingsCategory)||0):(index||body).scrollTop;
+  if(!settingsCategory&&index){
+    if(restored)body.querySelector('#settings-search-input').value=settingsSearchQuery;
+    index.innerHTML=settingsIndexHTML();
   }else{
     body.innerHTML=settingsHTML();
   }
   setupSettingsSearch(body);
-  body.scrollTop=y;
+  (body.querySelector('.settings-index')||body).scrollTop=y;
   // 音源异步加载会重绘列表，恢复高亮但不打断用户滚动。
   if(settingsCategory&&performance.now()<Number(body.dataset.highlightUntil)){
     locateSettingsTarget(body,body.dataset.searchTarget,false);
@@ -7354,7 +7449,6 @@ function settingsHTML(){
     case 'playback': {
       const mixSummary=prefs.mixEnabled?(prefs.mixMode==='fixed'?'固定淡化':'智能混音'):'关闭';
       const qualityContext=settingsQualityContext();
-      const guide=playbackSourceGuides[playbackSourcesState.mode]||playbackSourceGuides.path;
       return group(`${playbackSourceRows()}${sourceQualityRow('Wi-Fi 音质','qualityWifi',qualityContext,async value=>{
     prefs.quality=value;savePrefs();
     const res=await native('qualityWifi',{value}).catch(()=>null);
@@ -7363,7 +7457,7 @@ function settingsHTML(){
     const res=await native('qualityCellular',{value}).catch(()=>null);
     if(res?.cellular&&player.queue[player.index])await control('reload',{value:player.position||0,force:true});
   })}${sourceQualityRow('下载音质','downloadQuality',qualityContext,value=>native('downloadQuality',{value}))}`)+
-        `<p class="group-note">${e(guide.summary)} ${e(guide.audience)}</p>`+
+        `<p class="group-note">请点开播放来源旁的注意按钮，每个方式分别适用不同的人群，认真阅读并选择适合您的播放方式</p>`+
         group(`${toggleRow('自动续播','autoResume',()=>refreshSettings())}${prefs.autoResume?toggleRow('主动暂停时不续播','autoResumeSkipsPause')+'<div class="group-note is-inside">上一次退出是主动暂停就不出声；被系统终止或崩溃时才接着上次的进度继续播。</div>':''}${toggleRow('允许与其他应用同时播放','allowConcurrentPlayback',syncConcurrentPlayback)}`)+
         group(`${listRow('音效','eq',openEQ)}${listRow('睡眠定时','clock',openSleep)}${listRow('自动混音','shuffle',()=>openAutoMix(),`<span class="row-value">${e(mixSummary)}</span>`)}`);
     }
@@ -7372,13 +7466,15 @@ function settingsHTML(){
       const expLabel=isExtraMode()?'探索':'精选';
       const sectionGroup=(title,content,note='')=>`<details data-section-group="${title}"${expandedSettingsGroups.has(title)?' open':''}><summary>${title}</summary>${content}${note?`<p class="group-note">${note}</p>`:''}</details>`;
       return group(`${toggleRow('底栏文字','tabLabels',applyTheme)}${selectRow('底栏图标粗细','bottomBarIconWeight',[['thin','细'],['bold','粗']],renderChrome,prefs.bottomBarIconWeight||'thin')}${selectRow('冷启动板块','startTab',[['auto','自动（第一个板块）'],['home','推荐'],['explore',expLabel],['fm','漫游'],['library','我的'],['search','搜索']])}${selectRow('底栏歌词对齐','lyricAlignMode',[['left','居左'],['center','居中'],['right','居右']],()=>{chromeKey='';renderChrome();})}`)+`
+    <div class="group-label">板块管理</div>
     <div class="group section-management">
     ${sectionGroup('底栏管理',sectionRows(),'只留一项时底栏直接显示该板块图标，两项及以上折叠为头像。「我的」只能在其它四个板块全部关闭后关闭；全部关闭时默认显示「我的」。')}
     ${sectionGroup('推荐页板块',`<div class="group">${homeFeedSettingsRows()}</div>`,'横屏分组将平台横排固定在顶部，点选后只显示该平台。平台按这里设置的顺序排列，至少保留一个。')}
     ${sectionGroup('我的音乐板块',librarySectionRows(),'点右侧三个点可调整“我的”页里的顺序；关掉的项不再显示。')}
     ${sectionGroup('主页歌单展示',`<div class="group">${toggleRow('创建的歌单','libCreatedLists',()=>{if(route.kind==='library')render();})}${toggleRow('收藏的歌单','libCollectedLists',()=>{if(route.kind==='library')render();})}${toggleRow('我喜欢的音乐显示在创建的歌单','showLikedInCreated',()=>{if(route.kind==='library')render();})}${toggleRow('展示其他已登录账号的歌单','libraryShowsOtherAccountsPlaylists',()=>{invalidateOtherAccountPlaylists();loadOtherAccountScopes();refreshSettings();if(route.kind==='library')render();})}${otherAccountScopeRows()}</div>`)}
     ${sectionGroup('右上角功能管理','<div class="group">'+toggleRow('切换账号','showQuickAccount',refreshLibraryActions,true)+toggleRow('搜索按钮','showQuickSearch',refreshLibraryActions,true)+toggleRow('私信','showQuickMessages',refreshLibraryActions,true)+'</div>')}
-    </div>`;
+    </div>
+    <p class="group-note">板块管理自由度极高，配合“主页外观”，您能够在此打造专属于您个性化的界面</p>`;
     }
     case 'player': return group(playerSettingsRows())+group(collectionCoverSettingsRows());
     case 'general': return group(toggleRow('触控反馈','touchFeedback')+androidAutoSettingsRow());
@@ -7389,15 +7485,15 @@ function settingsHTML(){
         group(size)+
         '<p class="group-note">全局字体大小等比例缩放界面文字（不影响歌词大小）。</p>';
     }
-    default: return `<div class="settings-search">${icon('search')}<input id="settings-search-input" type="search" placeholder="搜索设置" aria-label="搜索设置" value="${e(settingsSearchQuery)}"><button type="button" class="settings-search-clear"${settingsSearchQuery?'':' hidden'} aria-label="清空搜索">${icon('close')}</button></div><div class="settings-index">${settingsIndexHTML()}</div>`;
+    default: return `<div class="settings-index">${settingsIndexHTML()}</div>
+      <div class="settings-search-dock"><div class="settings-search glass">${icon('search')}<input id="settings-search-input" type="search" placeholder="搜索设置" aria-label="搜索设置" value="${e(settingsSearchQuery)}"><button type="button" class="settings-search-clear"${settingsSearchQuery?'':' hidden'} aria-label="清空搜索">${icon('close')}</button></div><button type="button" class="settings-search-cancel glass" hidden>取消</button></div>`;
   }
 }
 function openSettings(){
-  settingsSearchQuery='';settingsCategory='';settingsHomeScroll=0;
-  showOverlay('settings',settingsHTML(),{title:'设置'});
-  setupSettingsSearch($('#overlay .sheet-body'));
+  showSettingsCategory(settingsCategory,'',false);
   void loadQQStatus();
 }
+window.visualViewport?.addEventListener('resize',fitSettingsKeyboard);
 const DISCLAIMER_CLAUSES=[
  ['软件性质','Antunes 是开源的非官方第三方音乐客户端，与网易云音乐、QQ 音乐、酷狗音乐、汽水音乐、波点音乐及其关联公司均无隶属、合作、授权或背书关系。上述名称与商标归各自权利人所有，仅用于说明兼容的服务。'],
  ['内容与版权','Antunes 不存储、上传或分发任何音频内容。歌曲、歌词、封面、评论等均由你登录的音乐平台实时提供，版权归原权利人所有。请支持正版音乐，通过平台会员获取相应权益。'],
@@ -7765,7 +7861,7 @@ function nowPlayingLandscape(t){
           <path d="${path}" class="base"/><path d="${path}" class="played" pathLength="1"/><path d="${path}" class="head" pathLength="1"/><path d="${path}" class="hit"/>
         </svg><span class="np-land-preview" hidden></span>
       </div>
-      <div class="np-land-meta"><div><strong>${e(t.name)}</strong><small>${e(meta)}</small></div>
+      <div class="np-land-meta"><div><strong>${e(t.name)}</strong><small class="np-meta-trigger" ${trackMetaTrigger()}>${e(meta)}</small></div>
         ${controlButton('like',on?'starFill':'star',on?'取消喜欢':'喜欢',()=>likeTrack(player.queue[player.index]))}
         ${controlButton('more','more','歌曲菜单',()=>nowPlayingMenu(player.queue[player.index],player.index))}
       </div>
@@ -8399,7 +8495,7 @@ function appleMusicNowPlayingHTML(t){
     <div aria-hidden="true" class="np-motion"><div class="np-motion-base"></div><video class="np-motion-video" muted playsinline loop autoplay preload="auto"></video><div class="np-motion-top-scrim"></div></div>
     <header class="np-head np-am-head${amPanel!=='artwork'?' is-shown':''}">
       ${button(cover(t.cover,'np-thumb'),()=>switchAmPanel('artwork'),'np-thumb-slot','返回封面')}
-      <div class="np-head-meta"><strong id="np-title">${e(t.name)}</strong><small id="np-artist">${e(meta)}</small></div>
+      <div class="np-head-meta"><strong id="np-title">${e(t.name)}</strong><small id="np-artist" class="np-meta-trigger" ${trackMetaTrigger()}>${e(meta)}</small></div>
       ${actionsHTML}
     </header>
     <div class="np-am-stage">
@@ -8408,7 +8504,7 @@ function appleMusicNowPlayingHTML(t){
           <div class="${amPanel==='lyrics'?'lyrics':'np-cover-wrap np-am-art-wrap'}" id="np-visual">${amPanel==='lyrics'?'':button(cover(t.cover,'np-am-art-img'),()=>switchAmPanel('lyrics'),`np-am-art-btn ${transportPlaying()?'':'paused'}`,'显示歌词')}</div>
           <div class="np-motion-progress" id="np-motion-progress" hidden></div>
           <div class="np-am-meta-row">
-            <div class="np-am-meta-copy"><strong class="np-am-song">${e(t.name)}</strong><small class="np-am-sub">${e(meta)}</small></div>
+            <div class="np-am-meta-copy"><strong class="np-am-song">${e(t.name)}</strong><small class="np-am-sub np-meta-trigger" ${trackMetaTrigger()}>${e(meta)}</small></div>
             <div class="np-am-meta-actions">${actionsHTML}</div>
           </div>
         </div>
@@ -8541,7 +8637,7 @@ function playerBottomBar(t,land=false){
   if(land)return '<div class="np-land-tools glass">'+items+'</div>';
   return `<div class="np-bottom np-bottom-custom" data-bottom-count="${actions.length}" data-bottom-actions="${actions.join(' ')}">${items}</div>`;
 }
-function nowPlayingHTML(t){if(prefs.appleMusicPlayer)return appleMusicNowPlayingHTML(t);const meta=[t.artist,t.album?.name].filter(Boolean).join(' — ');return `<section class="now-playing np-immersive" role="dialog" aria-modal="true" aria-label="正在播放">${nowPlayingLandscape(t)}<div class="np-grab" id="np-grab" aria-label="下拉关闭播放页"><i></i></div><div class="np-backdrop" style="background-image:url('${e(imageURL(t.cover)).replaceAll("'",'%27')}')"></div><div aria-hidden="true" class="np-flow"></div><div aria-hidden="true" class="np-motion"><div class="np-motion-base"></div><video class="np-motion-video" muted playsinline loop autoplay preload="auto"></video><div class="np-motion-top-scrim"></div></div><header class="np-head${showLyric?'':' no-thumb'}"><span class="np-thumb-slot">${cover(t.cover,'np-thumb')}</span><div class="np-head-meta"><strong id="np-title">${e(t.name)}</strong><small id="np-artist">${e(meta)}</small></div>${round(isTrackLiked(t)?'heartFill':'heart',()=>likeTrack(player.queue[player.index]),isTrackLiked(t)?'取消喜欢':'喜欢歌曲',isTrackLiked(t)?'accent':'').replace('<button ','<button data-np-like="1" ')}${button(icon('more'),()=>nowPlayingMenu(player.queue[player.index],player.index),'','歌曲菜单')}</header><div class="np-pager" id="np-pager"><div class="np-page"><div class="np-cover-wrap" id="np-visual">${button(cover(t.cover,`np-cover ${transportPlaying()?'':'paused'}`),()=>{const cur=player.queue[player.index]||t;if(prefs.artworkLink&&(cur.album?.mid||cur.album?.id)){openAlbumForTrack(cur);}else toggleLyrics();},'','打开专辑')}</div><div class="np-motion-progress" id="np-motion-progress" hidden></div><div class="np-strip" id="np-strip" role="button" aria-label="查看歌词" ${bind(()=>{if(!showLyric)toggleLyrics();})}></div></div><div class="np-page np-comments" id="np-comments"><div class="loading"><span class="spinner"></span></div></div></div><div class="np-dots" id="np-dots"><i class="on"></i><i></i></div><div class="np-seek"><div class="np-seek-track"><input id="seek" type="range" min="0" max="${player.duration||t.duration||1}" value="${player.position||0}" aria-label="播放进度"></div><div class="np-time"><span id="elapsed">${time(player.position)}</span><button class="np-quality" id="np-quality" aria-label="切换音质">${icon('eq')}<span>${e(currentQualityBadgeText())}</span></button><span id="remaining">${time(player.duration||t.duration)}</span></div></div><div class="np-controls">${button(icon(player.fm?'trash':'previous'),()=>player.fm?fmTrash():control('previous'),'',player.fm?'不喜欢，换一首':'上一首')}${button(icon(transportPlaying()?'pause':'play'),()=>control('toggle'),'play-main','播放或暂停')}${button(icon('next'),()=>control('next'),'','下一首')}</div><p class="np-error" id="np-error">${e(player.error||'')}</p>${playerBottomBar(t)}</section>`;}
+function nowPlayingHTML(t){if(prefs.appleMusicPlayer)return appleMusicNowPlayingHTML(t);const meta=[t.artist,t.album?.name].filter(Boolean).join(' — ');return `<section class="now-playing np-immersive" role="dialog" aria-modal="true" aria-label="正在播放">${nowPlayingLandscape(t)}<div class="np-grab" id="np-grab" aria-label="下拉关闭播放页"><i></i></div><div class="np-backdrop" style="background-image:url('${e(imageURL(t.cover)).replaceAll("'",'%27')}')"></div><div aria-hidden="true" class="np-flow"></div><div aria-hidden="true" class="np-motion"><div class="np-motion-base"></div><video class="np-motion-video" muted playsinline loop autoplay preload="auto"></video><div class="np-motion-top-scrim"></div></div><header class="np-head${showLyric?'':' no-thumb'}"><span class="np-thumb-slot">${cover(t.cover,'np-thumb')}</span><div class="np-head-meta"><strong id="np-title">${e(t.name)}</strong><small id="np-artist" class="np-meta-trigger" ${trackMetaTrigger()}>${e(meta)}</small></div>${round(isTrackLiked(t)?'heartFill':'heart',()=>likeTrack(player.queue[player.index]),isTrackLiked(t)?'取消喜欢':'喜欢歌曲',isTrackLiked(t)?'accent':'').replace('<button ','<button data-np-like="1" ')}${button(icon('more'),()=>nowPlayingMenu(player.queue[player.index],player.index),'','歌曲菜单')}</header><div class="np-pager" id="np-pager"><div class="np-page"><div class="np-cover-wrap" id="np-visual">${button(cover(t.cover,`np-cover ${transportPlaying()?'':'paused'}`),()=>{const cur=player.queue[player.index]||t;if(prefs.artworkLink&&(cur.album?.mid||cur.album?.id)){openAlbumForTrack(cur);}else toggleLyrics();},'','打开专辑')}</div><div class="np-motion-progress" id="np-motion-progress" hidden></div><div class="np-strip" id="np-strip" role="button" aria-label="查看歌词" ${bind(()=>{if(!showLyric)toggleLyrics();})}></div></div><div class="np-page np-comments" id="np-comments"><div class="loading"><span class="spinner"></span></div></div></div><div class="np-dots" id="np-dots"><i class="on"></i><i></i></div><div class="np-seek"><div class="np-seek-track"><input id="seek" type="range" min="0" max="${player.duration||t.duration||1}" value="${player.position||0}" aria-label="播放进度"></div><div class="np-time"><span id="elapsed">${time(player.position)}</span><button class="np-quality" id="np-quality" aria-label="切换音质">${icon('eq')}<span>${e(currentQualityBadgeText())}</span></button><span id="remaining">${time(player.duration||t.duration)}</span></div></div><div class="np-controls">${button(icon(player.fm?'trash':'previous'),()=>player.fm?fmTrash():control('previous'),'',player.fm?'不喜欢，换一首':'上一首')}${button(icon(transportPlaying()?'pause':'play'),()=>control('toggle'),'play-main','播放或暂停')}${button(icon('next'),()=>control('next'),'','下一首')}</div><p class="np-error" id="np-error">${e(player.error||'')}</p>${playerBottomBar(t)}</section>`;}
 let nowCommentsTimer=0;
 function animateNowPlayingMeta(root){
   if(!root||typeof root.animate!=='function')return;
@@ -8826,8 +8922,8 @@ function wireNowPlaying(){
   // 播放页内的按钮全部走全局 data-call 委托；这里只兜底歌词条与封面点击。
   const quality=$('#np-quality');
   if(quality&&!quality.dataset.wired){quality.dataset.wired='1';quality.addEventListener('click',ev=>{ev.preventDefault();ev.stopPropagation();openQualityMenu();});}
-  const strip=$('#np-strip');if(strip&&!strip.dataset.wired){strip.dataset.wired='1';}
   const sheet=document.querySelector('.now-playing');
+  const strip=$('#np-strip');if(strip&&!strip.dataset.wired){strip.dataset.wired='1';}
   wireLandscapeButtons(sheet);
   if(sheet&&!sheet.dataset.transportWired&&!sheet.classList.contains('np-apple-music')){
     sheet.dataset.transportWired='1';

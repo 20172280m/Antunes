@@ -179,9 +179,11 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 横屏顶部整条（约两栏歌词高度 96pt）均可下拉退出，使用 simultaneousGesture 不遮挡右上/左上操作按钮点击。
+            // 仅横屏启用顶部两栏歌词高度（96pt）下拉退出；竖屏必须用 .none 彻底禁用，
+            // 否则挂在根视图上的 DragGesture 会与竖屏系统缩放下拉手势抢事件导致不灵敏。
             .simultaneousGesture(
-                landscapeTopDismissGesture(enabled: landscape, usesCustomDrag: usesCustomDrag)
+                landscapeTopDismissGesture(enabled: landscape, usesCustomDrag: usesCustomDrag),
+                including: landscape ? .all : .none
             )
             // 横屏歌词保持整屏高度。把手单独覆盖在最上层，不参与双栏布局。
             .overlay(alignment: .top) {

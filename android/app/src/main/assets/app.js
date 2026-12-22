@@ -125,7 +125,7 @@ const pending=new Map();let requestID=0;
 function native(operation,args={},onProgress){return new Promise((resolve,reject)=>{
   // Keep delayed commands tied to the deck that initiated them, even after a focus switch.
   if((operation==='control'||operation==='customSourceSelect')&&player.dual&&args.deck==null&&args.action!=='both')args={...args,deck:player.deck};
-  const id=String(++requestID);const timeout=operation==='pickVideoWallpaper'?null:setTimeout(()=>{pending.delete(id);reject(new Error(operation==='download'?'下载超时，请检查已下载列表':'操作超时，请重试'));},['download','pickPlaylistCover','pickLyricFont','customSourcePickFile','customSourceAvailableQualities','customSourceSelect','qqWebLogin','qqSmsSend','qqSmsLogin','extraQrPoll','extraSmsSend','extraSmsLogin','allPlatformLiked'].includes(operation)?330000:operation==='updatePlaylistCover'?90000:45000);
+  const id=String(++requestID);const timeout=setTimeout(()=>{pending.delete(id);reject(new Error(operation==='download'?'下载超时，请检查已下载列表':'操作超时，请重试'));},['download','pickPlaylistCover','pickLyricFont','customSourcePickFile','customSourceAvailableQualities','customSourceSelect','qqWebLogin','qqSmsSend','qqSmsLogin','extraQrPoll','extraSmsSend','extraSmsLogin','allPlatformLiked'].includes(operation)?330000:operation==='updatePlaylistCover'?90000:45000);
   pending.set(id,{resolve,reject,timeout,onProgress});
   if(window.KumoneNative)window.KumoneNative.call(id,operation,JSON.stringify(args));else{clearTimeout(timeout);pending.delete(id);reject(new Error('请在 Antunes 安卓应用中打开'));}
 });}
@@ -298,7 +298,10 @@ const cache=new Map();let listTracks=[],detail=null,searchQuery='',searchType=1,
 const SEARCH_PLATFORMS=PLATFORM_IDS.map(id=>[id,platformShortName(id)]);
 const SEARCH_ENGINES=[['aggregate','聚合'],...SEARCH_PLATFORMS];
 // 默认聚合只影响当前搜索会话，热榜仍按平台展示；回滚时恢复 activePlatform()。
-function currentSearchPlatform(){return searchPlatform||'aggregate';}
+function currentSearchPlatform(){
+  if(!searchPlatform||searchPlatform==='aggregate')return 'aggregate';
+  return enabledDiscoveryPlatforms().includes(searchPlatform)?searchPlatform:'aggregate';
+}
 function toast(message){const node=$('#toast');node.textContent=message;node.classList.add('visible');clearTimeout(toast.timer);toast.timer=setTimeout(()=>node.classList.remove('visible'),3500);}
 function errorToast(error){toast(error?.message||'操作失败，请重试');}
 const LYRIC_SCALE_MIN=.7,LYRIC_SCALE_MAX=1.6;
@@ -456,11 +459,10 @@ function paintLyricFlow(){
 
   }
 }
-function applyTheme(){document.documentElement.dataset.platformColors=prefs.platformColors===false?'off':'on';applyUiFontScale();applyLyricScale();applyLyricPageAlign();applyLyricColor();void applyLyricFont();if(!['off','clear','frost','native'].includes(prefs.glassStyle)){prefs.glassStyle='native';write('preferences',prefs);}document.documentElement.dataset.glass=prefs.glassStyle;if(prefs.libraryGlass)document.documentElement.dataset.libglass='on';else delete document.documentElement.dataset.libglass;const wallP=prefs.libraryWallpaper||'',wallL=prefs.libraryWallpaperLandscape||'',root=document.documentElement;
+function applyTheme(){document.documentElement.dataset.platformColors=prefs.platformColors===false?'off':'on';applyUiFontScale();applyLyricScale();applyLyricPageAlign();applyLyricColor();void applyLyricFont();if(!['off','clear','frost','native'].includes(prefs.glassStyle)){prefs.glassStyle='native';write('preferences',prefs);}document.documentElement.dataset.glass=prefs.glassStyle;if(prefs.libraryGlass)document.documentElement.dataset.libglass='on';else delete document.documentElement.dataset.libglass;const wallP=themeWall('p')||prefs.libraryWallpaper||'',wallL=themeWall('l')||prefs.libraryWallpaperLandscape||'',root=document.documentElement;
 if(wallP)root.style.setProperty('--lib-wall-p',`url("${wallP}")`);else root.style.removeProperty('--lib-wall-p');
 if(wallL)root.style.setProperty('--lib-wall-l',`url("${wallL}")`);else root.style.removeProperty('--lib-wall-l');
-if((wallP||wallL||wallMovies.p||wallMovies.l)&&prefs.libraryGlass)root.dataset.libwall='on';else delete root.dataset.libwall;
-syncWallpaperVideo();
+if((wallP||wallL)&&prefs.libraryGlass)root.dataset.libwall='on';else delete root.dataset.libwall;
 if(prefs.libraryWallpaperAllTabs)root.dataset.libwallAll='on';else delete root.dataset.libwallAll;const dark=prefs.appearance==='dark'||prefs.appearance==='system'&&matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.dataset.tabLabels=prefs.tabLabels?'on':'off';document.documentElement.dataset.theme=dark?'dark':'light';syncPlatformTheme();native('theme',{dark:$('#page')?.classList.contains('gradient-collection-page')?$('#page').dataset.collectionTone!=='light':dark}).catch(()=>{});refreshAmbient();}
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change',applyTheme);
 let activeSectionAccount='';
@@ -1498,6 +1500,10 @@ function homeFeedEnabledSet(){
   if(!HOME_FEED_PLATFORMS.some(p=>set.has(p)))set.add(homeFeedCurrentPlatform());
   return set;
 }
+function enabledDiscoveryPlatforms(){
+  const set=homeFeedEnabledSet();
+  return homeFeedOrderList().filter(id=>set.has(id));
+}
 // 这两个键与 iOS 共用同一套「逗号分隔裸字符串」格式，不能用 JSON 序列化。
 function homeFeedStore(key,value){try{localStorage.setItem(key,value);}catch{toast('本地存储空间不足，设置尚未保存');}}
 function homeFeedPersist(set){
@@ -1547,7 +1553,10 @@ function homeFeedGrouping(){
 }
 function refreshHomeFeed(){
   tabViewCache.delete('home');
-  if(route.kind==='home')return render();
+  tabViewCache.delete('explore');
+  tabViewCache.delete('search');
+  if(route.kind==='home'||route.kind==='explore')return render();
+  if(route.kind==='search')return refreshSearch();
 }
 // 「推荐页板块」分组：只列 5 个平台的推荐板块。
 function homeFeedSettingsRows(){
@@ -2120,9 +2129,11 @@ async function extraExploreCategoryPage(){
 let explorePlatform='';
 const exploreCategories=new Map();
 async function explorePage(){
-  const platform=explorePlatform||activePlatform(),ticket=renderID;
+  const platforms=enabledDiscoveryPlatforms();
+  const preferred=explorePlatform||activePlatform();
+  const platform=platforms.includes(preferred)?preferred:(platforms.includes(activePlatform())?activePlatform():platforms[0]),ticket=renderID;
   const extra=Object.hasOwn(EXTRA_EXPLORE_CATEGORIES,platform),title=extra?'探索':'精选';
-  const tabs=discoveryPlatformTabs(PLATFORM_IDS,platform,id=>{explorePlatform=id;render();},'精选与探索平台');
+  const tabs=discoveryPlatformTabs(platforms,platform,id=>{explorePlatform=id;render();},'精选与探索平台');
   const head=header(title,'',tabs);
   if(extra){
     const results=await Promise.all(EXTRA_EXPLORE_CATEGORIES[platform].map(async category=>{
@@ -4182,6 +4193,12 @@ async function collectionsPage(){
     const sub=qqLibrary?.collectedPlaylists||[];
     return header('我的收藏')+chips+(sub.length?`<div class="grid">${sub.map(x=>card({...x,platform:'qq'},'playlist')).join('')}</div>`:empty('还没有收藏歌单'));
   }
+  if(isExtraMode()&&extraAccount.platform==='kugou'){
+    await loadExtraLibrary();
+    const albums=extraLibrary?.albums||[];
+    return header('我的收藏')+(albums.length?'<div class="grid">'+albums.map(x=>card(x,'album')).join('')+'</div>':
+      empty(Array.isArray(extraLibrary?.albums)?'还没有收藏专辑':'暂时无法加载收藏专辑'));
+  }
   if(isExtraMode())return header('我的收藏')+empty('当前平台暂不支持我的收藏','收藏的歌单可在“我的”页查看','star');
   if(!loggedIn)return header('我的收藏')+loginPrompt();const type=route.section||'albums';const r=await api(type==='albums'?'/album/sublist':'/artist/sublist',{limit:500,offset:0,total:true});return header('我的收藏')+`<div class="chips">${button('专辑',()=>{route.section='albums';render();},`chip ${type==='albums'?'active':''}`)}${button('歌手',()=>{route.section='artists';render();},`chip ${type==='artists'?'active':''}`)}</div>`+((r.data||[]).length?`<div class="grid">${r.data.map(x=>card(x,type==='albums'?'album':'artist')).join('')}</div>`:empty(type==='albums'?'还没有收藏专辑':'还没有关注歌手'));
 }
@@ -4198,7 +4215,12 @@ const hotMetaCache={};
 const HOT_SEARCH_LIMIT=30;
 const HOT_TRACE_ID_RE=/^(?:20\d{12}[0-9a-f]{6,}|[0-9a-f]{20,}|\d{12,})$/i;
 let hotSearchPlatform='',hotCoverGen=0;
-function currentHotSearchPlatform(){return hotSearchPlatform||(currentSearchPlatform()==='aggregate'?activePlatform():currentSearchPlatform());}
+function currentHotSearchPlatform(){
+  const platforms=enabledDiscoveryPlatforms();
+  const candidate=hotSearchPlatform||(currentSearchPlatform()==='aggregate'?activePlatform():currentSearchPlatform());
+  if(platforms.includes(candidate))return candidate;
+  return platforms.includes(activePlatform())?activePlatform():platforms[0];
+}
 function isValidHotWord(w){
   const s=String(w||'').trim();
   return !!s&&s.length<=40&&!HOT_TRACE_ID_RE.test(s);
@@ -4340,7 +4362,7 @@ function renderHotSearchSection(target,ticket,session){
   const words=hit?.words||[];
   const recent=read(searchHistoryKey(),[]);
   const recentHTML=recent.length?`<section class="section"><div class="section-head"><h2>最近搜索</h2>${button('清除',()=>{write(searchHistoryKey(),[]);refreshSearch();})}</div><div class="chips">${recent.map(text=>button(e(text),()=>{searchQuery=text;$('#query').value=text;refreshSearch();},'chip')).join('')}</div></section>`:'';
-  const tabs=SEARCH_PLATFORMS.map(([id,label])=>button(label,()=>{hotSearchPlatform=id;refreshSearch();},`chip ${hp===id?'active':''}`)).join('');
+  const tabs=enabledDiscoveryPlatforms().map(id=>button(platformShortName(id),()=>{hotSearchPlatform=id;refreshSearch();},`chip ${hp===id?'active':''}`)).join('');
   let body='';
   if(!hit&&!words.length){
     body='<div class="page-loading" role="status" aria-label="加载热搜"><span class="spinner"></span></div>';
@@ -4363,7 +4385,8 @@ function renderHotSearchSection(target,ticket,session){
 }
 async function fetchAggregateSearch(q,kind,limit){
   const active=activePlatform();
-  const order=[active,...PLATFORM_IDS.filter(p=>p!==active)];
+  const enabled=enabledDiscoveryPlatforms();
+  const order=enabled.includes(active)?[active,...enabled.filter(p=>p!==active)]:enabled;
   const perLimit=Math.min(limit,kind===1?20:15);
   const timeout=new Promise(res=>setTimeout(()=>res(null),3500));
   const tasks=order.map(p=>Promise.race([(async()=>{
@@ -4397,7 +4420,8 @@ async function updateSearch(ticket){
   if(!target||!filters||!clear)return;
   clear.hidden=!q;
   if(title)title.textContent=q?'搜索：'+q:'搜索';
-  if(engines)engines.innerHTML=`<div class="chips search-engine-chips" data-platform="${e(sp)}">${SEARCH_ENGINES
+  const enginesList=[['aggregate','聚合'],...enabledDiscoveryPlatforms().map(id=>[id,platformShortName(id)])];
+  if(engines)engines.innerHTML=`<div class="chips search-engine-chips" data-platform="${e(sp)}">${enginesList
     .map(([id,label])=>button(label,()=>{searchPlatform=id;if(!q&&id!=='aggregate')hotSearchPlatform=id;refreshSearch();},`chip ${sp===id?'active':''}`)).join('')}</div>`;
   filters.innerHTML=q?`<div class="chips search-type-chips">${[[0,'综合'],[1,'单曲'],[100,'歌手'],[10,'专辑'],[1000,'歌单']]
     .map(([id,label])=>button(label,()=>{searchType=id;refreshSearch();},`chip ${type===id?'active':''}`)).join('')}</div>`:'';
@@ -6186,7 +6210,7 @@ async function loadExtraLibrary(){
     const fresh=await native('extraLibrary');
     if(session!==sessionGeneration||!isExtraMode())return null;
     if(fresh&&typeof fresh==='object'){
-      if(navigator.onLine===false||(!fresh.likedPlaylist&&!fresh.created?.length&&!fresh.collected?.length&&!fresh.likedIds?.length))return extraLibrary;
+      if(navigator.onLine===false||(!fresh.likedPlaylist&&!fresh.created?.length&&!fresh.collected?.length&&!fresh.albums?.length&&!fresh.likedIds?.length))return extraLibrary;
       if(extraAccount.platform==='qishui'){
         if(!fresh.createdLoaded){
           const previous=extraLibrary||readCachedExtraLibrary();
@@ -6659,59 +6683,139 @@ function bindChange(fn){return `data-change="${bind(fn).match(/"(\d+)"/)[1]}"`;}
 // 「我的」页玻璃：一个开关，材质按设备自动选。
 function libraryGlassRow(){
   // 材质随设备自动选：iOS 26+ 用液态玻璃，安卓与 iOS 26 以下用磨砂（见 app.css）。
-  const label='“我的”页玻璃';
+  const label='全局玻璃以及壁纸';
   const on=!!prefs.libraryGlass;
-  return `<label class="list-row"><span class="list-label"><strong>${e(label)}</strong><small>${e('开启后可设置图片或视频壁纸')}</small></span><input class="toggle" type="checkbox" aria-label="${e(label)}" ${on?'checked':''} ${bindChange(ev=>{prefs.libraryGlass=ev.target.checked;savePrefs();applyTheme();refreshSettings();})}></label>`;
+  return `<label class="list-row"><span class="list-label"><strong>${e(label)}</strong><small>${e('开启后可设置图片壁纸')}</small></span><input class="toggle" type="checkbox" aria-label="${e(label)}" ${on?'checked':''} ${bindChange(ev=>{prefs.libraryGlass=ev.target.checked;savePrefs();applyTheme();refreshSettings();})}></label>`;
 }
-// Images retain the existing crop flow. Original video files never cross the JS bridge.
-let wallState=null,wallMovies={p:false,l:false},wallVideoAvailable=false,wallBusy=false;
-const wallOrientation=matchMedia('(orientation:landscape)');
-let wallSlot='',wallPlaying=false;
-function syncWallpaperVideo(){
-  const page=$('#page'),kind=page?.dataset.route;
-  const eligible=kind==='library'||(prefs.libraryWallpaperAllTabs&&['home','explore','fm','search'].includes(kind));
-  const direction=wallOrientation.matches?'l':'p';
-  const slot=wallVideoAvailable&&prefs.libraryGlass&&eligible&&wallMovies[direction]?direction:'';
-  const playing=!!slot&&!document.hidden&&!document.querySelector('#overlay .now-playing');
-  if(slot===wallSlot&&playing===wallPlaying)return;
-  if(slot!==wallSlot)delete document.documentElement.dataset.wallPlaying;
-  wallSlot=slot;wallPlaying=playing;
-  window.KumoneNative?.wallpaperSlot?.(slot,playing);
+let wallState=null,wallBusy=false;
+const wallTitles={'p-light':'竖屏浅色壁纸','p-dark':'竖屏深色壁纸','l-light':'横屏浅色壁纸','l-dark':'横屏深色壁纸'};
+const wallActive={},wallLibraryLimit=20;
+let wallThumbs=[],wallExpanded=false,wallImporting=false;
+function oppositeWall(key){
+  return key[0]+(key.endsWith('-dark')?'-light':'-dark');
 }
-window.addEventListener('wallpaper-frame',({detail})=>{
-  if(wallSlot&&detail===wallSlot)document.documentElement.dataset.wallPlaying=detail;
+function resolvedWallKey(direction){
+  const dark=prefs.appearance==='dark'||prefs.appearance==='system'&&matchMedia('(prefers-color-scheme:dark)').matches;
+  const key=direction+(dark?'-dark':'-light');
+  const other=oppositeWall(key);
+  if(wallActive[key])return key;
+  if(wallActive[other])return other;
+  return direction;
+}
+function themeWall(direction){
+  const key=resolvedWallKey(direction);
+  return wallActive[key];
+}
+// 大图和缩略图分别存储，启动时只读缩略图和当前使用的四张裁剪图。
+const wallDatabase=new Promise((resolve,reject)=>{
+  const req=indexedDB.open('AntunesWallpapers',1);
+  req.onupgradeneeded=()=>req.result.createObjectStore('images');
+  req.onsuccess=()=>resolve(req.result);
+  req.onerror=()=>reject(req.error);
 });
-window.addEventListener('wallpaper-importing',()=>toast('正在导入原视频…'));
-window.addEventListener('wallpaper-error',()=>{
-  delete document.documentElement.dataset.wallPlaying;
-  toast('当前设备无法播放此视频壁纸');
-});
-wallOrientation.addEventListener('change',syncWallpaperVideo);
-document.addEventListener('visibilitychange',syncWallpaperVideo);
-new MutationObserver(syncWallpaperVideo).observe($('#page'),{attributes:true,attributeFilter:['data-route']});
-new MutationObserver(syncWallpaperVideo).observe($('#overlay'),{childList:true});
+async function wallTransaction(action,mode='readonly'){
+  const db=await wallDatabase;
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('images',mode);
+    const result=action(tx.objectStore('images'));
+    tx.oncomplete=()=>resolve(result?.result);
+    tx.onabort=()=>reject(tx.error||new Error('壁纸存储失败'));
+  });
+}
+const wallReady=wallTransaction(store=>{
+  for(const key of Object.keys(wallTitles))store.get(key).onsuccess=event=>{wallActive[key]=event.target.result;};
+  return store.getAll(IDBKeyRange.bound('thumb:','thumb;'));
+}).then(rows=>{
+  wallThumbs=rows.reverse();
+  applyTheme();
+  if(overlayKind==='settings')refreshSettings();
+}).catch(()=>toast('壁纸库暂时不可用'));
+async function saveThemeWall(key,url){
+  await wallReady;
+  await wallTransaction(store=>url?store.put(url,key):store.delete(key),'readwrite');
+  wallActive[key]=url;
+  applyTheme();
+  if(overlayKind==='settings')refreshSettings();
+}
+async function importWallPhoto(file){
+  const image=await createImageBitmap(file);
+  try{
+    const resize=side=>{
+      const k=Math.min(1,side/Math.max(image.width,image.height));
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(image.width*k));
+      canvas.height=Math.max(1,Math.round(image.height*k));
+      canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
+      return canvas.toDataURL('image/jpeg',0.91);
+    };
+    const id=Date.now()+'-'+generateUUID(),thumb={id,src:resize(320)},source=resize(2400);
+    await wallTransaction(store=>{
+      const count=store.count(IDBKeyRange.bound('thumb:','thumb;'));
+      count.onsuccess=()=>{
+        if(count.result>=wallLibraryLimit){store.transaction.abort();return;}
+        store.add(source,'photo:'+id);
+        store.add(thumb,'thumb:'+id);
+      };
+    },'readwrite');
+    wallThumbs.unshift(thumb);
+  }finally{image.close();}
+}
+function addWallPhotos(){
+  if(wallImporting||wallThumbs.length>=wallLibraryLimit)return;
+  const input=document.createElement('input');
+  input.type='file';input.accept='image/*';input.multiple=true;
+  input.onchange=async()=>{
+    wallImporting=true;
+    try{
+      await wallReady;
+      for(const file of input.files){
+        if(wallThumbs.length>=wallLibraryLimit){toast('壁纸库最多保存 20 张');break;}
+        try{await importWallPhoto(file);}catch{toast('导入失败，请检查图片或可用空间');}
+      }
+    }finally{wallImporting=false;refreshSettings();}
+  };
+  input.click();
+}
+function wallPhotoMenu(id){
+  const items=Object.entries(wallTitles).map(([key,title])=>[title,'image',async()=>{
+    try{
+      const src=await wallTransaction(store=>store.get('photo:'+id));
+      if(!src)throw new Error('找不到图片');
+      openWallpaperCrop(src,key);
+    }catch(err){errorToast(err);}
+  }]);
+  items.push([null],['删除','trash',()=>confirmAction('从壁纸库删除这张图片？','已应用的壁纸和系统相册原图会保留。',async()=>{
+    try{
+      await wallTransaction(store=>{store.delete('photo:'+id);store.delete('thumb:'+id);},'readwrite');
+      wallThumbs=wallThumbs.filter(x=>x.id!==id);
+      if(overlayKind==='settings')refreshSettings();
+    }catch(err){errorToast(err);}
+  }),true]);
+  menu('此壁纸作用于',items);
+}
+function wallpaperSection(){
+  const rows=Object.entries(wallTitles).map(([key,title])=>{
+    const items=[['选择图片','image',()=>pickWallpaper(key)]];
+    if(wallActive[key])items.push(['清除图片壁纸','trash',()=>saveThemeWall(key,'').catch(errorToast),true]);
+    const other=oppositeWall(key);
+    const state=wallActive[key]?'已设置':wallActive[other]?
+      (other.endsWith('-dark')?'沿用深色':'沿用浅色'):'沿用通用壁纸';
+    return listRow(title,'image',()=>menu(title,items),'<small class="row-value">'+state+'</small>');
+  }).join('');
+  const photos=wallThumbs.slice(0,wallExpanded?wallLibraryLimit:8).map(({id,src})=>
+    button('<img alt="" src="'+src+'">',()=>wallPhotoMenu(id),'wall-thumb','设置壁纸')).join('');
+  return '<div class="group-label">壁纸</div><div class="group">'+wallpaperRow()+rows+wallpaperScopeRow()+
+    '<div class="wall-library"><div class="wall-library-head"><strong>壁纸库</strong>'+
+    (wallThumbs.length>8?button(wallExpanded?'收起':'查看全部 ('+wallThumbs.length+')',()=>{wallExpanded=!wallExpanded;refreshSettings();},'accent'):'<small>'+wallThumbs.length+'/20</small>')+
+    (wallThumbs.length<20?button(wallImporting?'导入中…':'＋ 添加图片',addWallPhotos,'accent'):'')+
+    '</div><small>最多保存 20 张，点击缩略图设置壁纸或删除。</small><div class="wall-grid">'+photos+'</div></div></div>';
+}
 
 function wallImageKey(slot){return slot==='l'?'libraryWallpaperLandscape':'libraryWallpaper';}
-async function pickWallpaperVideo(slot){
-  if(!wallVideoAvailable){toast('视频壁纸需要更新 Android 安装包');return;}
-  if(wallBusy)return;
-  wallBusy=true;
-  try{
-    if(!await native('pickVideoWallpaper',{slot}))return;
-    wallMovies[slot]=true;
-    prefs[wallImageKey(slot)]='';
-    savePrefs();
-    if(overlayKind==='settings')refreshSettings();
-    toast((slot==='l'?'横屏':'竖屏')+'视频壁纸已设置 · 静音循环');
-  }catch(err){errorToast(err);}
-  finally{wallBusy=false;}
-}
 async function setWallpaperImage(slot,url){
   if(wallBusy)return false;
   wallBusy=true;
   try{
-    if(wallMovies[slot])await native('clearVideoWallpaper',{slot});
-    wallMovies[slot]=false;
     prefs[wallImageKey(slot)]=url;
     savePrefs();
     if(overlayKind==='settings')refreshSettings();
@@ -6720,17 +6824,15 @@ async function setWallpaperImage(slot,url){
   finally{wallBusy=false;}
 }
 function wallpaperRow(){
-  const v=!!prefs.libraryWallpaper||wallMovies.p, l=!!prefs.libraryWallpaperLandscape||wallMovies.l;
-  const state=[wallMovies.p?'竖屏视频':v?'竖屏已设置':'竖屏未设置',wallMovies.l?'横屏视频':l?'横屏已设置':'横屏未设置'].join(' · ');
+  const v=!!prefs.libraryWallpaper, l=!!prefs.libraryWallpaperLandscape;
+  const state=[v?'竖屏已设置':'竖屏未设置',l?'横屏已设置':'横屏未设置'].join(' · ');
   const items=[
     ['选择竖屏图片','image',()=>pickWallpaper('p')],
-    ['选择竖屏视频','play',()=>pickWallpaperVideo('p')],
     ['选择横屏图片','image',()=>pickWallpaper('l')],
-    ['选择横屏视频','play',()=>pickWallpaperVideo('l')],
   ];
   if(v)items.push(['清除竖屏壁纸','trash',()=>setWallpaperImage('p',''),true]);
   if(l)items.push(['清除横屏壁纸','trash',()=>setWallpaperImage('l',''),true]);
-  return `<button type="button" class="list-row" aria-label="“我的”页壁纸" ${bind(()=>menu('“我的”页壁纸',items))}><span class="list-label"><strong>“我的”页壁纸</strong><small>${e(state)} · 支持视频壁纸</small></span>${icon('chevron')}</button>`;
+  return `<button type="button" class="list-row" aria-label="壁纸" ${bind(()=>menu('壁纸',items))}><span class="list-label"><strong>通用壁纸</strong><small>${e(state)}</small></span>${icon('chevron')}</button>`;
 }
 
 // 壁纸默认只铺「我的」页；打开这个开关才铺到其他板块页（推荐/精选/漫游/搜索）。
@@ -6757,18 +6859,23 @@ function pickWallpaper(key){
 
 function openWallpaperCrop(src,key){
   if(!src)return;
-  const label=key==='l'?'主页横屏壁纸':'主页竖屏壁纸';
+  wallState=null;
+  const label=wallTitles[key]||(key==='l'?'主页横屏壁纸':'主页竖屏壁纸');
   // showOverlay(kind, body, {title,onDone})：body 在前，选项在后
   showOverlay('wallpaper',
     `<div class="wall-crop"><p class="wall-hint">双指缩放、拖动调整，框里就是壁纸显示的范围</p><div class="wall-stage"><div class="wall-frame"><img class="wall-img" src="${src}" alt=""></div></div></div>`,
     {title:label,onDone:async()=>{
       const url=bakeWallpaper();
       if(!url){toast('裁剪失败，换一张试试');return;}
+      if(wallTitles[key]){
+        try{await saveThemeWall(key,url);closeOverlay();}catch(err){errorToast(err);}
+        return;
+      }
       if(!await setWallpaperImage(key,url))return;
       // 关掉裁剪面板和它下面那层设置，直接回「我的」页看效果（closeOverlay 恢复设置那层时会顺带 render）
       closeOverlay();closeOverlay();
     }});
-  requestAnimationFrame(()=>initWallCrop(key));
+  requestAnimationFrame(()=>initWallCrop(key[0]));
 }
 
 function initWallCrop(key){
@@ -6950,7 +7057,7 @@ const settingsCatalog=[
   ["accounts","账号管理","user","#3478ea","当前账号|个人简介,添加账号|切换账号 退出登录 重新登录,导出登录数据|剪贴板,导入登录数据|剪贴板"],
   ["playback","播放与音效","music","#ed4563","播放来源|音源模式 路径优先 官方,Wi-Fi 音质|无损 Hi-Res wifi,移动数据音质|蜂窝,下载音质,自动续播|主动暂停时不续播,允许与其他应用同时播放|共同播放 混音播放,音效|均衡器 EQ,睡眠定时|定时关闭,自动混音|智能衔接 淡入淡出 mix"],
   ["sources","音源管理","fm","#e58221","自定义音源|脚本 导入"],
-  ["appearance","主页外观与壁纸","album","#645ad7","主题|浅色 深色 跟随系统,我的页玻璃|液态玻璃,自定义壁纸|视频壁纸 视频 图片 横屏壁纸 竖屏壁纸 壁纸用于其他板块页,玻璃样式|自建玻璃 高透磨砂 清透玻璃 原生磨砂,平台主题色,主界面环境色|背景色强度,全局字体大小|缩放"],
+  ["appearance","主页外观与壁纸","album","#645ad7","主题|浅色 深色 跟随系统,全局玻璃以及壁纸|液态玻璃 我的页玻璃,壁纸|浅色壁纸 深色壁纸 壁纸库 自定义壁纸 图片 横屏壁纸 竖屏壁纸 壁纸用于其他板块页,玻璃样式|自建玻璃 高透磨砂 清透玻璃 原生磨砂,平台主题色,主界面环境色|背景色强度,全局字体大小|缩放"],
   ["sections","底栏与板块","grid","#3478ea","底栏风格|板块管理 底栏管理 双播放器底栏 竖式底栏 Safari底栏 歌词底栏 仅板块底栏,底栏图标粗细,底栏文字,底栏歌词对齐,冷启动板块|启动页,推荐页板块|分组方式 横屏分组 QQ音乐 网易云 酷狗 汽水 波点,我的音乐板块|最近播放 每日推荐 我的收藏 我的下载 音乐云盘 听歌排行,主页歌单展示|创建的歌单 收藏的歌单 我喜欢的音乐 其他已登录账号,右上角功能管理|切换账号 搜索按钮 私信"],
   ["player","播放器与歌单风格","play","#e94c43","动态封面,Apple Music播放器|AppleMusic 播放器风格,底部常用功能管理|底部按钮,竖屏歌单封面风格|经典 渐变,横屏歌单封面风格|Cover Flow 流光"],
   ["general","通用","gear","#7c8390","触控反馈|振动,Android Auto|车载 车机"],
@@ -7042,11 +7149,11 @@ function setupSettingsSearch(body){
 }
 function locateSettingsTarget(body,target,scroll){
   if(!target)return;
-  const label=({'自定义壁纸':prefs.libraryGlass?'壁纸':'全局玻璃以及壁纸','导出登录数据':'导出','导入登录数据':'导入'})[target]||target;
+  const label=({'壁纸':prefs.libraryGlass?'壁纸':'全局玻璃以及壁纸','导出登录数据':'导出','导入登录数据':'导入'})[target]||target;
   const normalize=text=>text.replace(/[“”\s]/g,'').toLowerCase();
   const title=normalize(label);
   const rows=[...body.querySelectorAll('.list-row,.group-label,.account-current-group,details[data-section-group] > summary')];
-  const row=rows.find(el=>normalize(el.textContent).includes(title));
+  const row=rows.find(el=>normalize(el.textContent)===title)||rows.find(el=>normalize(el.textContent).includes(title));
   if(!row)return;
   const group=row.closest('details[data-section-group]');
   if(scroll&&group){
@@ -7481,9 +7588,9 @@ function settingsHTML(){
     case 'appearance': {
       const uiScalePct=Math.round(clampUiFontScale(prefs.uiFontScale)*100);
       const size=stepperRow(`全局字体大小 ${uiScalePct}%`,uiScalePct>85,uiScalePct<135,()=>setUiFontScale((uiScalePct-5)/100),()=>setUiFontScale((uiScalePct+5)/100));
-      return group(`${selectRow('主题','appearance',[['system','跟随系统'],['light','浅色'],['dark','深色']])}${selectRow('玻璃样式','glassStyle',[['native','原生磨砂'],['frost','高透磨砂'],['clear','清透玻璃'],['off','关闭']],applyTheme)}${libraryGlassRow()}${prefs.libraryGlass?wallpaperRow():''}${prefs.libraryGlass&&(prefs.libraryWallpaper||prefs.libraryWallpaperLandscape||wallMovies.p||wallMovies.l)?wallpaperScopeRow():''}${toggleRow('平台主题色','platformColors',()=>{invalidateTabViews();chromeKey='';renderChrome();},true)}${toggleRow('主界面环境色','ambient',()=>{refreshSettings();refreshAmbient();})}${prefs.ambient?ambientIntensityRow():''}`)+
+      return group(`${selectRow('主题','appearance',[['system','跟随系统'],['light','浅色'],['dark','深色']])}${selectRow('玻璃样式','glassStyle',[['native','原生磨砂'],['frost','高透磨砂'],['clear','清透玻璃'],['off','关闭']],applyTheme)}${libraryGlassRow()}${toggleRow('平台主题色','platformColors',()=>{invalidateTabViews();chromeKey='';renderChrome();},true)}${toggleRow('主界面环境色','ambient',()=>{refreshSettings();refreshAmbient();})}${prefs.ambient?ambientIntensityRow():''}`)+
         group(size)+
-        '<p class="group-note">全局字体大小等比例缩放界面文字（不影响歌词大小）。</p>';
+        '<p class="group-note">全局字体大小等比例缩放界面文字（不影响歌词大小）。</p>'+(prefs.libraryGlass?wallpaperSection():'');
     }
     default: return `<div class="settings-index">${settingsIndexHTML()}</div>
       <div class="settings-search-dock"><div class="settings-search glass">${icon('search')}<input id="settings-search-input" type="search" placeholder="搜索设置" aria-label="搜索设置" value="${e(settingsSearchQuery)}"><button type="button" class="settings-search-clear"${settingsSearchQuery?'':' hidden'} aria-label="清空搜索">${icon('close')}</button></div><button type="button" class="settings-search-cancel glass" hidden>取消</button></div>`;
@@ -8974,21 +9081,29 @@ function setupDismissDrag(){
     if(grab?.contains(e.target)){
       // 拖出顶部把手后继续接收这一根手指的事件，避免歌词滚动接管。
       handlePointer=e.pointerId;
+      // 横屏把手只管起手。由整页持有指针，折返穿过把手时不重新命中歌词或按钮。
+      if(landscapePlayer.matches){
+        sheet.setPointerCapture(e.pointerId);
+        origin={x:e.clientX,y:e.clientY};
+        return;
+      }
       grab.setPointerCapture(e.pointerId);
     }else if(landscapePlayer.matches||e.target.closest('button,input'))return;
     if(handlePointer!==null)begin(e.clientY);
     else origin={x:e.clientX,y:e.clientY};
   },{passive:true});
   sheet.addEventListener('pointermove',e=>{
-    if(!e.isPrimary)return;
+    if(!e.isPrimary||(handlePointer!==null&&handlePointer!==e.pointerId))return;
     if(origin){
       const dx=Math.abs(e.clientX-origin.x),dy=e.clientY-origin.y;
-      if(Math.max(dx,Math.abs(dy))<8)return;
+      if(handlePointer!==null){
+        if(dy<3||dy<=dx)return;
+      }else if(Math.max(dx,Math.abs(dy))<8)return;
       const start=origin;origin=null;
       if(dy<=dx||sheet.dataset.rightDrag)return;
       begin(start.y);
     }
-    if(handlePointer===null||handlePointer===e.pointerId)move(e.clientY);
+    move(e.clientY);
   },{passive:true});
   const finish=e=>{
     if(!e.isPrimary||(handlePointer!==null&&handlePointer!==e.pointerId))return;
@@ -8998,7 +9113,10 @@ function setupDismissDrag(){
   };
   sheet.addEventListener('pointerup',finish,{passive:true});
   sheet.addEventListener('pointercancel',finish,{passive:true});
-  grab?.addEventListener('lostpointercapture',e=>{if(handlePointer===e.pointerId)finish(e);});
+  sheet.addEventListener('lostpointercapture',e=>{
+    if(handlePointer!==e.pointerId||sheet.hasPointerCapture(e.pointerId)||grab?.hasPointerCapture(e.pointerId))return;
+    finish(e);
+  });
 }
 function closeWithDrop(sheet){
   sheet.classList.add('dragging');
@@ -9706,8 +9824,6 @@ async function boot(){applyTheme();if(!prefs.ambientOffMigrated){prefs.ambient=f
   if(!prefs.sectionOrderV2Migrated){const oldLib='liked,daily,recents,rank,collections,downloads,cloud',newLib=['liked','daily','recents','collections','downloads','cloud','rank'],newTab=['showHome','showExplore','showFM','showSearch','showLibrary'];if(!Array.isArray(prefs.libraryOrder)||prefs.libraryOrder.join(',')===oldLib)prefs.libraryOrder=newLib.slice();if(prefs.accountSections&&typeof prefs.accountSections==='object'){for(const s of Object.values(prefs.accountSections)){if(!s||typeof s!=='object')continue;if(Array.isArray(s.libraryOrder)&&s.libraryOrder.join(',')===oldLib)s.libraryOrder=newLib.slice();if(Array.isArray(s.tabOrder)&&(s.tabOrder.join(',')==='home,explore,library,search'||s.tabOrder.join(',')==='showHome,showExplore,showLibrary,showSearch'))s.tabOrder=newTab.slice();}}prefs.sectionOrderV2Migrated=true;savePrefs();}
   if(!prefs.searchOffMigrated){prefs.showSearch=false;prefs.searchOffMigrated=true;write('preferences',prefs);}if(!prefs.losslessDefault){prefs.losslessDefault=true;if(prefs.quality==='exhigh')prefs.quality='lossless';savePrefs();}if(!prefs.qualityWifi){prefs.qualityWifi=prefs.quality||'lossless';savePrefs();}if(!prefs.qualityCellular){prefs.qualityCellular=prefs.quality||'lossless';savePrefs();}if(!prefs.downloadQuality)prefs.downloadQuality='lossless';try{await native('qualityWifi',{value:prefs.qualityWifi}).catch(()=>{});await native('qualityCellular',{value:prefs.qualityCellular}).catch(()=>{});await native('quality',{value:prefs.qualityWifi||prefs.quality});await native('downloadQuality',{value:prefs.downloadQuality});const status=await native('status');
   dualSupported=!!status.dualSupported;
-  wallVideoAvailable=!!status.wallpaperVideos;
-  if(wallVideoAvailable){wallMovies=status.wallpaperVideos;applyTheme();}
   androidAutoAvailable=typeof status.androidAuto==='boolean';androidAutoEnabled=status.androidAuto===true;supportsAccountSwitching=status.accountSwitching===true;loggedIn=status.loggedIn;await loadQQStatus();await loadExtraStatus();await restoreLibrary();syncCarLibrary();const restored=await native('state');player={...player,...playbackPresentation(restored)};PlaybackLive=!!restored.live;player.fm=restored.fm===true;const cur0=player.queue&&player.queue[player.index];// 冷启动自动续播：上次是「被终止」就接着播，上次是「用户自己暂停」则按开关跳过（默认跳过）。
 const resumeOnBoot=!restored.live&&!restored.dual&&!restored.liveRadio&&!!prefs.autoResume&&!!cur0&&((restored.savedPlaying??restored.playing)===true||prefs.autoResumeSkipsPause===false);
 if(restored.dual&&!restored.live&&prefs.autoResume){

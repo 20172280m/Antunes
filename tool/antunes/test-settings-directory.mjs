@@ -28,7 +28,7 @@ for(const term of ['日文歌词读音','罗马音','歌词显示']){
 }
 assert.doesNotMatch(ios.slice(ios.indexOf('fileprivate enum SettingsCategory:'),ios.indexOf('struct SettingsView:')),/日文歌词读音|罗马音|歌词显示/);
 for(const [query,category,target] of [
-  ['双播放器','sections','底栏风格'],['视频壁纸','appearance','自定义壁纸'],
+  ['双播放器','sections','底栏风格'],['壁纸库','appearance','壁纸'],
   ['Android auto','general','Android Auto'],['蜂窝','playback','移动数据音质'],
   ['均衡器','playback','音效'],['自动混音','playback','自动混音'],
   ['缩放','appearance','全局字体大小'],['私信','sections','右上角功能管理']
@@ -79,7 +79,7 @@ assert.match(index,/if searchFocused \{[\s\S]*?searchFocused = false\s*query = "
 assert.doesNotMatch(index,/\.appSearchable\(|\.background\(Color\(uiColor: \.systemGroupedBackground\)\)/);
 assert.match(index,/category\(\.accounts, nil\)/);
 assert.deepEqual([...index.matchAll(/link\(\.(\w+)\)/g)].map(m=>m[1]),categories.slice(1));
-for(const label of ['底栏风格','我的页玻璃','自定义壁纸','移动数据音质','CarPlay','右上角功能管理']){
+for(const label of ['底栏风格','全局玻璃以及壁纸','壁纸','移动数据音质','CarPlay','右上角功能管理']){
   assert.ok(ios.includes('.id("'+label+'")'),label);
 }
 console.log('PASS settings directory, lazy rendering, search aliases and iOS navigation');

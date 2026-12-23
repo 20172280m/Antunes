@@ -185,20 +185,22 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" valign="top" width="25%">
-      <a href="docs/screenshots/23-lyrics-style-customization.jpg"><img src="docs/screenshots/23-lyrics-style-customization.jpg" width="185" alt="歌词字体与字号自定义"></a><br>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/23-lyrics-style-customization.jpg"><img src="docs/screenshots/23-lyrics-style-customization.jpg" width="360" alt="歌词字体与字号自定义"></a><br>
       <sub>歌词字体 · 字号自定义</sub>
     </td>
-    <td align="center" valign="top" width="25%">
-      <a href="docs/screenshots/24-lock-screen-lyrics-cover.jpg"><img src="docs/screenshots/24-lock-screen-lyrics-cover.jpg" width="185" alt="锁屏动态歌词与迷你控制栏"></a><br>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/24-lock-screen-lyrics-cover.jpg"><img src="docs/screenshots/24-lock-screen-lyrics-cover.jpg" width="360" alt="锁屏动态歌词与迷你控制栏"></a><br>
       <sub>锁屏 · 动态歌词与控制</sub>
     </td>
-    <td align="center" valign="top" width="25%">
-      <a href="docs/screenshots/25-lock-screen-full-cover.jpg"><img src="docs/screenshots/25-lock-screen-full-cover.jpg" width="185" alt="锁屏全屏封面"></a><br>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/25-lock-screen-full-cover.jpg"><img src="docs/screenshots/25-lock-screen-full-cover.jpg" width="360" alt="锁屏全屏封面"></a><br>
       <sub>锁屏 · 全屏封面</sub>
     </td>
-    <td align="center" valign="top" width="25%">
-      <a href="docs/screenshots/26-player-dynamic-cover.jpg"><img src="docs/screenshots/26-player-dynamic-cover.jpg" width="185" alt="播放器动态封面"></a><br>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/26-player-dynamic-cover.jpg"><img src="docs/screenshots/26-player-dynamic-cover.jpg" width="360" alt="播放器动态封面"></a><br>
       <sub>播放器 · 动态封面</sub>
     </td>
   </tr>
@@ -323,7 +325,7 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 | 平台 | 文件 | 要求 |
 | --- | --- | --- |
 | Android | `Antunes-<版本>.apk` | Android 10（API 29）及以上 |
-| iOS | `Antunes-<版本>.ipa` | iOS 17 及以上，需自签名安装 |
+| iOS | `Antunes-<版本>.ipa` | iOS 16 及以上，需自签名安装 |
 
 ### 双端应用内更新
 

@@ -16,6 +16,7 @@ struct ArtistDetailView: View {
 
     private var player: PlayerService { PlayerService.shared }
     @EnvironmentObject private var account: AccountStore
+    @Environment(\.openDestination) private var openDestination
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -410,7 +411,10 @@ struct ArtistDetailView: View {
     }
 
     private func albumCard(_ album: AlbumSummary) -> some View {
-        NavigationLink(value: Destination.album(album.id)) {
+        let destination = Destination.album(album.id)
+        return Button {
+            openDestination(destination)
+        } label: {
             CoverCardBody(
                 coverURL: album.picUrl?.resizedImageURL(384),
                 title: album.name,
@@ -418,6 +422,7 @@ struct ArtistDetailView: View {
             )
         }
         .buttonStyle(.interactiveCard)
+        .playlistPreloadBreathing(for: destination)
     }
 
     private func toggleFollow() {

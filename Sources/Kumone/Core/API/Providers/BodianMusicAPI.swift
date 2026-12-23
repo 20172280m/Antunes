@@ -393,6 +393,35 @@ final class BodianMusicAPI {
                         account: [String: String]? = nil) async throws
         -> (playlist: ProviderPlaylist?, songs: [ProviderSong]) {
         let id = reference.playlistID
+        if let aiIndex = reference.aiIndex {
+            let detail = try await aiPlaylist(index: aiIndex, passRecName: reference.passRecName ?? "", account: account)
+            var playlist = ProviderPlaylist(
+                id: 0,
+                name: detail.title,
+                coverURL: detail.songs.first?.coverURL,
+                trackCount: detail.songs.count,
+                source: .bodian
+            )
+            playlist.bodian = reference
+            playlist.kugouIntro = detail.subtitle.isEmpty ? nil : detail.subtitle
+            return (playlist, detail.songs)
+        }
+        if id.hasPrefix("ai:") {
+            let parts = id.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            let aiIndex = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+            let passRecName = parts.count > 2 ? String(parts[2]) : ""
+            let detail = try await aiPlaylist(index: aiIndex, passRecName: passRecName, account: account)
+            var playlist = ProviderPlaylist(
+                id: 0,
+                name: detail.title,
+                coverURL: detail.songs.first?.coverURL,
+                trackCount: detail.songs.count,
+                source: .bodian
+            )
+            playlist.bodian = reference
+            playlist.kugouIntro = detail.subtitle.isEmpty ? nil : detail.subtitle
+            return (playlist, detail.songs)
+        }
         async let info = data("service/playlist/info/\(id)", [("source", String(reference.source))], account: account)
         async let rows = allPages("service/playlist/\(id)/musicList", extra: [("source", String(reference.source))],
                                   field: "list", firstPage: 1, account: account)

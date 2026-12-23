@@ -1174,8 +1174,144 @@ async function play(items,index=0,intent=++playbackIntent,{preferCurrentOfficial
   PlaybackLive=true;
   return intent===playbackIntent;
 }
-function navigate(next){if(selecting){selecting=false;picked.clear();}history.push({route,scroll:$('#page').scrollTop});if(fromRecommendations()&&next.kind!=='search')next.fromRecommendation=true;route=next;render();}
-function back(){if(overlayKind){closeOverlay();return;}if(selecting){selecting=false;picked.clear();}const previous=history.pop();if(previous){route=previous.route;render().then(()=>{if(route===previous.route)$('#page').scrollTop=previous.scroll;});}else switchTab('home');}
+let pendingNavigateToken=0,preloadingCardEl=null,lastClickedCard=null;
+function clearPreloadingCard(){
+  if(preloadingCardEl){preloadingCardEl.classList.remove('card-preloading');preloadingCardEl=null;}
+}
+function warmImageUrl(url){
+  if(!url)return Promise.resolve();
+  return new Promise(resolve=>{
+    const img=new Image();
+    const done=()=>resolve();
+    img.onload=done;img.onerror=done;
+    img.src=url;
+  });
+}
+async function preloadTargetIfNeeded(next){
+  if(navigator.onLine===false)return false;
+  if(next.kind==='album'){
+    const targetPlatform=next.platform||(next.mid?'qq':'netease');
+    if(!next.id&&!next.mid&&(targetPlatform==='netease'||!next.name))return false;
+    const key=JSON.stringify(['entity',targetPlatform,'album',next.mid||next.id||[next.name,next.by]]);
+    if(cache.has(key))return false;
+    await Promise.race([
+      (async()=>{
+        const data=await loadEntity(next,targetPlatform).catch(()=>null);
+        if(data){
+          cache.set(key,data);
+          const pic=data.album?.picUrl||data.album?.coverImgUrl||next.coverUrl||'';
+          if(pic)await warmImageUrl(pic);
+        }
+      })(),
+      new Promise(r=>setTimeout(r,1500))
+    ]);
+    return true;
+  }
+  if(next.kind==='playlist'){
+    const id=next.id,targetPlatform=next.platform||activePlatform(),isExtra=['kugou','qishui','bodian'].includes(targetPlatform),isQQ=targetPlatform==='qq',isToplist=!!next.isToplist;
+    const recommended=!!next.platform&&(next.fromRecommendation===true||route.kind==='explore'||history.some(x=>x.route.kind==='explore'));
+    const qqPublicRead=next.publicRead===true||recommended;
+    const sourceAccount=recommended?homeAccountSlot(targetPlatform):null;
+    const qqUin=next.accountUin||(isQQ&&recommended&&targetPlatform!==activePlatform()?String(sourceAccount?.id||sourceAccount?.uin||''):'');
+    const sourceScope=String(sourceAccount?.id||sourceAccount?.accountId||sourceAccount?.uin||'guest');
+    const baseKey=(isExtra?('extra-playlist-'+targetPlatform+'-'):(isQQ?(isToplist?'qq-top-':'qq-playlist-'):'playlist-'))+id;
+    const key=recommended?`recommend-playlist:${targetPlatform}:${sourceScope}:${baseKey}`:baseKey;
+    const diskKey=recommended?key:(isExtra?`extraPlaylistCache:${targetPlatform}:${extraOwnerId()||'0'}:${id}`:(isQQ?`qqPlaylistCache:${qqAccount.uin||'0'}:${isToplist?'top-':''}${id}`:''));
+    const storeKey=recommended||isToplist||qqUin||next.isRadio?'':playlistSnapshotKey(targetPlatform,id);
+    if(cache.has(key)||(diskKey&&read(diskKey,undefined)))return false;
+    await Promise.race([
+      (async()=>{
+        if(storeKey){
+          const saved=await librarySnapshot(storeKey).catch(()=>null);
+          if(saved?.playlist){
+            cache.set(key,saved);
+            const pic=saved.playlist.coverImgUrl||saved.playlist.coverUrl||next.coverUrl||'';
+            if(pic)await warmImageUrl(pic);
+            return;
+          }
+        }
+        const isRadio=isExtra&&next.isRadio===true;
+        const fresh=isExtra
+          ?{playlist:await native(isRadio?'extraQishuiRadioTracks':'extraPlaylistDetail',isRadio?{id:String(id)}:{id:String(id),isToplist,listId:next.listId||'',specialId:next.specialId||'',sourceType:next.sourceType||0,platform:targetPlatform})}
+          :(isQQ
+            ?await native(isToplist?'qqToplistDetail':'qqPlaylistDetail',{id:String(id),accountUin:qqUin,publicRead:qqPublicRead})
+            :(recommended?await loadRecommendedNeteasePlaylist(id,undefined):await loadPlaylist(id,undefined)));
+        if(fresh?.playlist){
+          const pl=fresh.playlist;
+          if(isExtra){
+            if((!pl.name||pl.name==='歌单')&&next.name)pl.name=next.name;
+            if(!pl.coverImgUrl&&!pl.coverUrl&&next.coverUrl)pl.coverImgUrl=pl.coverUrl=next.coverUrl;
+            if(!pl.coverImgUrl&&pl.coverUrl)pl.coverImgUrl=pl.coverUrl;
+            if(!pl.playCount&&next.playCount)pl.playCount=next.playCount;
+            if(!pl.creator&&targetPlatform)pl.creator={nickname:platformFullName(targetPlatform)};
+          }
+          cache.set(key,fresh);
+          const pic=pl.coverImgUrl||pl.coverUrl||next.coverUrl||'';
+          if(pic)await warmImageUrl(pic);
+        }
+      })().catch(()=>{}),
+      new Promise(r=>setTimeout(r,1500))
+    ]);
+    return true;
+  }
+  return false;
+}
+function navigate(next){
+  if(selecting){selecting=false;picked.clear();}
+  if(fromRecommendations()&&next.kind!=='search')next.fromRecommendation=true;
+  const commit=()=>{
+    clearPreloadingCard();
+    history.push({route,scroll:$('#page').scrollTop});
+    route=next;
+    render();
+  };
+  if(next.kind==='playlist'||next.kind==='album'){
+    const token=++pendingNavigateToken;
+    const originRoute=route,originSession=sessionGeneration;
+    const cardEl=lastClickedCard&&lastClickedCard.isConnected?lastClickedCard:null;
+    clearPreloadingCard();
+    // 先判断是否已缓存；未命中缓存时在当前页播放卡片呼吸动画并预加载后再进入。
+    const targetPlatform=next.platform||(next.kind==='album'?(next.mid?'qq':'netease'):activePlatform());
+    const alreadyCached=next.kind==='album'
+      ?cache.has(JSON.stringify(['entity',targetPlatform,'album',next.mid||next.id||[next.name,next.by]]))
+      :(()=>{
+        const id=next.id,isExtra=['kugou','qishui','bodian'].includes(targetPlatform),isQQ=targetPlatform==='qq',isToplist=!!next.isToplist;
+        const recommended=!!next.platform&&(next.fromRecommendation===true||route.kind==='explore'||history.some(x=>x.route.kind==='explore'));
+        const sourceAccount=recommended?homeAccountSlot(targetPlatform):null;
+        const sourceScope=String(sourceAccount?.id||sourceAccount?.accountId||sourceAccount?.uin||'guest');
+        const baseKey=(isExtra?('extra-playlist-'+targetPlatform+'-'):(isQQ?(isToplist?'qq-top-':'qq-playlist-'):'playlist-'))+id;
+        const key=recommended?`recommend-playlist:${targetPlatform}:${sourceScope}:${baseKey}`:baseKey;
+        const diskKey=recommended?key:(isExtra?`extraPlaylistCache:${targetPlatform}:${extraOwnerId()||'0'}:${id}`:(isQQ?`qqPlaylistCache:${qqAccount.uin||'0'}:${isToplist?'top-':''}${id}`:''));
+        return cache.has(key)||!!(diskKey&&read(diskKey,undefined));
+      })();
+    if(!alreadyCached&&navigator.onLine!==false){
+      const breatheStartedAt=cardEl?performance.now():0;
+      if(cardEl){preloadingCardEl=cardEl;cardEl.classList.add('card-preloading');}
+      void (async()=>{
+        try{await preloadTargetIfNeeded(next);}finally{
+          if(breatheStartedAt&&token===pendingNavigateToken&&sessionGeneration===originSession&&route===originRoute){
+            // 若已触发封面呼吸动画，等待本轮呼吸到达最大位（最小→最大为一循环）后再进入。
+            const elapsed=Math.max(0,performance.now()-breatheStartedAt);
+            const firstPeak=140+560,fullCycle=560*2;
+            const remaining=elapsed<=firstPeak
+              ?(firstPeak-elapsed)
+              :Math.max(0,firstPeak+Math.ceil((elapsed-firstPeak)/fullCycle)*fullCycle-elapsed);
+            if(remaining>10)await new Promise(r=>setTimeout(r,Math.round(remaining)));
+          }
+          if(token!==pendingNavigateToken||sessionGeneration!==originSession||route!==originRoute){
+            if(preloadingCardEl===cardEl)clearPreloadingCard();
+            return;
+          }
+          commit();
+        }
+      })();
+      return;
+    }
+  }
+  ++pendingNavigateToken;
+  commit();
+}
+function back(){++pendingNavigateToken;clearPreloadingCard();if(overlayKind){closeOverlay();return;}if(selecting){selecting=false;picked.clear();}const previous=history.pop();if(previous){route=previous.route;render().then(()=>{if(route===previous.route)$('#page').scrollTop=previous.scroll;});}else switchTab('home');}
 // 板块视图缓存：推荐/精选/我的 来回切换时复用上一次的 DOM 与滚动位置，
 // 不再每次都 loading + 重新请求（TTL 内不刷新，超过 TTL 才真的重新拉）。
 const TAB_VIEW_TTL=30*60*1000;
@@ -9951,7 +10087,7 @@ document.addEventListener('click',ev=>{
   if(!prefs.touchFeedback||!ev.isTrusted||!ev.target.closest('button:enabled,input.toggle:enabled,[role="button"],[data-call]'))return;
   void native('touchFeedback').catch(()=>{});
 },true);
-document.addEventListener('click',ev=>{if(swallowLongPress())return;const button=ev.target.closest('[data-call]');if(!button||button.disabled)return;const fn=callbacks.get(button.dataset.call);if(fn)Promise.resolve().then(()=>fn(ev)).catch(errorToast);});
+document.addEventListener('click',ev=>{if(swallowLongPress())return;const button=ev.target.closest('[data-call]');if(!button||button.disabled)return;lastClickedCard=button.closest('.extra-discovery-card,.card')||button.closest('.list-row')?.querySelector('.playlist-thumb,.list-icon')||null;const fn=callbacks.get(button.dataset.call);if(fn)Promise.resolve().then(()=>fn(ev)).catch(errorToast);});
 // Touch and mouse use the same handle; the list only changes after a valid drop.
 let reorderDrag=null;
 function playlistReorderFrame(){

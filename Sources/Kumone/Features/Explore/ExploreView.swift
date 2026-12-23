@@ -183,20 +183,35 @@ struct ExploreView: View {
             }
             return platforms.first ?? account.activePlatform
         }()
-        VStack(spacing: 0) {
-            DiscoveryPlatformTabs(platforms: platforms, selected: platform, label: "精选与探索平台") {
-                selectedPlatform = $0
+        let isIOS26 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+        let content = Group {
+            switch platform {
+            case .netease: NeteaseExploreView()
+            case .qq: QQExploreView()
+            case .qishui: QishuiExploreView()
+            case .kugou: KugouExploreView()
+            case .bodian: BodianExploreView()
             }
-            Group {
-                switch platform {
-                case .netease: NeteaseExploreView()
-                case .qq: QQExploreView()
-                case .qishui: QishuiExploreView()
-                case .kugou: KugouExploreView()
-                case .bodian: BodianExploreView()
+        }
+        .id(platform)
+        let tabs = DiscoveryPlatformTabs(platforms: platforms, selected: platform, label: "精选与探索平台") {
+            selectedPlatform = $0
+        }
+        Group {
+            if isIOS26 {
+                // 仅限 iOS 26.x：用 safeAreaInset 让内部 ScrollView 直接贴合导航栏底部，
+                // 下滑时大标题才会丝滑收缩为居中显示的小标题；iOS 27+ 保持原样不动。
+                content
+                    .safeAreaInset(edge: .top, spacing: 0) { tabs }
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.large)
+                    #endif
+            } else {
+                VStack(spacing: 0) {
+                    tabs
+                    content
                 }
             }
-            .id(platform)
         }
         .navigationTitle(platform.isExtraPlatform ? "探索" : "精选")
     }
@@ -226,8 +241,9 @@ private struct NeteaseExploreView: View {
                 } else {
                     CardGrid {
                         ForEach(Array(model.playlists.enumerated()), id: \.element.id) { index, playlist in
+                            let destination = Destination.recommendedPlaylist(playlist.id, .netease)
                             Button {
-                                openDestination(.recommendedPlaylist(playlist.id, .netease))
+                                openDestination(destination)
                             } label: {
                                 CoverCardBody(
                                     coverURL: playlist.coverURL?.resizedImageURL(576),
@@ -238,6 +254,7 @@ private struct NeteaseExploreView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .playlistPreloadBreathing(for: destination)
                             .staggeredAppearance(index: index % 10, id: "explore-\(playlist.id)")
                         }
                     }
@@ -316,8 +333,9 @@ struct ToplistGrid: View {
             alignment: .leading, spacing: 20
         ) {
             ForEach(toplists) { toplist in
+                let destination = sourcePlatform.map { Destination.recommendedPlaylist(toplist.id, $0, chart: true) } ?? .chartPlaylist(toplist.id)
                 Button {
-                    openDestination(sourcePlatform.map { Destination.recommendedPlaylist(toplist.id, $0, chart: true) } ?? .chartPlaylist(toplist.id))
+                    openDestination(destination)
                 } label: {
                     HStack(spacing: 14) {
                         CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(256))
@@ -348,6 +366,7 @@ struct ToplistGrid: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .playlistPreloadBreathing(for: destination)
             }
         }
     }

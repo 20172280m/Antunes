@@ -412,7 +412,6 @@ struct SettingsView: View {
     #endif
     #if os(iOS)
     @AppStorage("customGlass") private var customGlass = false
-    @AppStorage(CustomGlassStrength.key) private var customGlassStrength = CustomGlassStrength.original
     #endif
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @AppStorage("lyricBarAlignment") private var lyricBarAlignment = "center"
@@ -1652,26 +1651,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("customGlassToggle")
                 .id("自建玻璃")
                 if customGlass {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("磨砂强度")
-                            Spacer()
-                            Text(customGlassStrength, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(value: $customGlassStrength, in: 0...1) {
-                            Text("磨砂强度")
-                        }
-                        .accessibilityIdentifier("customGlassStrengthSlider")
-                        HStack {
-                            Text("全透明")
-                            Spacer()
-                            Text("完全不透明")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
+                    CustomGlassStrengthRow()
                 }
             }
             #endif
@@ -2312,6 +2292,120 @@ private struct SettingsFormMarker: UIViewRepresentable {
             if let list = formList(in: child, behind: marker) { return list }
         }
         return nil
+    }
+}
+
+/// 隔离 `@AppStorage(CustomGlassStrength.key)` 的监听范围，避免拖动时触发整个设置页 `Form` 重建；
+/// iOS 16 下进一步改用原生 `UISlider`，解决 `Form` cell 刷新打断 SwiftUI `Slider` 拖动手势的问题。
+private struct CustomGlassStrengthRow: View {
+    @AppStorage(CustomGlassStrength.key) private var customGlassStrength = CustomGlassStrength.original
+    @State private var ios16Draft: Double = CustomGlassStrength.original
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("磨砂强度")
+                Spacer()
+                if #unavailable(iOS 17.0) {
+                    Text(ios16Draft, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(customGlassStrength, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if #unavailable(iOS 17.0) {
+                IOS16NativeSlider(
+                    value: ios16Draft,
+                    onChanged: { next in
+                        ios16Draft = next
+                        customGlassStrength = next
+                    },
+                    onEnded: { final in
+                        ios16Draft = final
+                        customGlassStrength = final
+                    }
+                )
+                .frame(height: 32)
+                .accessibilityLabel("磨砂强度")
+                .accessibilityIdentifier("customGlassStrengthSlider")
+                .onAppear { ios16Draft = customGlassStrength }
+                .onChange(of: customGlassStrength) { updated in
+                    if abs(ios16Draft - updated) > 0.001 {
+                        ios16Draft = updated
+                    }
+                }
+            } else {
+                Slider(value: $customGlassStrength, in: 0...1) {
+                    Text("磨砂强度")
+                }
+                .accessibilityIdentifier("customGlassStrengthSlider")
+            }
+            HStack {
+                Text("全透明")
+                Spacer()
+                Text("完全不透明")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct IOS16NativeSlider: UIViewRepresentable {
+    let value: Double
+    let onChanged: (Double) -> Void
+    let onEnded: (Double) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onChanged: onChanged, onEnded: onEnded)
+    }
+
+    func makeUIView(context: Context) -> UISlider {
+        let slider = UISlider()
+        slider.minimumValue = 0
+        slider.maximumValue = 1
+        slider.isContinuous = true
+        slider.value = Float(min(1, max(0, value)))
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.editingEnded(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        return slider
+    }
+
+    func updateUIView(_ slider: UISlider, context: Context) {
+        context.coordinator.onChanged = onChanged
+        context.coordinator.onEnded = onEnded
+        // 拖动期间绝不回写 slider.value，避免 SwiftUI 刷新打断或拉回滑块。
+        guard !slider.isTracking else { return }
+        let target = Float(min(1, max(0, value)))
+        if abs(slider.value - target) > 0.001 {
+            slider.value = target
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var onChanged: (Double) -> Void
+        var onEnded: (Double) -> Void
+        private var lastCommitAt: TimeInterval = 0
+
+        init(onChanged: @escaping (Double) -> Void, onEnded: @escaping (Double) -> Void) {
+            self.onChanged = onChanged
+            self.onEnded = onEnded
+        }
+
+        @objc func valueChanged(_ sender: UISlider) {
+            let now = CACurrentMediaTime()
+            guard now - lastCommitAt >= 0.032 else { return }
+            lastCommitAt = now
+            onChanged(Double(sender.value))
+        }
+
+        @objc func editingEnded(_ sender: UISlider) {
+            lastCommitAt = CACurrentMediaTime()
+            onEnded(Double(sender.value))
+        }
     }
 }
 #endif

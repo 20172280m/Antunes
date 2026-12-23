@@ -1,13 +1,36 @@
 import SwiftUI
 
+@MainActor
+final class AlbumDetailMemoryCache {
+    static let shared = AlbumDetailMemoryCache()
+
+    private var entries: [Int: AlbumDetailResponse] = [:]
+    private var order: [Int] = []
+    private let capacity = 40
+
+    func cached(id: Int) -> AlbumDetailResponse? {
+        entries[id]
+    }
+
+    func store(_ response: AlbumDetailResponse, for id: Int) {
+        entries[id] = response
+        order.removeAll { $0 == id }
+        order.append(id)
+        if order.count > capacity, let oldest = order.first {
+            order.removeFirst()
+            entries.removeValue(forKey: oldest)
+        }
+    }
+}
+
 struct AlbumDetailView: View {
     let albumID: Int
 
     @State private var album: AlbumDetail?
-    @State private var tracks: [Track] = []
+    @State private var tracks: [Track]
     @State private var otherAlbums: [AlbumSummary] = []
     @State private var isSubscribed = false
-    @State private var isLoading = true
+    @State private var isLoading: Bool
     @State private var errorMessage: String?
     @State private var showFullDescription = false
     #if os(iOS)
@@ -20,8 +43,17 @@ struct AlbumDetailView: View {
 
     private var player: PlayerService { PlayerService.shared }
     @EnvironmentObject private var account: AccountStore
+    @Environment(\.openDestination) private var openDestination
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    init(albumID: Int) {
+        self.albumID = albumID
+        let cached = AlbumDetailMemoryCache.shared.cached(id: albumID)
+        _album = State(initialValue: cached?.album)
+        _tracks = State(initialValue: cached?.songs ?? [])
+        _isLoading = State(initialValue: cached == nil)
+    }
 
     private var isCompact: Bool {
         #if os(iOS)
@@ -130,7 +162,10 @@ struct AlbumDetailView: View {
                     HStack(spacing: 16) {
                         Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
                         ForEach(otherAlbums) { item in
-                            NavigationLink(value: Destination.album(item.id)) {
+                            let destination = Destination.album(item.id)
+                            Button {
+                                openDestination(destination)
+                            } label: {
                                 CoverCardBody(
                                     coverURL: item.picUrl?.resizedImageURL(640),
                                     title: item.name,
@@ -138,10 +173,14 @@ struct AlbumDetailView: View {
                                 )
                             }
                             .buttonStyle(.interactiveCard)
+                            .playlistPreloadBreathing(for: destination)
                         }
                         Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
                     }
+                    .padding(.vertical, 6)
                 }
+                .compatScrollClipDisabled()
+                .shelfEdgeClip()
             }
             PlayerClearanceSpacer()
         }
@@ -244,7 +283,10 @@ struct AlbumDetailView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 16) {
                                 ForEach(otherAlbums) { item in
-                                    NavigationLink(value: Destination.album(item.id)) {
+                                    let destination = Destination.album(item.id)
+                                    Button {
+                                        openDestination(destination)
+                                    } label: {
                                         CoverCardBody(
                                             coverURL: item.picUrl?.resizedImageURL(640),
                                             title: item.name,
@@ -252,9 +294,13 @@ struct AlbumDetailView: View {
                                         )
                                     }
                                     .buttonStyle(.interactiveCard)
+                                    .playlistPreloadBreathing(for: destination)
                                 }
                             }
+                            .padding(.vertical, 6)
                         }
+                        .compatScrollClipDisabled()
+                        .shelfEdgeClip()
                     }
                 }
                 .padding(.bottom, Theme.Layout.playerChromeClearance)
@@ -289,6 +335,7 @@ struct AlbumDetailView: View {
         do {
             let response = try await MusicAPI.album(id: albumID)
             guard generation == loadGeneration, !Task.isCancelled else { return }
+            AlbumDetailMemoryCache.shared.store(response, for: albumID)
             album = response.album
             tracks = response.songs
             isLoading = false

@@ -295,8 +295,9 @@ struct QishuiHomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(model.toplists) { item in
+                            let destination = Destination.recommendedPlaylist(item.id, .qishui, chart: true)
                             Button {
-                                openDestination(.recommendedPlaylist(item.id, .qishui, chart: true))
+                                openDestination(destination)
                             } label: {
                                 ExtraCoverCard(
                                     coverURL: item.coverImgUrl?.resizedImageURL(640),
@@ -307,10 +308,14 @@ struct QishuiHomeView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .playlistPreloadBreathing(for: destination)
                         }
                     }
                     .padding(.horizontal, Theme.Layout.contentInset)
+                    .padding(.vertical, 6)
                 }
+                .compatScrollClipDisabled()
+                .shelfEdgeClip()
             }
         }
     }
@@ -334,8 +339,9 @@ struct QishuiHomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(model.radios) { radio in
+                            let destination = Destination.recommendedPlaylist(radio.id, .qishui)
                             Button {
-                                openDestination(.recommendedPlaylist(radio.id, .qishui))
+                                openDestination(destination)
                             } label: {
                                 ExtraCoverCard(
                                     coverURL: radio.coverURL?.resizedImageURL(640),
@@ -346,10 +352,14 @@ struct QishuiHomeView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .playlistPreloadBreathing(for: destination)
                         }
                     }
                     .padding(.horizontal, Theme.Layout.contentInset)
+                    .padding(.vertical, 6)
                 }
+                .compatScrollClipDisabled()
+                .shelfEdgeClip()
             }
         }
     }
@@ -542,8 +552,9 @@ private struct ExtraExploreShelf: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(playlists) { playlist in
+                            let destination = Destination.recommendedPlaylist(playlist.id, platform)
                             Button {
-                                openDestination(.recommendedPlaylist(playlist.id, platform))
+                                openDestination(destination)
                             } label: {
                                 ExtraCoverCard(
                                     coverURL: playlist.coverURL?.resizedImageURL(640),
@@ -553,10 +564,14 @@ private struct ExtraExploreShelf: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .playlistPreloadBreathing(for: destination)
                         }
                     }
                     .padding(.horizontal, Theme.Layout.contentInset)
+                    .padding(.vertical, 6)
                 }
+                .compatScrollClipDisabled()
+                .shelfEdgeClip()
             }
         }
         .task(id: ProviderPlatformOverride.homeScope(for: platform)) {
@@ -602,8 +617,9 @@ private struct KugouExploreCategoryView: View {
             LazyVStack(alignment: .leading, spacing: 20) {
                 CardGrid {
                     ForEach(playlists) { playlist in
+                        let destination = Destination.recommendedPlaylist(playlist.id, .kugou)
                         Button {
-                            openDestination(.recommendedPlaylist(playlist.id, .kugou))
+                            openDestination(destination)
                         } label: {
                             ExtraCoverCard(
                                 coverURL: playlist.coverURL?.resizedImageURL(640),
@@ -613,6 +629,7 @@ private struct KugouExploreCategoryView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .playlistPreloadBreathing(for: destination)
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
@@ -803,8 +820,9 @@ private struct BodianExploreCategoryView: View {
             LazyVStack(alignment: .leading, spacing: 20) {
                 CardGrid {
                     ForEach(playlists) { playlist in
+                        let destination = Destination.recommendedPlaylist(playlist.id, .bodian)
                         Button {
-                            openDestination(.recommendedPlaylist(playlist.id, .bodian))
+                            openDestination(destination)
                         } label: {
                             ExtraCoverCard(
                                 coverURL: playlist.coverURL?.resizedImageURL(640),
@@ -814,6 +832,7 @@ private struct BodianExploreCategoryView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .playlistPreloadBreathing(for: destination)
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
@@ -954,9 +973,10 @@ private struct QishuiExploreShelf: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(playlists) { playlist in
+                            let destination = Destination.recommendedPlaylist(playlist.id, .qishui)
                             Button {
-                            openDestination(.recommendedPlaylist(playlist.id, .qishui))
-                        } label: {
+                                openDestination(destination)
+                            } label: {
                                 ExtraCoverCard(
                                     coverURL: playlist.coverURL?.resizedImageURL(640),
                                     title: playlist.name
@@ -965,6 +985,7 @@ private struct QishuiExploreShelf: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .playlistPreloadBreathing(for: destination)
                         }
                         if hasMore {
                             Button {
@@ -986,7 +1007,10 @@ private struct QishuiExploreShelf: View {
                         }
                     }
                     .padding(.horizontal, Theme.Layout.contentInset)
+                    .padding(.vertical, 6)
                 }
+                .compatScrollClipDisabled()
+                .shelfEdgeClip()
             }
         }
         .task(id: ProviderPlatformOverride.homeScope(for: .qishui)) {
@@ -1044,8 +1068,9 @@ private struct QishuiExploreCategoryView: View {
                 }
                 CardGrid {
                     ForEach(model.playlists) { playlist in
+                        let destination = Destination.recommendedPlaylist(playlist.id, .qishui)
                         Button {
-                            openDestination(.recommendedPlaylist(playlist.id, .qishui))
+                            openDestination(destination)
                         } label: {
                             ExtraCoverCard(
                                 coverURL: playlist.coverURL?.resizedImageURL(640),
@@ -1055,6 +1080,7 @@ private struct QishuiExploreCategoryView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .playlistPreloadBreathing(for: destination)
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
@@ -1195,8 +1221,9 @@ private struct ExtraToplistShelf: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(toplists) { item in
+                        let destination = Destination.recommendedPlaylist(item.id, platform, chart: true)
                         Button {
-                            openDestination(.recommendedPlaylist(item.id, platform, chart: true))
+                            openDestination(destination)
                         } label: {
                             ExtraCoverCard(
                                 coverURL: item.coverImgUrl?.resizedImageURL(640),
@@ -1206,10 +1233,14 @@ private struct ExtraToplistShelf: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .playlistPreloadBreathing(for: destination)
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
+                .padding(.vertical, 6)
             }
+            .compatScrollClipDisabled()
+            .shelfEdgeClip()
         }
     }
 }
@@ -1229,8 +1260,9 @@ private struct ExtraPlaylistShelf: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(playlists) { item in
+                        let destination = Destination.recommendedPlaylist(item.id, platform)
                         Button {
-                            openDestination(.recommendedPlaylist(item.id, platform))
+                            openDestination(destination)
                         } label: {
                             ExtraCoverCard(
                                 coverURL: item.coverURL?.resizedImageURL(640),
@@ -1240,10 +1272,14 @@ private struct ExtraPlaylistShelf: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .playlistPreloadBreathing(for: destination)
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
+                .padding(.vertical, 6)
             }
+            .compatScrollClipDisabled()
+            .shelfEdgeClip()
         }
     }
 }
@@ -1251,6 +1287,7 @@ private struct ExtraPlaylistShelf: View {
 private struct ExtraAlbumShelf: View {
     let title: LocalizedStringKey
     let albums: [AlbumSummary]
+    @Environment(\.openDestination) private var openDestination
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1260,7 +1297,10 @@ private struct ExtraAlbumShelf: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(albums) { album in
-                        NavigationLink(value: Destination.album(album.id)) {
+                        let destination = Destination.album(album.id)
+                        Button {
+                            openDestination(destination)
+                        } label: {
                             ExtraCoverCard(
                                 coverURL: album.picUrl?.resizedImageURL(640),
                                 title: album.name,
@@ -1268,10 +1308,14 @@ private struct ExtraAlbumShelf: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .playlistPreloadBreathing(for: destination)
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
+                .padding(.vertical, 6)
             }
+            .compatScrollClipDisabled()
+            .shelfEdgeClip()
         }
     }
 }

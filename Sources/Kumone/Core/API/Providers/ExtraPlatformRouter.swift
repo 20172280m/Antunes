@@ -611,7 +611,8 @@ final class ExtraPlatformRouter {
             if let chartID = catalog.bodianCharts[id] {
                 songs = try await BodianMusicAPI.shared.chartSongs(chartID)
             } else if let ref = item?.bodian {
-                songs = try await BodianMusicAPI.shared.playlistDetail(ref, account: ownerCredentials).songs
+                let creds = ownerCredentials ?? ProviderPlatformOverride.homeCredentials(for: .bodian)
+                songs = try await BodianMusicAPI.shared.playlistDetail(ref, account: creds).songs
             } else {
                 throw MusicProviderError.missingTrack
             }

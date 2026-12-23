@@ -55,13 +55,11 @@ final class PlaylistContent: ObservableObject {
             loadedStorageScope = storageScope(scope)
             detail = saved.detail
             privileges = saved.privileges
-            // iOS shows the header immediately. Rows wait for disk-only warming
-            // once the view knows which thumbnail size its layout uses.
-            if !preparesArtwork {
-                tracks = saved.detail.tracks
-                refreshOrderedTracks()
-                isLoading = false
-            }
+            // Populate cached tracks immediately on frame 0 so pushing a cached
+            // playlist never flashes an empty body or loading spinner.
+            tracks = saved.detail.tracks
+            refreshOrderedTracks()
+            isLoading = false
         }
     }
 
@@ -244,7 +242,9 @@ final class PlaylistContent: ObservableObject {
         if merged != privileges { privileges = merged }
     }
 
-    private func storageScope(_ scope: String) -> String {
+    static func resolvedStorageScope(accountScope scope: String,
+                                     sourcePlatform: MusicPlatform?,
+                                     savedOwnerScope: String? = nil) -> String {
         if let savedOwnerScope { return savedOwnerScope }
         guard let sourcePlatform else { return scope }
         let owner: String
@@ -255,6 +255,10 @@ final class PlaylistContent: ObservableObject {
             owner = ProviderPlatformOverride.homeScope(for: sourcePlatform)
         }
         return "recommend:\(sourcePlatform.rawValue):\(owner)"
+    }
+
+    private func storageScope(_ scope: String) -> String {
+        Self.resolvedStorageScope(accountScope: scope, sourcePlatform: sourcePlatform, savedOwnerScope: savedOwnerScope)
     }
 
     private func manualOrderKey(scope: String) -> String { "playlistOrder.\(storageScope(scope)).\(playlistID)" }

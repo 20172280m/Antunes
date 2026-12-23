@@ -70,6 +70,10 @@ actor PlaylistSnapshotStore {
         memory.object(forKey: file(id: id, scope: scope).absoluteString as NSString)?.value
     }
 
+    nonisolated func seedMemory(_ snapshot: PlaylistSnapshot, scope: String) {
+        memory.setObject(SnapshotBox(snapshot), forKey: file(id: snapshot.detail.id, scope: scope).absoluteString as NSString)
+    }
+
     func load(id: Int, scope: String) -> PlaylistSnapshot? {
         guard let data = try? Data(contentsOf: file(id: id, scope: scope)),
               let snapshot = try? JSONDecoder().decode(PlaylistSnapshot.self, from: data),

@@ -73,6 +73,7 @@ private struct IOSPlaybackWindow: View {
     @State private var previousTab: IOSTab = .home
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
+    @State private var pendingPlaylistPushTask: Task<Void, Never>?
 
     var body: some View {
         gatedBody
@@ -1051,15 +1052,43 @@ private struct IOSPlaybackWindow: View {
 
     private func openDestination(_ destination: Destination) {
         player.showNowPlaying = false
-        if usesIPadSidebar {
-            iPadPath.appendIfNotCurrent(destination)
+        let commit: () -> Void = {
+            if usesIPadSidebar {
+                iPadPath.appendIfNotCurrent(destination)
+                return
+            }
+            let path = binding(for: activeTab)
+            var destinations = path.wrappedValue
+            destinations.appendIfNotCurrent(destination)
+            path.wrappedValue = destinations
+        }
+        guard let target = Self.playlistPreloadTarget(for: destination),
+              let accountScope = account.offlineScope else {
+            pendingPlaylistPushTask?.cancel()
+            pendingPlaylistPushTask = nil
+            commit()
             return
         }
-
-        let path = binding(for: activeTab)
-        var destinations = path.wrappedValue
-        destinations.appendIfNotCurrent(destination)
-        path.wrappedValue = destinations
+        let storageScope = PlaylistContent.resolvedStorageScope(
+            accountScope: accountScope,
+            sourcePlatform: target.platform,
+            savedOwnerScope: target.otherOwner.map { "saved:\($0.platform.rawValue):\($0.accountID)" }
+        )
+        if PlaylistSnapshotStore.shared.cachedSnapshot(id: target.id, scope: storageScope) != nil {
+            pendingPlaylistPushTask?.cancel()
+            pendingPlaylistPushTask = nil
+            commit()
+            return
+        }
+        let originTab = activeTab
+        pendingPlaylistPushTask?.cancel()
+        pendingPlaylistPushTask = Task { @MainActor in
+            await Self.preloadPlaylistSnapshot(target: target, storageScope: storageScope)
+            guard !Task.isCancelled else { return }
+            pendingPlaylistPushTask = nil
+            guard activeTab == originTab || usesIPadSidebar else { return }
+            commit()
+        }
     }
 
     @ViewBuilder
@@ -1137,6 +1166,59 @@ private struct IOSPlaybackWindow: View {
         case .fm: return $fmPath
         case .search: return $searchPath
         case .library: return $libraryPath
+        }
+    }
+
+    private struct PlaylistPreloadTarget {
+        let id: Int
+        let platform: MusicPlatform?
+        let otherOwner: OtherAccountPlaylist?
+    }
+
+    private static func playlistPreloadTarget(for destination: Destination) -> PlaylistPreloadTarget? {
+        switch destination {
+        case .playlist(let id), .createdPlaylist(let id), .chartPlaylist(let id), .radarPlaylist(let id):
+            return PlaylistPreloadTarget(id: id, platform: nil, otherOwner: nil)
+        case .recommendedPlaylist(let id, let platform, _, _):
+            return PlaylistPreloadTarget(id: id, platform: platform, otherOwner: nil)
+        case .otherCreatedPlaylist(let entry):
+            return PlaylistPreloadTarget(id: entry.playlist.id, platform: entry.platform, otherOwner: entry)
+        default:
+            return nil
+        }
+    }
+
+    private static func preloadPlaylistSnapshot(target: PlaylistPreloadTarget, storageScope: String) async {
+        // 先查本地磁盘快照（微秒~毫秒级）。
+        if let disk = await PlaylistSnapshotStore.shared.load(id: target.id, scope: storageScope) {
+            if let cover = disk.detail.coverImgUrl?.resizedImageURL(960) {
+                _ = ImageCache.shared.memoryImageOrVariant(for: cover)
+            }
+            return
+        }
+        // 磁盘未命中：留在当前主页短暂等待网络返回歌单详情 + 封面（最长 1.5s，防止弱网卡死）。
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let response: MusicAPI.PlaylistDetailResponse?
+                if let other = target.otherOwner {
+                    response = try? await other.detail()
+                } else {
+                    response = try? await MusicAPI.playlistDetail(id: target.id, sourcePlatform: target.platform)
+                }
+                guard let response, !Task.isCancelled else { return }
+                let privileges = Dictionary(uniqueKeysWithValues: (response.privileges ?? []).map { ($0.id, $0) })
+                let snapshot = PlaylistSnapshot(detail: response.playlist, privileges: privileges)
+                PlaylistSnapshotStore.shared.seedMemory(snapshot, scope: storageScope)
+                if let cover = response.playlist.coverImgUrl?.resizedImageURL(960),
+                   ImageCache.shared.memoryImageOrVariant(for: cover) == nil {
+                    _ = await ImageCache.shared.image(for: cover)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(1500))
+            }
+            _ = await group.next()
+            group.cancelAll()
         }
     }
 }

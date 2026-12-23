@@ -307,11 +307,6 @@ struct PlaylistDetailView: View {
                                 search: supportsPlaylistSearch ? { toggleGradientSearch(searchProxy) } : nil)
             } else if gradientStyle != nil, model.detail == nil {
                 Color.clear
-                    .overlay {
-                        if model.isLoading {
-                            ProgressView()
-                        }
-                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if isLandscape {
                 landscapeContents(width: containerSize.width)

@@ -1301,8 +1301,17 @@ async function renderPageContent(){
   const title={home:'推荐',explore:isExtraMode()?'探索':'精选',fm:'漫游',search:'搜索',library:'我的',playlist:'歌单',localPlaylists:'本地聚合',localPlaylist:'本地聚合歌单',album:'专辑',artist:'歌手',daily:'每日推荐',roaming:'私人漫游',downloads:'已下载',recents:'最近播放',cloud:'音乐云盘',collections:'我的收藏',rank:'听歌排行',messages:'私信',chat:'私信'}[route.kind]||'Antunes';
   try{
     if(route.kind==='playlist'){await playlistPage(ticket);return;}
-    if(route.kind!=='search'&&!keepContent&&!['album','artist'].includes(route.kind))loading(title,false);
+    let skeletonTimer=0;
+    if(route.kind!=='search'&&!keepContent&&!['album','artist'].includes(route.kind)){
+      // 延迟 180ms 再显示骨架屏：命中本地持久化缓存时毫秒级直出内容，绝不先闪空白骨架。
+      skeletonTimer=setTimeout(()=>{
+        if(ticket===renderID&&session===sessionGeneration&&page.dataset.rendered!==route.kind){
+          loading(title,false);
+        }
+      },180);
+    }
     let content='';
+    try{
     if(['library','localPlaylists','localPlaylist'].includes(route.kind)){
       await loadLocalCovers();
       if(ticket!==renderID||session!==sessionGeneration)return;
@@ -1326,6 +1335,7 @@ async function renderPageContent(){
       case 'messages':content=await messagesPage();break;
       case 'chat':content=await chatPage();break;
     }
+    }finally{if(skeletonTimer)clearTimeout(skeletonTimer);}
     if(ticket!==renderID||session!==sessionGeneration)return;
     const keepScroll=keepContent?page.scrollTop:0;
     page.innerHTML=content;page.dataset.rendered=route.kind;page.dataset.routeId=route.id==null?'':String(route.id);page.classList.toggle('has-track',!!player.queue[player.index]);
@@ -1402,8 +1412,8 @@ const DISK_CACHE_MAX_ENTRIES=36;
 const DISK_CACHE_MAX_BYTES=140*1024;
 function isDiscoveryCacheKey(ks,want){
   return (want.has('daily')&&ks.startsWith('daily-recommendation:'))
-    ||(want.has('home')&&(ks.startsWith('home')||ks.includes('home-feed')||ks.startsWith('qq-home')||ks.startsWith('extra-home')||ks.includes('personalized')||ks.includes('toplist')||ks.includes('album-newest')||ks.includes('top-artists')))
-    ||(want.has('explore')&&(ks.startsWith('explore')||ks.startsWith('qq-explore')||ks.startsWith('extra-explore')||ks.includes('top-playlist')||ks.includes('highquality')));
+    ||(want.has('home')&&(ks.startsWith('home')||ks.startsWith('netease-home:')||ks.includes('home-feed')||ks.startsWith('qq-home')||ks.startsWith('extra-home')||ks.includes('personalized')||ks.includes('toplist')||ks.includes('album-newest')||ks.includes('top-artists')))
+    ||(want.has('explore')&&(ks.startsWith('explore')||ks.startsWith('qq-explore')||ks.startsWith('extra-explore')||ks.includes('explore:')||ks.includes('top-playlist')||ks.includes('highquality')));
 }
 function isPersistableCacheKey(key){
   const ks=String(key||'');
@@ -3949,7 +3959,16 @@ async function loadOtherAccountPlaylists(){
     });
   }catch(e){list=[];}
   otherAccountPlaylistsCache={at:now,list};
+  try{write('otherAccountPlaylistsCache:v1',{at:now,list});}catch{}
   return list;
+}
+function readCachedOtherAccountPlaylists(){
+  if(otherAccountPlaylistsCache?.list)return otherAccountPlaylistsCache.list;
+  try{
+    const saved=read('otherAccountPlaylistsCache:v1',null);
+    if(saved&&Array.isArray(saved.list))return saved.list;
+  }catch{}
+  return null;
 }
 function libraryPlaylistEntry(key,x,pic,open,kind='自建'){
   const entry={key,name:x.name||'未命名歌单',trackCount:x.trackCount||0,kind,cover:pic};
@@ -3964,7 +3983,30 @@ function otherAccountPlaylistEntry(x){
 }
 async function libraryPage(){
   const otherGate=prefs.libraryShowsOtherAccountsPlaylists===true&&(loggedIn||qqAccount.loggedIn||extraAccount.loggedIn);
-  const otherList=otherGate&&navigator.onLine!==false?await loadOtherAccountPlaylists():[];
+  let otherList=[];
+  if(otherGate){
+    const cachedOther=readCachedOtherAccountPlaylists();
+    if(cachedOther){
+      otherList=cachedOther;
+      if(navigator.onLine!==false&&(!otherAccountPlaylistsCache||Date.now()-otherAccountPlaylistsCache.at>60000)){
+        const session=sessionGeneration;
+        void loadOtherAccountPlaylists().then(fresh=>{
+          if(session===sessionGeneration&&route.kind==='library'&&JSON.stringify(fresh)!==JSON.stringify(cachedOther)){
+            markTabViewStale('library');
+            void render();
+          }
+        }).catch(()=>{});
+      }
+    }else if(navigator.onLine!==false){
+      const session=sessionGeneration;
+      void loadOtherAccountPlaylists().then(fresh=>{
+        if(session===sessionGeneration&&route.kind==='library'&&fresh.length){
+          markTabViewStale('library');
+          void render();
+        }
+      }).catch(()=>{});
+    }
+  }
   const otherEntries=otherList.map(otherAccountPlaylistEntry).concat(localCreatedEntries());
   if(loggedIn&&!account)await loadAccount();
   if(!loggedIn&&qqAccount.loggedIn&&!qqLibrary){

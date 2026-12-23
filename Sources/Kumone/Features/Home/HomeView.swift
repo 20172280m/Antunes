@@ -213,6 +213,7 @@ final class HomeViewModel: ObservableObject {
 struct HomeView: View {
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var player: PlayerService
+    @Environment(\.openDestination) private var openDestination
     @ObservedObject private var qqAuth = QQMusicAuth.shared
     @ObservedObject private var extraAuth = ExtraPlatformAuthStore.shared
     @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
@@ -436,7 +437,9 @@ struct HomeView: View {
                 if columns != .right, showsHomeSection(HomeFeedSlot.radarPlaylists.rawValue), !model.radarPlaylists.isEmpty {
                     Shelf(title: "雷达歌单", rowHeight: Theme.Layout.coverShelfHeight) {
                         ForEach(model.radarPlaylists) { radar in
-                            NavigationLink(value: Destination.recommendedPlaylist(radar.id, .netease, radar: true)) {
+                            Button {
+                                openDestination(.recommendedPlaylist(radar.id, .netease, radar: true))
+                            } label: {
                                 CoverCardBody(
                                     coverURL: radar.coverURL?.resizedImageURL(384),
                                     title: radar.title,
@@ -454,7 +457,9 @@ struct HomeView: View {
                 if columns != .left, showsHomeSection(HomeFeedSlot.charts.rawValue), !model.toplists.isEmpty {
                     Shelf(title: "排行榜", seeAll: nil, rowHeight: Theme.Layout.coverShelfHeight) {
                         ForEach(model.toplists) { toplist in
-                            NavigationLink(value: Destination.recommendedPlaylist(toplist.id, .netease, chart: true)) {
+                            Button {
+                                openDestination(.recommendedPlaylist(toplist.id, .netease, chart: true))
+                            } label: {
                                 toplistCard(toplist)
                             }
                             .buttonStyle(.plain)
@@ -506,7 +511,9 @@ struct HomeView: View {
                     case .radarPlaylists: .recommendedPlaylist(playlist.id, .netease, radar: true)
                     default: .recommendedPlaylist(playlist.id, .netease)
                     }
-                    NavigationLink(value: destination) {
+                    Button {
+                        openDestination(destination)
+                    } label: {
                         CoverCardBody(
                             coverURL: playlist.coverURL?.resizedImageURL(384),
                             title: playlist.name,
@@ -638,7 +645,9 @@ struct HomeView: View {
     // MARK: - Cards
 
     private func playlistCard(_ playlist: PlaylistSummary) -> some View {
-        NavigationLink(value: Destination.recommendedPlaylist(playlist.id, .netease)) {
+        Button {
+            openDestination(.recommendedPlaylist(playlist.id, .netease))
+        } label: {
             CoverCardBody(
                 coverURL: playlist.coverURL?.resizedImageURL(384),
                 title: playlist.name,

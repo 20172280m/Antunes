@@ -207,6 +207,7 @@ private struct NeteaseExploreView: View {
     @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
+    @Environment(\.openDestination) private var openDestination
 
     private var scope: String {
         if account.hasAuthCookie { return account.offlineScope ?? "netease:active" }
@@ -225,7 +226,9 @@ private struct NeteaseExploreView: View {
                 } else {
                     CardGrid {
                         ForEach(Array(model.playlists.enumerated()), id: \.element.id) { index, playlist in
-                            NavigationLink(value: Destination.recommendedPlaylist(playlist.id, .netease)) {
+                            Button {
+                                openDestination(.recommendedPlaylist(playlist.id, .netease))
+                            } label: {
                                 CoverCardBody(
                                     coverURL: playlist.coverURL?.resizedImageURL(576),
                                     title: playlist.name,
@@ -305,6 +308,7 @@ private struct NeteaseExploreView: View {
 struct ToplistGrid: View {
     let toplists: [ToplistItem]
     var sourcePlatform: MusicPlatform? = nil
+    @Environment(\.openDestination) private var openDestination
 
     var body: some View {
         LazyVGrid(
@@ -312,7 +316,9 @@ struct ToplistGrid: View {
             alignment: .leading, spacing: 20
         ) {
             ForEach(toplists) { toplist in
-                NavigationLink(value: sourcePlatform.map { Destination.recommendedPlaylist(toplist.id, $0, chart: true) } ?? .chartPlaylist(toplist.id)) {
+                Button {
+                    openDestination(sourcePlatform.map { Destination.recommendedPlaylist(toplist.id, $0, chart: true) } ?? .chartPlaylist(toplist.id))
+                } label: {
                     HStack(spacing: 14) {
                         CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(256))
                             .frame(width: 110, height: 110)

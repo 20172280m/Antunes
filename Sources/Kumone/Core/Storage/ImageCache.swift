@@ -52,6 +52,35 @@ actor ImageCache {
         memory.object(forKey: url.absoluteString as NSString)
     }
 
+    /// Synchronous memory-cache lookup that falls back to any already-cached
+    /// size variant of the same artwork (e.g. 576/640px card thumbnail when a
+    /// detail page requests 960/1000px), eliminating frame-0 palette/cover flash.
+    nonisolated func memoryImageOrVariant(for url: URL) -> PlatformImage? {
+        if let exact = memory.object(forKey: url.absoluteString as NSString) {
+            return exact
+        }
+        let qq = Self.qqAlbumVariants(for: url)
+        if !qq.isEmpty {
+            for other in qq {
+                if let hit = memory.object(forKey: other.absoluteString as NSString) {
+                    return hit
+                }
+            }
+            return nil
+        }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let otherItems = components.queryItems?.filter { $0.name != "param" } ?? []
+        for size in [nil] + Self.knownSizes.map(Optional.some) {
+            components.queryItems = otherItems + (size.map { [URLQueryItem(name: "param", value: "\($0)y\($0)")] } ?? [])
+            if components.queryItems?.isEmpty == true { components.queryItems = nil }
+            guard let candidate = components.url, candidate != url else { continue }
+            if let hit = memory.object(forKey: candidate.absoluteString as NSString) {
+                return hit
+            }
+        }
+        return nil
+    }
+
     /// Surface local pixels before waiting for a larger version. The returned
     /// image still prefers the requested resolution, including after reconnect.
     func image(for url: URL, onCachedImage: CachedImageHandler? = nil) async -> PlatformImage? {

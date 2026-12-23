@@ -3473,12 +3473,42 @@ final class ExtraPlatformAuth {
                     out.put("albums", parseKugouAlbums(resp));
                 } catch (Exception ignored) {}
             } else if (type == 100) {
+                JSONArray artists = new JSONArray();
                 try {
                     pr.put("platform","AndroidFilter"); pr.put("iscorrection","1");
                     pr.put("albumhide","0"); pr.put("nocollect","0");
                     JSONObject resp = kugouUpstreamRequest("/v1/search/author", pr, null, creds);
-                    out.put("artists", parseKugouArtists(resp));
+                    artists = parseKugouArtists(resp);
                 } catch (Exception ignored) {}
+                if (artists.length() == 0) {
+                    try {
+                        Map<String, String> spr = new LinkedHashMap<>();
+                        spr.put("keyword", kw);
+                        spr.put("page", "1");
+                        spr.put("pagesize", String.valueOf(ps));
+                        JSONObject sresp = kugouRequest("https://complexsearch.kugou.com", "/v2/search/song", spr, true, creds);
+                        JSONArray songs = parseKugouTracks(sresp);
+                        Set<String> seenNames = new HashSet<>();
+                        for (int i = 0; i < songs.length(); i++) {
+                            JSONObject s = songs.optJSONObject(i);
+                            if (s == null) continue;
+                            String rawNames = s.optString("artists", "").trim();
+                            for (String part : rawNames.split("[/、,&]")) {
+                                String n = part.trim();
+                                if (n.isEmpty() || "未知歌手".equals(n) || !seenNames.add(n.toLowerCase(Locale.ROOT))) continue;
+                                JSONObject a = new JSONObject();
+                                a.put("id", String.valueOf(stablePositiveId("kugou:artist:" + n)));
+                                a.put("platform", "kugou");
+                                a.put("name", n);
+                                a.put("picUrl", s.optString("coverUrl", ""));
+                                artists.put(a);
+                                if (artists.length() >= ps) break;
+                            }
+                            if (artists.length() >= ps) break;
+                        }
+                    } catch (Exception ignored) {}
+                }
+                out.put("artists", artists);
             }
         } else if ("bodian".equals(p)) {
             Map<String, String> pr = new LinkedHashMap<>();
@@ -3588,6 +3618,59 @@ final class ExtraPlatformAuth {
             if (rows.length()<30 || before==songs.length() || songs.length()>=data.optInt("total",Integer.MAX_VALUE)) break;
         }
         return parseKugouTracks(new JSONObject().put("list",songs));
+    }
+
+    JSONArray artistAlbums(String platform, String id, String name) throws Exception {
+        if ("qishui".equals(platform)) {
+            if (id == null || !id.matches("[0-9]{1,24}")) return new JSONArray();
+            Map<String, String> pr = new LinkedHashMap<>();
+            pr.put("aid", "386088");
+            pr.put("cursor", "");
+            pr.put("count", "60");
+            JSONObject page = qishuiGet("/luna/pc/artists/" + id + "/albums", pr, "", "LunaPC/3.3.0(359450208)");
+            JSONArray raw = page == null ? null : page.optJSONArray("albums");
+            JSONArray out = new JSONArray();
+            if (raw != null) {
+                Set<String> seen = new HashSet<>();
+                for (int i = 0; i < raw.length(); i++) {
+                    JSONObject al = raw.optJSONObject(i);
+                    if (al == null) continue;
+                    String aid = al.optString("id", "").trim();
+                    String aname = al.optString("name", "").trim();
+                    if (aid.isEmpty() || aname.isEmpty() || !seen.add(aid)) continue;
+                    JSONObject a = new JSONObject();
+                    a.put("id", aid);
+                    a.put("platform", "qishui");
+                    a.put("name", aname);
+                    a.put("picUrl", qishuiCoverUrl(al));
+                    JSONArray arts = al.optJSONArray("artists");
+                    String artistName = (arts != null && arts.length() > 0 && arts.optJSONObject(0) != null)
+                        ? arts.optJSONObject(0).optString("name", name != null ? name : "")
+                        : (name != null ? name : "");
+                    a.put("artist", new JSONObject().put("name", artistName));
+                    out.put(a);
+                }
+            }
+            return out;
+        }
+        if ("bodian".equals(platform)) {
+            if (id == null || !id.matches("[0-9]{1,24}")) return new JSONArray();
+            JSONObject page = bodianCall("/api/service/artist/album/" + id,
+                Map.of("pn", "0", "rn", "60"), null, "GET", false, false);
+            return parseBodianAlbums(page);
+        }
+        if ("kugou".equals(platform)) {
+            String kw = name == null ? "" : name.trim();
+            if (kw.isEmpty()) return new JSONArray();
+            JSONObject creds = credentialsForPlatform("kugou");
+            Map<String, String> pr = new LinkedHashMap<>();
+            pr.put("keyword", kw);
+            pr.put("page", "1");
+            pr.put("pagesize", "60");
+            JSONObject resp = kugouRequest("https://complexsearch.kugou.com", "/v1/search/album", pr, true, creds);
+            return parseKugouAlbums(resp);
+        }
+        return new JSONArray();
     }
 
     private JSONArray fetchBodianSongPages(String path, Map<String, String> params, String field,
@@ -5275,7 +5358,7 @@ final class ExtraPlatformAuth {
         for (int i = 0; i < list.length(); i++) {
             JSONObject row = list.optJSONObject(i);
             if (row == null) continue;
-            String id = row.optString("id", "");
+            String id = firstNonEmpty(row.optString("artistId"), row.optString("id"));
             String name = row.optString("name", "");
             if (id.isEmpty() || name.isEmpty()) continue;
             try {

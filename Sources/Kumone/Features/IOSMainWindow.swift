@@ -132,6 +132,7 @@ private struct IOSPlaybackWindow: View {
                 await Task.yield()
                 await DownloadManager.shared.start()
                 await account.bootstrap()
+                DailyRefreshCoordinator.shared.updateScenePhase(scenePhase)
             }
             .task(id: scenePhase == .active ? account.offlineScope : nil) {
                 guard scenePhase == .active, let scope = account.offlineScope, scope != "guest" else { return }
@@ -141,6 +142,7 @@ private struct IOSPlaybackWindow: View {
                 }
             }
             .onChange(of: scenePhase) { phase in
+                DailyRefreshCoordinator.shared.updateScenePhase(phase)
                 guard phase == .active else { return }
                 // 这里**不再**重写 window.backgroundColor：那会让整窗失效、底栏玻璃
                 // 重采样，而它恰好发生在切回前台的那一帧，是「偶发白屏」的直接嫌疑。
@@ -200,7 +202,7 @@ private struct IOSPlaybackWindow: View {
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
     @AppStorage("libraryWallpaperLandscape") private var libraryWallpaperLandscape = Data()
-    @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = false
+    @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = true
 
     private var presentationRoot: some View {
         // 最外层永远先铺一页不透明底色：无论是板块页、播放页的
@@ -220,25 +222,23 @@ private struct IOSPlaybackWindow: View {
                 zoomNowPlayingRoot
             } else {
                 // 旧系统全屏 cover 拖动时可能移除下层主页。让主页一直留在原位，
-                // 只移动独立覆盖层，按完整窗口高度退出，避免改变底层布局。
+                // 只移动独立覆盖层，按完整窗口高度退出，避免改变底层布局；
+                // 避免内层 GeometryReader 随状态变化重复布局，并使用轻快弹簧减少进出卡顿。
+                let travelHeight = max(UIScreen.main.bounds.height, UIScreen.main.bounds.width)
                 ZStack {
                     appContent
                         .allowsHitTesting(!player.showNowPlaying)
                         .accessibilityHidden(player.showNowPlaying)
-                    GeometryReader { geometry in
-                        ZStack {
-                            if player.showNowPlaying {
-                                nowPlayingPresentation(usesSystemInteractiveDismissal: false)
-                                    .environment(\.colorScheme, .dark)
-                                    .transition(reduceTabMotion ? .opacity : .offset(
-                                        y: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
-                                    ))
-                            }
+                    ZStack {
+                        if player.showNowPlaying {
+                            nowPlayingPresentation(usesSystemInteractiveDismissal: false)
+                                .environment(\.colorScheme, .dark)
+                                .transition(reduceTabMotion ? .opacity : .offset(y: travelHeight))
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .animation(reduceTabMotion ? nil : NowPlayingPresentationMetrics.presentationAnimation,
-                                   value: player.showNowPlaying)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(reduceTabMotion ? nil : .spring(response: 0.36, dampingFraction: 0.92),
+                               value: player.showNowPlaying)
                     .allowsHitTesting(player.showNowPlaying)
                 }
             }
@@ -1067,7 +1067,9 @@ private struct IOSPlaybackWindow: View {
         _ tab: IOSTab,
         @ViewBuilder _ content: () -> Content
     ) -> some View {
-        NavigationStack(path: binding(for: tab)) {
+        let path = binding(for: tab)
+        let isTabSwitching = departingTab != nil
+        NavigationStack(path: path) {
             content()
                 .appDestinations()
                 .background {
@@ -1075,14 +1077,17 @@ private struct IOSPlaybackWindow: View {
                     ZStack {
                         pageBackground(tab)
                         if libraryGlassOn && (libraryWallpaperAllTabs || tab == .library) {
-                            // NavigationStack has an opaque backing. Counter the page translation
-                            // inside its clipped viewport, keeping the wallpaper in window coordinates.
+                            // 仅在切换 Tab 时抵消 tabViewport 平移；同一 Tab 内进入/退出歌单（push/pop）
+                            // 时保持 offset 为 0，避免把壁纸推离左侧露出白条。
                             GeometryReader { geo in
+                                let counterX: CGFloat = (isTabSwitching && path.wrappedValue.isEmpty)
+                                    ? -geo.frame(in: .named("tabViewport")).minX
+                                    : 0
                                 LibraryWallpaperBackground(
                                     portrait: libraryWallpaper, landscape: libraryWallpaperLandscape,
                                     enabled: true
                                 )
-                                .offset(x: -geo.frame(in: .named("tabViewport")).minX)
+                                .offset(x: counterX)
                                 .transaction { $0.animation = nil }
                             }
                             .clipped()
@@ -1213,7 +1218,9 @@ private struct IOS26DockColorSync: ViewModifier {
 
     func body(content: Content) -> some View {
         if Self.isIOS26 {
-            content.environment(\.colorScheme, colorScheme)
+            content
+                .environment(\.colorScheme, colorScheme)
+                .environment(\.ios26DockLockedColorScheme, colorScheme)
         } else {
             content
         }
@@ -1355,15 +1362,17 @@ private struct VerticalBottomDock: View {
                     .padding(.trailing, inset)
                     .padding(.bottom, triggerBottom)
 
-                if expanded {
-                    VerticalGlassRail(items: items, selection: $selection, onReselect: onReselect,
-                                      available: size.height - railBottom - 12)
-                        .background(VerticalDockAnchorReporter { dismissAnchors.railView = $0 }.allowsHitTesting(false))
-                        .accessibilityAction(.escape) { expanded = false }
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.15, anchor: .bottom).combined(with: .opacity))
-                        .padding(.trailing, inset - (Theme.Layout.FloatingChrome.tabBarHeight - diameter) / 2)
-                        .padding(.bottom, railBottom)
-                }
+                // 常驻预热 UITabBarController 及其原生 Liquid Glass 背景，避免展开瞬间图标先出、背景晚一拍。
+                VerticalGlassRail(items: items, selection: $selection, onReselect: onReselect,
+                                  available: size.height - railBottom - 12)
+                    .background(VerticalDockAnchorReporter { dismissAnchors.railView = $0 }.allowsHitTesting(false))
+                    .accessibilityAction(.escape) { expanded = false }
+                    .scaleEffect(expanded ? 1 : (reduceMotion ? 1 : 0.15), anchor: .bottom)
+                    .opacity(expanded ? 1 : 0)
+                    .allowsHitTesting(expanded)
+                    .accessibilityHidden(!expanded)
+                    .padding(.trailing, inset - (Theme.Layout.FloatingChrome.tabBarHeight - diameter) / 2)
+                    .padding(.bottom, railBottom)
 
                 if accounts {
                     QuickAccountList(showQuickAccountPopover: $accounts, hugsContent: true)

@@ -568,6 +568,7 @@ struct SettingsView: View {
                 guard !located, let searchTarget else { return }
                 if category == .sections {
                     let groups = ["底栏风格": "homeTabs",
+                                  "底栏歌词对齐": "homeTabs",
                                   "推荐页板块": "recommendedSections", "我的音乐板块": "libraryRows",
                                   "主页歌单展示": "libraryPlaylists", "右上角功能管理": "quickActions"]
                     if let group = groups[searchTarget] { expandedGroups.insert(group) }
@@ -1422,14 +1423,6 @@ struct SettingsView: View {
             }
             .id("冷启动板块")
             }
-            if matchesBottomBarLyricsRow {
-            Picker("底栏歌词对齐", selection: $lyricBarAlignment) {
-                Text("居左").tag("left")
-                Text("居中").tag("center")
-                Text("居右").tag("right")
-            }
-            .id("底栏歌词对齐")
-            }
         }
         Section {
             DisclosureGroup("底栏管理", isExpanded: groupExpanded("homeTabs")) {
@@ -1445,6 +1438,15 @@ struct SettingsView: View {
                 .pickerStyle(.menu)
                 .moveDisabled(true)
                 .id("底栏风格")
+                if bottomBarStyle.wrappedValue == .lyrics && matchesBottomBarLyricsRow {
+                    Picker("底栏歌词对齐", selection: $lyricBarAlignment) {
+                        Text("居左").tag("left")
+                        Text("居中").tag("center")
+                        Text("居右").tag("right")
+                    }
+                    .moveDisabled(true)
+                    .id("底栏歌词对齐")
+                }
                 if dualPlayerBar {
                     Text("轻点一行选中播放器，长按右下角统一播放键可调节音量、平衡或互换主副。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -1630,6 +1632,11 @@ struct SettingsView: View {
                     Text(customGlass ? "使用自建磨砂玻璃" : "自动按设备选：iOS 26+ 液态玻璃，其余磨砂")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: libraryGlassOn) { enabled in
+                if enabled && UserDefaults.standard.object(forKey: "libraryWallpaperAllTabs") == nil {
+                    UserDefaults.standard.set(true, forKey: "libraryWallpaperAllTabs")
                 }
             }
             .id("全局玻璃以及壁纸")

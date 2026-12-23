@@ -20,16 +20,19 @@ struct LikedCollectionAccount: Identifiable {
 @MainActor
 final class AllPlatformLikedModel: ObservableObject {
     static let shared = AllPlatformLikedModel()
+    private static let selectedKeyStorage = "allPlatformLiked.selectedKey"
     @Published private(set) var accounts: [LikedCollectionAccount] = []
     @Published private(set) var errors: [String] = []
     @Published private(set) var isLoading = false
-    @Published private(set) var selectedKey = "all"
+    @Published private(set) var selectedKey: String = UserDefaults.standard.string(forKey: "allPlatformLiked.selectedKey") ?? "all"
 
     private var hasLoaded = false
     private var loadTask: Task<Void, Never>?
 
     func select(_ key: String) {
-        selectedKey = key == "all" || accounts.contains(where: { $0.id == key }) ? key : "all"
+        let next = key == "all" || accounts.contains(where: { $0.id == key }) ? key : "all"
+        selectedKey = next
+        UserDefaults.standard.set(next, forKey: Self.selectedKeyStorage)
     }
 
     var effectiveKey: String {

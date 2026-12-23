@@ -3,6 +3,7 @@ import SwiftUI
 struct QQHomeView: View {
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var qqAuth = QQMusicAuth.shared
+    @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
     private var player: PlayerService { PlayerService.shared }
 
     @State private var playlists: [QQMusicAuth.PlaylistSummary]
@@ -47,11 +48,17 @@ struct QQHomeView: View {
         }
     }
 
-    private var showsMultiPlatformFeed: Bool { HomeFeedBlock.enabled(homeFeedBlocks).count > 1 }
+    private var showsMultiPlatformFeed: Bool { HomeFeedBlock.sanitized(homeFeedBlocks, active: account.activePlatform).count > 1 }
 
     private var embeddedBody: some View {
         homeBody(featureCardWidth: FeatureCard.designWidth, featureGap: 16, columns: .all)
             .task(id: qqAuth.homeAccountUin) { await loadHomeIfNeeded() }
+            .onChange(of: dailyRefresh.refreshToken) { _ in
+                Task { await loadHomeIfNeeded(silentForce: true) }
+            }
+            .onChange(of: dailyRefresh.homeRefreshToken) { _ in
+                Task { await loadHomeIfNeeded(silentForce: true) }
+            }
     }
 
     private var scrollingBody: some View {
@@ -88,9 +95,12 @@ struct QQHomeView: View {
         }
         .navigationTitle(embedded ? "" : "推荐")
         .task(id: qqAuth.homeAccountUin) { await loadHomeIfNeeded() }
+        .onChange(of: dailyRefresh.refreshToken) { _ in
+            Task { await loadHomeIfNeeded(silentForce: true) }
+        }
     }
 
-    private func loadHomeIfNeeded() async {
+    private func loadHomeIfNeeded(silentForce: Bool = false) async {
         let uin = qqAuth.homeAccountUin
         if loadedHomeUin != uin {
             loadedHomeUin = uin
@@ -100,14 +110,14 @@ struct QQHomeView: View {
             newAlbums = []
             topArtists = []
         }
-        if let cached = qqAuth.cachedHomeData(), playlists.isEmpty && charts.isEmpty {
+        if !silentForce, let cached = qqAuth.cachedHomeData(), playlists.isEmpty && charts.isEmpty {
             playlists = cached.playlists
             charts = cached.charts
             newSongs = cached.newSongs
             newAlbums = cached.newAlbums
             topArtists = cached.topArtists
             isLoading = false
-        } else if playlists.isEmpty && charts.isEmpty {
+        } else if !silentForce, playlists.isEmpty && charts.isEmpty {
             isLoading = true
         }
         let data = await qqAuth.fetchHomeData()
@@ -315,6 +325,7 @@ struct QQExploreView: View {
     private static let categories = ["推荐歌单", "精品歌单", "排行榜", "华语", "流行", "摇滚", "民谣", "电子", "轻音乐", "影视原声", "ACG", "欧美", "日语", "韩语", "说唱", "古风", "爵士", "古典"]
 
     @ObservedObject private var qqAuth = QQMusicAuth.shared
+    @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
     @State private var selected = "推荐歌单"
     @State private var playlists: [QQMusicAuth.PlaylistSummary]
     @State private var hasMore: Bool
@@ -389,6 +400,9 @@ struct QQExploreView: View {
             playlists = qqAuth.cachedExplore(category: selected) ?? []
             hasMore = selected != "排行榜" && playlists.count >= 30
             await load(append: false)
+        }
+        .onChange(of: dailyRefresh.refreshToken) { _ in
+            Task { await load(append: false) }
         }
     }
 

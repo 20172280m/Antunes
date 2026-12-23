@@ -305,6 +305,14 @@ struct PlaylistDetailView: View {
                 gradientContent(detail, width: containerSize.width, style: gradientStyle,
                                 landscapeLeftWidth: isLandscape ? leftColumnWidth(containerSize.width) : nil,
                                 search: supportsPlaylistSearch ? { toggleGradientSearch(searchProxy) } : nil)
+            } else if gradientStyle != nil, model.detail == nil {
+                Color.clear
+                    .overlay {
+                        if model.isLoading {
+                            ProgressView()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if isLandscape {
                 landscapeContents(width: containerSize.width)
             } else {
@@ -332,7 +340,7 @@ struct PlaylistDetailView: View {
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(showsGradient ? .hidden : .automatic, for: .navigationBar)
+        .toolbarBackground(gradientStyle != nil ? .hidden : .automatic, for: .navigationBar)
         .progressiveTopBarInLandscape()
         .background(Platform.windowBackgroundColor.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)

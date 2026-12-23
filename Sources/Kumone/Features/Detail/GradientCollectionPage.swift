@@ -156,7 +156,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         var resolvedPalette: ArtworkColors = .collectionFallback
         var resolved = false
         if let coverURL {
-            if let mem = ImageCache.shared.memoryImage(for: coverURL) {
+            if let mem = ImageCache.shared.memoryImageOrVariant(for: coverURL) {
                 resolvedImage = mem
             } else if coverURL.isFileURL, let data = try? Data(contentsOf: coverURL), let img = PlatformImage(data: data) {
                 resolvedImage = img
@@ -299,7 +299,12 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                 .ignoresSafeArea(.container, edges: .top)
             }
         }
-        .background(surface.ignoresSafeArea())
+        .background(
+            surface
+                .ignoresSafeArea()
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: hasPalette)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: palette)
+        )
         .environment(\.colorScheme, artworkColorScheme ?? systemColorScheme)
         .preference(key: CoverFlowSurfacePreference.self, value: showsCoverFlow)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -354,7 +359,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                 if image !== decoded { image = decoded }
                 return
             }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                 image = decoded
                 palette = nextPalette
                 hasPalette = decoded != nil
@@ -823,8 +828,10 @@ private struct CollectionFlowBackdrop: View {
                             .clipped()
                             .compositingGroup()
                             .opacity(0.94)
+                            .transition(.opacity)
                     }
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: texture != nil)
                 .task(id: input) {
                     texture = ArtworkPalette.flowTexture(input.edges, viewport: input.viewport,
                                                          cover: input.cover, isLight: input.isLight)

@@ -172,7 +172,7 @@ struct QishuiHomeView: View {
     @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
 
     /// 只有还开着别的平台时，才需要给自己的推荐页加标题来区分。
-    private var showsMultiPlatformFeed: Bool { HomeFeedBlock.enabled(homeFeedBlocks).count > 1 }
+    private var showsMultiPlatformFeed: Bool { HomeFeedBlock.sanitized(homeFeedBlocks, active: .qishui).count > 1 }
 
     // 推荐页板块不再提供管理开关，固定全部展示。
     private func shows(_ key: String) -> Bool { true }
@@ -190,15 +190,9 @@ struct QishuiHomeView: View {
         } else if showsMultiPlatformFeed {
             // 多平台形态：推荐页就是按设置顺序排的块列表，当前平台也是其中一块。
             HomeFeedBlocksShelf()
-                .refreshable {
-                    await asSelf { await model.load(scope: recommendationScope, force: true) }
-                }
         } else {
             ScrollView { homeContent }
                 .navigationTitle("推荐")
-                .refreshable {
-                    await asSelf { await model.load(scope: recommendationScope, force: true) }
-                }
         }
     }
 
@@ -409,7 +403,7 @@ struct KugouHomeView: View {
     @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
 
     /// 只有还开着别的平台时，才需要给自己的推荐页加标题来区分。
-    private var showsMultiPlatformFeed: Bool { HomeFeedBlock.enabled(homeFeedBlocks).count > 1 }
+    private var showsMultiPlatformFeed: Bool { HomeFeedBlock.sanitized(homeFeedBlocks, active: .kugou).count > 1 }
 
     private func shows(_ key: String) -> Bool { true }
 
@@ -426,15 +420,9 @@ struct KugouHomeView: View {
         } else if showsMultiPlatformFeed {
             // 多平台形态：推荐页就是按设置顺序排的块列表，当前平台也是其中一块。
             HomeFeedBlocksShelf()
-                .refreshable {
-                    await asSelf { await model.load(scope: recommendationScope, force: true) }
-                }
         } else {
             ScrollView { homeContent }
                 .navigationTitle("推荐")
-                .refreshable {
-                    await asSelf { await model.load(scope: recommendationScope, force: true) }
-                }
         }
     }
 
@@ -526,6 +514,7 @@ private struct ExtraExploreShelf: View {
     let onOpenAll: () -> Void
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var cache = ExtraExploreCache.shared
+    @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
     @State private var isLoading = false
     @State private var errorMessage: String?
 
@@ -564,6 +553,12 @@ private struct ExtraExploreShelf: View {
         }
         .task(id: ProviderPlatformOverride.homeScope(for: platform)) {
             await load(force: false)
+        }
+        .onChange(of: dailyRefresh.refreshToken) { _ in
+            Task { await load(force: true) }
+        }
+        .onChange(of: dailyRefresh.homeRefreshToken) { _ in
+            Task { await load(force: true) }
         }
     }
 
@@ -681,7 +676,7 @@ struct BodianHomeView: View {
     @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
 
     /// 只有还开着别的平台时，才需要给自己的推荐页加标题来区分。
-    private var showsMultiPlatformFeed: Bool { HomeFeedBlock.enabled(homeFeedBlocks).count > 1 }
+    private var showsMultiPlatformFeed: Bool { HomeFeedBlock.sanitized(homeFeedBlocks, active: .bodian).count > 1 }
 
     private func shows(_ key: String) -> Bool { true }
 
@@ -698,15 +693,9 @@ struct BodianHomeView: View {
         } else if showsMultiPlatformFeed {
             // 多平台形态：推荐页就是按设置顺序排的块列表，当前平台也是其中一块。
             HomeFeedBlocksShelf()
-                .refreshable {
-                    await asSelf { await model.load(scope: recommendationScope, force: true) }
-                }
         } else {
             ScrollView { homeContent }
                 .navigationTitle("推荐")
-                .refreshable {
-                    await asSelf { await model.load(scope: recommendationScope, force: true) }
-                }
         }
     }
 
@@ -920,6 +909,7 @@ private struct QishuiExploreShelf: View {
     let onOpenAll: () -> Void
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var cache = ExtraExploreCache.shared
+    @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
     @State private var isLoading = false
     @State private var errorMessage: String?
 
@@ -986,6 +976,12 @@ private struct QishuiExploreShelf: View {
             if !cache.isFresh(platform: .qishui, category: category) {
                 await load(reset: true)
             }
+        }
+        .onChange(of: dailyRefresh.refreshToken) { _ in
+            Task { await load(reset: true) }
+        }
+        .onChange(of: dailyRefresh.homeRefreshToken) { _ in
+            Task { await load(reset: true) }
         }
     }
 

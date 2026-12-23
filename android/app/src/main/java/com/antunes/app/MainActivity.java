@@ -773,6 +773,7 @@ public class MainActivity extends Activity {
                     case "extraLibrary":result=extraAuth.fetchLibrary();break;
                     case "allPlatformLiked":result=allPlatformLiked();break;
                     case "extraEntityTracks":result=extraAuth.entityTracks(a.getString("platform"),a.getString("kind"),a.getString("id"));break;
+                    case "extraArtistAlbums":result=extraAuth.artistAlbums(a.getString("platform"),a.optString("id",""),a.optString("name",""));break;
                     case "extraSearch":result=extraAuth.search(a.getString("query"),a.optInt("type",1),a.optInt("limit",30),a.optString("platform",""));break;
                     case "hotSearch":{
                         String p=a.optString("platform","netease");
@@ -961,8 +962,15 @@ public class MainActivity extends Activity {
                         break;
                     case "openUrl":
                         String href=a.optString("url","");
-                        if(href.startsWith("https://")||href.startsWith("http://")){
-                            ui.post(()->{ try{ startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(href))); }catch(Exception ignored){} });
+                        if(href.startsWith("https://")||href.startsWith("http://")
+                            ||href.startsWith("mqqapi://")||href.startsWith("mqqwpa://")||href.startsWith("mqq://")){
+                            Intent viewIntent=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(href));
+                            viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            if(viewIntent.resolveActivity(getPackageManager())!=null){
+                                ui.post(()->{ try{ startActivity(viewIntent); }catch(Exception ignored){} });
+                            }else if(href.startsWith("mqqapi://")||href.startsWith("mqqwpa://")||href.startsWith("mqq://")){
+                                throw new IOException("未检测到 QQ 客户端");
+                            }
                         }
                         break;
                     case "systemVolume":{

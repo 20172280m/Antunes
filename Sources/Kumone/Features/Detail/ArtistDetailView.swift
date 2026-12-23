@@ -137,12 +137,15 @@ struct ArtistDetailView: View {
                         }
                     }
                 } else if isLoading {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Color.clear
+                        .overlay { ProgressView() }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let errorMessage {
                     ErrorStateView(message: errorMessage) { Task { await load() } }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .toolbarBackground(.hidden, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             #else
             portraitContents

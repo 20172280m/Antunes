@@ -190,14 +190,9 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                         .accessibilityAction(named: Text("关闭播放页"), dismiss)
                 }
             }
-            // 先按完整屏幕裁切，再整体下移，避免裁到安全区内侧或随下拉距离改变边界。
-            .mask {
-                if landscape {
-                    landscapeTopMask(proxy)
-                } else {
-                    Rectangle().ignoresSafeArea()
-                }
-            }
+            // 横屏仅在下拉过程中（dragOffset > 0）才裁切顶部圆角；静止态与竖屏不加全屏 .mask，
+            // 保证静止截屏为完整直角，同时避免不必要的全屏离屏渲染。
+            .modifier(LandscapeNowPlayingMask(landscape: landscape && dragOffset > 0, mask: landscapeTopMask(proxy)))
             .offset(y: usesCustomDrag ? dragOffset : 0)
         }
     }
@@ -335,6 +330,19 @@ struct IOSNowPlayingPresentation<Content: View>: View {
             }
         } else {
             isPresented = false
+        }
+    }
+}
+
+private struct LandscapeNowPlayingMask<Mask: View>: ViewModifier {
+    let landscape: Bool
+    let mask: Mask
+
+    func body(content: Content) -> some View {
+        if landscape {
+            content.mask { mask }
+        } else {
+            content
         }
     }
 }

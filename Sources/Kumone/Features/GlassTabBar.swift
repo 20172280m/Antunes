@@ -90,7 +90,10 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ContainerController {
         let container = ContainerController()
         if Self.isIOS26 {
-            container.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+            let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+            container.overrideUserInterfaceStyle = style
+            container.tabController.overrideUserInterfaceStyle = style
+            container.tabController.tabBar.overrideUserInterfaceStyle = style
         }
         container.tabController.delegate = context.coordinator
         if verticalPress != nil {
@@ -112,8 +115,12 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
         context.coordinator.parent = self
         if Self.isIOS26 {
             let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-            if container.overrideUserInterfaceStyle != style {
+            if container.overrideUserInterfaceStyle != style
+                || container.tabController.overrideUserInterfaceStyle != style
+                || container.tabController.tabBar.overrideUserInterfaceStyle != style {
                 container.overrideUserInterfaceStyle = style
+                container.tabController.overrideUserInterfaceStyle = style
+                container.tabController.tabBar.overrideUserInterfaceStyle = style
                 container.tabController.tabBar.setNeedsLayout()
             }
         }
@@ -634,10 +641,56 @@ private struct LegacyGlassTabBar: View {
 
 // MARK: - Shared Liquid Glass Modifiers
 
-private struct NativeGlassCircle: ViewModifier {
+private struct IOS26DockLockedColorSchemeKey: EnvironmentKey {
+    static let defaultValue: ColorScheme? = nil
+}
+
+extension EnvironmentValues {
+    /// 仅在 iOS 26.x 底栏与迷你播放器子树内设置，用于锁定原生 Liquid Glass 严格跟随主题深浅，
+    /// 不随背后内容明暗自动翻色；默认 nil，不影响全局其他页面与控件。
+    var ios26DockLockedColorScheme: ColorScheme? {
+        get { self[IOS26DockLockedColorSchemeKey.self] }
+        set { self[IOS26DockLockedColorSchemeKey.self] = newValue }
+    }
+}
+
+private struct NativeGlassShape<S: Shape>: ViewModifier {
+    let shape: S
+    @Environment(\.ios26DockLockedColorScheme) private var dockScheme
+
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.appGlassEffect(.regular.interactive(), in: Circle())
+            if let dockScheme {
+                let tint: Color = dockScheme == .dark
+                    ? Color(white: 0.10, opacity: 0.48)
+                    : Color(white: 0.98, opacity: 0.56)
+                content
+                    .environment(\.colorScheme, dockScheme)
+                    .appGlassEffect(.regular.tint(tint).interactive(), in: shape)
+            } else {
+                content.appGlassEffect(.regular.interactive(), in: shape)
+            }
+        } else {
+            content.appMaterial(.regularMaterial, in: shape)
+        }
+    }
+}
+
+private struct NativeGlassCircle: ViewModifier {
+    @Environment(\.ios26DockLockedColorScheme) private var dockScheme
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            if let dockScheme {
+                let tint: Color = dockScheme == .dark
+                    ? Color(white: 0.10, opacity: 0.48)
+                    : Color(white: 0.98, opacity: 0.56)
+                content
+                    .environment(\.colorScheme, dockScheme)
+                    .appGlassEffect(.regular.tint(tint).interactive(), in: Circle())
+            } else {
+                content.appGlassEffect(.regular.interactive(), in: Circle())
+            }
         } else {
             content.appMaterial(.regularMaterial, in: Circle())
         }
@@ -658,13 +711,8 @@ private struct GlassMorphID: ViewModifier {
 }
 
 extension View {
-    @ViewBuilder
     func nativeGlass(in shape: some Shape) -> some View {
-        if #available(iOS 26.0, *) {
-            appGlassEffect(.regular.interactive(), in: shape)
-        } else {
-            appMaterial(.regularMaterial, in: shape)
-        }
+        modifier(NativeGlassShape(shape: shape))
     }
 
     func nativeGlassCapsule() -> some View { nativeGlass(in: Capsule()) }

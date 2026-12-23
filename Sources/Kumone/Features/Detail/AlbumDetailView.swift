@@ -63,9 +63,19 @@ struct AlbumDetailView: View {
         #if os(iOS)
         GeometryReader { geo in
             let coverStyle = coverPreference.style(landscape: geo.size.width > geo.size.height)
-            if let style = CollectionGradientStyle(rawValue: coverStyle), let album {
+            let gradientStyle = CollectionGradientStyle(rawValue: coverStyle)
+            if let style = gradientStyle, let album {
                 gradientContent(album, width: geo.size.width, style: style,
                                 landscapeLeftWidth: HomeView.splitsLandscape(geo.size) ? leftColumnWidth(geo.size.width) : nil)
+            } else if gradientStyle != nil {
+                Color.clear
+                    .overlay {
+                        if isLoading {
+                            ProgressView()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .toolbarBackground(.hidden, for: .navigationBar)
             } else if HomeView.splitsLandscape(geo.size) {
                 landscapeContents(width: geo.size.width)
                     .frostedNavigationBar(isWideLayout: true)

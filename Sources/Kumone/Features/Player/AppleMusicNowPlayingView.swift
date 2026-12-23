@@ -809,16 +809,20 @@ struct AppleMusicNowPlayingView: View {
                 Label("歌词来源", systemImage: "text.quote")
             }
             Divider()
-            Button {
-                showLyricSize = true
+            PlayerSubmenu {
+                Button {
+                    showLyricSize = true
+                } label: {
+                    Label("歌词显示", systemImage: "textformat.size")
+                }
+                Toggle(isOn: $artworkFlow) {
+                    Label("背景流光", systemImage: "sparkles")
+                }
+                Toggle(isOn: $settings.hideTransportWhilePlaying) {
+                    Label("播放时收起操控栏", systemImage: "rectangle.compress.vertical")
+                }
             } label: {
-                Label("歌词显示", systemImage: "textformat.size")
-            }
-            Toggle(isOn: $settings.hideTransportWhilePlaying) {
-                Label("播放时收起操控栏", systemImage: "rectangle.compress.vertical")
-            }
-            Toggle(isOn: $artworkFlow) {
-                Label("背景流光", systemImage: "sparkles")
+                Label("美化", systemImage: "sparkles")
             }
             TrackDownloadActions(track: track, showsIcons: true)
             Divider()

@@ -25,16 +25,71 @@ final class ExploreViewModel: ObservableObject {
 
     func syncScope(_ scope: String?) async {
         if loadedScope == scope && (!playlists.isEmpty || !toplists.isEmpty) { return }
+        await reload(scope: scope, clearBeforeLoad: true)
+    }
+
+    func refresh(scope: String?) async {
+        await reload(scope: scope, clearBeforeLoad: false)
+    }
+
+    private func reload(scope: String?, clearBeforeLoad: Bool) async {
         loadedScope = scope
-        playlists = []
-        toplists = []
         offset = 0
         highQualityBefore = 0
         hasMore = true
         loadTask?.cancel()
         loadVersion += 1
         isLoading = false
-        await loadMore()
+        if clearBeforeLoad {
+            playlists = []
+            toplists = []
+            await loadMore()
+            return
+        }
+        let version = loadVersion
+        let category = selectedCategory
+        isLoading = true
+        defer { if version == loadVersion { isLoading = false } }
+        switch category {
+        case "排行榜":
+            let lists = try? await MusicAPI.withNeteaseRecommendationSession {
+                try await MusicAPI.toplists(provider: .netease)
+            }
+            guard version == loadVersion, !Task.isCancelled else { return }
+            if let lists, !lists.isEmpty {
+                withAnimation(.easeInOut(duration: 0.22)) { toplists = lists }
+            }
+            hasMore = false
+        case "推荐歌单":
+            let result = try? await MusicAPI.withNeteaseRecommendationSession {
+                try await MusicAPI.personalizedPlaylists(limit: 40, provider: .netease)
+            }
+            guard version == loadVersion, !Task.isCancelled else { return }
+            if let result, !result.isEmpty {
+                withAnimation(.easeInOut(duration: 0.22)) { playlists = result }
+            }
+            hasMore = false
+        case "精品歌单":
+            let page = try? await MusicAPI.withNeteaseRecommendationSession {
+                try await MusicAPI.highQualityPlaylists(limit: 30, before: 0, provider: .netease)
+            }
+            guard version == loadVersion, !Task.isCancelled else { return }
+            if let page, !page.playlists.isEmpty {
+                withAnimation(.easeInOut(duration: 0.22)) { playlists = page.playlists }
+                highQualityBefore = page.lasttime ?? 0
+                hasMore = page.more ?? false
+            }
+        default:
+            let page = try? await MusicAPI.withNeteaseRecommendationSession {
+                try await MusicAPI.topPlaylists(category: category, limit: 30, offset: 0, provider: .netease)
+            }
+            guard version == loadVersion, !Task.isCancelled else { return }
+            if let page, !page.playlists.isEmpty {
+                withAnimation(.easeInOut(duration: 0.22)) { playlists = page.playlists }
+                offset = page.playlists.count
+                hasMore = page.more ?? false
+            }
+        }
     }
 
     func select(_ category: String) {
@@ -149,6 +204,7 @@ struct ExploreView: View {
 
 private struct NeteaseExploreView: View {
     @ObservedObject private var model = ExploreViewModel.shared
+    @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
 
@@ -205,6 +261,9 @@ private struct NeteaseExploreView: View {
         }
         .task(id: scope) {
             await model.syncScope(scope)
+        }
+        .onChange(of: dailyRefresh.refreshToken) { _ in
+            Task { await model.refresh(scope: scope) }
         }
     }
 

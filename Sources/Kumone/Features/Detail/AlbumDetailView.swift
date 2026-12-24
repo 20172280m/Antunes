@@ -195,11 +195,7 @@ struct AlbumDetailView: View {
         return ScrollViewReader { proxy in
             let search = {
                 showGradientSearch.toggle()
-                if showGradientSearch {
-                    withAnimation(AppAnimation.standard) { proxy.scrollTo("albumTrackList", anchor: .top) }
-                } else {
-                    gradientQuery = ""
-                }
+                if !showGradientSearch { gradientQuery = "" }
             }
             GradientCollectionPage(
                 width: width, landscapeLeftWidth: landscapeLeftWidth, coverURL: album.picUrl?.resizedImageURL(960),
@@ -211,7 +207,10 @@ struct AlbumDetailView: View {
                 play: { player.play(tracks: tracks, source: .album(albumID), context: .album(id: albumID, name: album.name)) },
                 favorite: account.isLoggedIn ? { toggleSubscribe() } : nil,
                 shuffle: { playShuffled(album) },
-                searchLabel: "在专辑内查找", search: search
+                searchLabel: "在专辑内查找", search: search,
+                floatingSearchText: $gradientQuery,
+                floatingSearchActive: $showGradientSearch,
+                floatingSearchPlaceholder: "搜索专辑内歌曲"
             ) {
                 HStack(spacing: 10) {
                     Text("\(tracks.count) 首 · \(Formatters.date(fromMS: album.publishTime))")
@@ -222,9 +221,6 @@ struct AlbumDetailView: View {
                 .padding(.vertical, 8)
             } rows: {
                 VStack(spacing: isCompact ? 16 : 20) {
-                    if showGradientSearch {
-                        AppInlineSearch(placeholder: "搜索专辑内歌曲", text: $gradientQuery).padding(.horizontal, 16)
-                    }
                     albumTrackRows(visible, queue: query.isEmpty ? nil : tracks)
                     albumTrackFooter
                 }

@@ -86,6 +86,9 @@ private struct IOSPlaybackWindow: View {
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
     @State private var pendingPlaylistPushTask: Task<Void, Never>?
+    @State private var pendingDestination: Destination?
+    @State private var lastCommittedDestination: Destination?
+    @State private var lastCommittedAt: Date = .distantPast
     @State private var ios16ColdStartSettled = false
 
     var body: some View {
@@ -1113,7 +1116,15 @@ private struct IOSPlaybackWindow: View {
 
     private func openDestination(_ destination: Destination) {
         player.showNowPlaying = false
+        let currentTop: Destination? = usesIPadSidebar ? iPadPath.last : binding(for: activeTab).wrappedValue.last
+        // 连点保护：当前已在目标页、正在预加载同一目标、或刚提交过同一目标，直接忽略重复点击。
+        if currentTop == destination { return }
+        if pendingPlaylistPushTask != nil && pendingDestination == destination { return }
+        if lastCommittedDestination == destination && Date().timeIntervalSince(lastCommittedAt) < 0.8 { return }
+
         let commit: () -> Void = {
+            lastCommittedDestination = destination
+            lastCommittedAt = Date()
             if usesIPadSidebar {
                 iPadPath.appendIfNotCurrent(destination)
                 return
@@ -1127,12 +1138,14 @@ private struct IOSPlaybackWindow: View {
             if AlbumDetailMemoryCache.shared.cached(id: albumID) != nil {
                 pendingPlaylistPushTask?.cancel()
                 pendingPlaylistPushTask = nil
+                pendingDestination = nil
                 PreloadingDestinationStore.shared.clear()
                 commit()
                 return
             }
             let originTab = activeTab
             pendingPlaylistPushTask?.cancel()
+            pendingDestination = destination
             PreloadingDestinationStore.shared.begin(destination)
             pendingPlaylistPushTask = Task { @MainActor in
                 await Self.preloadAlbum(id: albumID)
@@ -1140,6 +1153,7 @@ private struct IOSPlaybackWindow: View {
                 await PreloadingDestinationStore.shared.waitForCurrentCyclePeak(ifMatching: destination)
                 guard !Task.isCancelled else { return }
                 pendingPlaylistPushTask = nil
+                pendingDestination = nil
                 PreloadingDestinationStore.shared.clear(ifMatching: destination)
                 guard activeTab == originTab || usesIPadSidebar else { return }
                 commit()
@@ -1150,6 +1164,7 @@ private struct IOSPlaybackWindow: View {
               let accountScope = account.offlineScope else {
             pendingPlaylistPushTask?.cancel()
             pendingPlaylistPushTask = nil
+            pendingDestination = nil
             PreloadingDestinationStore.shared.clear()
             commit()
             return
@@ -1162,12 +1177,14 @@ private struct IOSPlaybackWindow: View {
         if PlaylistSnapshotStore.shared.cachedSnapshot(id: target.id, scope: storageScope) != nil {
             pendingPlaylistPushTask?.cancel()
             pendingPlaylistPushTask = nil
+            pendingDestination = nil
             PreloadingDestinationStore.shared.clear()
             commit()
             return
         }
         let originTab = activeTab
         pendingPlaylistPushTask?.cancel()
+        pendingDestination = destination
         PreloadingDestinationStore.shared.begin(destination)
         pendingPlaylistPushTask = Task { @MainActor in
             await Self.preloadPlaylistSnapshot(target: target, storageScope: storageScope)
@@ -1175,6 +1192,7 @@ private struct IOSPlaybackWindow: View {
             await PreloadingDestinationStore.shared.waitForCurrentCyclePeak(ifMatching: destination)
             guard !Task.isCancelled else { return }
             pendingPlaylistPushTask = nil
+            pendingDestination = nil
             PreloadingDestinationStore.shared.clear(ifMatching: destination)
             guard activeTab == originTab || usesIPadSidebar else { return }
             commit()
@@ -1256,13 +1274,26 @@ private struct IOSPlaybackWindow: View {
     }
 
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
+        let raw: Binding<[Destination]>
         switch tab {
-        case .home: return $homePath
-        case .explore: return $explorePath
-        case .fm: return $fmPath
-        case .search: return $searchPath
-        case .library: return $libraryPath
+        case .home: raw = $homePath
+        case .explore: raw = $explorePath
+        case .fm: raw = $fmPath
+        case .search: raw = $searchPath
+        case .library: raw = $libraryPath
         }
+        return Binding(
+            get: { raw.wrappedValue },
+            set: { newValue in
+                // 防止 NavigationLink 在主页加载期被连点时连续 push 两个相同页面。
+                var deduped: [Destination] = []
+                deduped.reserveCapacity(newValue.count)
+                for item in newValue where deduped.last != item {
+                    deduped.append(item)
+                }
+                raw.wrappedValue = deduped
+            }
+        )
     }
 
     private struct PlaylistPreloadTarget {

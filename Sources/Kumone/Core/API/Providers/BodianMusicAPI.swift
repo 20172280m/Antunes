@@ -447,8 +447,22 @@ final class BodianMusicAPI {
         async let page = data("service/artist/music/\(id)", Self.page(limit: 100, offset: 0, firstPage: 0))
         let (metadata, songs) = try await (try? info, page)
         let artist = (metadata?["artistInfo"] as? [String: Any]).flatMap(Self.artist)
-        let rows = songs["resultList"] as? [[String: Any]] ?? []
-        return (artist, Self.string((metadata?["artistInfo"] as? [String: Any])?["desc"]), rows.compactMap(Self.song))
+        var allSongs = (songs["resultList"] as? [[String: Any]] ?? []).compactMap(Self.song)
+        var seen = Set(allSongs.map(\.identityKey))
+        var nextOffset = allSongs.count
+        var pageIndex = 1
+        while allSongs.count < 50 && !allSongs.isEmpty && pageIndex < 4 {
+            guard let extra = try? await artistSongs(id, limit: 50, offset: nextOffset), !extra.songs.isEmpty else { break }
+            var added = 0
+            for s in extra.songs where seen.insert(s.identityKey).inserted {
+                allSongs.append(s)
+                added += 1
+            }
+            if added == 0 || !extra.hasMore { break }
+            nextOffset += extra.songs.count
+            pageIndex += 1
+        }
+        return (artist, Self.string((metadata?["artistInfo"] as? [String: Any])?["desc"]), allSongs)
     }
 
     func artistSongs(_ id: String, limit: Int, offset: Int) async throws -> (songs: [ProviderSong], hasMore: Bool) {

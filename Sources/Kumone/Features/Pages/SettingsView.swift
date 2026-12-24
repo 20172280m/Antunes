@@ -155,7 +155,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("锁屏全屏封面", "锁屏封面"),
             ("系统播放器歌词", "锁屏歌词 控制中心歌词"),
             ("Apple Music播放器", "AppleMusic 播放器风格"),
-            ("底部常用功能管理", "底部按钮"),
+            ("底部常用功能管理", "底部按钮 液态按钮 扁平化"),
             ("竖屏歌单封面风格", "经典 渐变"),
             ("横屏歌单封面风格", "Cover Flow 流光")
         ]
@@ -181,6 +181,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         ]
         case .general: return [
             ("触控反馈", "振动"),
+            ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
             ("CarPlay", "车载 车机"),
             ("iCloud 同步", "数据同步 登录同步")
         ]
@@ -643,7 +644,7 @@ struct SettingsView: View {
         #endif
     }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
-    private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局") }
+    private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局", "液态按钮", "扁平化") }
     #if os(iOS)
     private var carPlaySetting: some View {
         let available = carPlayAccess.state == .available
@@ -1521,6 +1522,8 @@ struct SettingsView: View {
                     if enabled { AppTouchFeedback.perform() }
                 }
                 .id("触控反馈")
+            Toggle("点击搜索自动弹出键盘", isOn: $settings.searchAutoKeyboard)
+                .id("点击搜索自动弹出键盘")
             carPlaySetting
                 .id("CarPlay")
         }

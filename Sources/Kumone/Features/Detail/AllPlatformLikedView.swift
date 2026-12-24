@@ -367,11 +367,7 @@ struct AllPlatformLikedView: View {
                 let styleRaw = coverPreference.style(landscape: geo.size.width > geo.size.height)
                 let gradientStyle = CollectionGradientStyle(rawValue: styleRaw)
                 Group {
-                    if showSearch {
-                        LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, hint: "搜索歌曲 / 歌手 / 专辑") {
-                            rowsContent
-                        }
-                    } else if let gradientStyle {
+                    if let gradientStyle {
                         GradientCollectionPage(
                             width: geo.size.width,
                             landscapeLeftWidth: leftWidth,
@@ -397,7 +393,13 @@ struct AllPlatformLikedView: View {
                             play: { playAll() },
                             shuffle: { shuffleAll() },
                             searchLabel: "在全平台收藏内查找",
-                            search: { showSearch.toggle() }
+                            search: {
+                                showSearch.toggle()
+                                if !showSearch { searchText = "" }
+                            },
+                            floatingSearchText: $searchText,
+                            floatingSearchActive: $showSearch,
+                            floatingSearchPlaceholder: "搜索歌曲 / 歌手 / 专辑"
                         ) {
                             HStack(spacing: 8) {
                                 accountSelector
@@ -406,15 +408,22 @@ struct AllPlatformLikedView: View {
                         } rows: {
                             rowsContent
                         }
+                    } else if showSearch {
+                        LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, hint: "搜索歌曲 / 歌手 / 专辑") {
+                            rowsContent
+                        }
                     } else {
                         classicContent
                     }
                 }
                 .navigationTitle(gradientStyle == nil && !showSearch ? String(localized: "全平台收藏") : "")
                 .toolbar {
-                    if gradientStyle != nil && leftWidth == nil && !showSearch {
+                    if gradientStyle != nil && leftWidth == nil {
                         GlassToolbarItem {
-                            Button { showSearch = true } label: {
+                            Button {
+                                showSearch.toggle()
+                                if !showSearch { searchText = "" }
+                            } label: {
                                 Label("在歌单内查找", systemImage: "magnifyingglass")
                             }
                             .accessibilityIdentifier("playlistSearchButton")

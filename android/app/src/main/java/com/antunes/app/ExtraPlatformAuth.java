@@ -3580,24 +3580,82 @@ final class ExtraPlatformAuth {
         if ("qishui".equals(platform)) {
             JSONObject page = qishuiGet("/luna/pc/" + (album ? "albums/" : "artists/") + id,
                 Map.of("aid","386088"), "", "LunaPC/3.3.0(359450208)");
-            if (!album) page.put("tracks", page.optJSONArray("hot_tracks"));
-            return parseQishuiTracks(page);
+            if (album) return parseQishuiTracks(page);
+            JSONArray combined = new JSONArray();
+            Set<String> seen = new HashSet<>();
+            JSONArray hot = page == null ? null : page.optJSONArray("hot_tracks");
+            if (hot != null) {
+                for (int i = 0; i < hot.length(); i++) {
+                    JSONObject item = hot.optJSONObject(i);
+                    String tid = item == null ? "" : item.optString("id", "").trim();
+                    if (item != null && (tid.isEmpty() || seen.add(tid))) combined.put(item);
+                }
+            }
+            String cursor = "";
+            for (int p = 0; p < 3 && combined.length() < 50; p++) {
+                Map<String, String> pr = new LinkedHashMap<>();
+                pr.put("aid", "386088"); pr.put("cursor", cursor); pr.put("count", "50");
+                JSONObject tp = qishuiGet("/luna/pc/artists/" + id + "/tracks", pr, "", "LunaPC/3.3.0(359450208)");
+                JSONArray raw = tp == null ? null : tp.optJSONArray("tracks");
+                if (raw == null || raw.length() == 0) break;
+                int added = 0;
+                for (int i = 0; i < raw.length(); i++) {
+                    JSONObject item = raw.optJSONObject(i);
+                    String tid = item == null ? "" : item.optString("id", "").trim();
+                    if (item != null && (tid.isEmpty() || seen.add(tid))) { combined.put(item); added++; }
+                }
+                String nextCursor = tp.optString("next_cursor", "").trim();
+                if (added == 0 || nextCursor.isEmpty() || nextCursor.equals(cursor)) break;
+                cursor = nextCursor;
+            }
+            return parseQishuiTracks(new JSONObject().put("tracks", combined));
         }
         if ("bodian".equals(platform)) {
-            JSONObject page = bodianCall("/api/service/" + kind + "/music/" + id,
-                Map.of("pn","0","rn","100"), null, "GET", false, false);
-            return parseBodianTracks(page);
+            if (album) {
+                JSONObject page = bodianCall("/api/service/" + kind + "/music/" + id,
+                    Map.of("pn","0","rn","100"), null, "GET", false, false);
+                return parseBodianTracks(page);
+            }
+            JSONArray out = new JSONArray();
+            Set<String> seen = new HashSet<>();
+            for (int pn = 0; pn < 3 && out.length() < 50; pn++) {
+                JSONObject page = bodianCall("/api/service/artist/music/" + id,
+                    Map.of("pn", String.valueOf(pn), "rn", "50"), null, "GET", false, false);
+                JSONArray batch = parseBodianTracks(page);
+                if (batch.length() == 0) break;
+                int added = 0;
+                for (int i = 0; i < batch.length(); i++) {
+                    JSONObject item = batch.optJSONObject(i);
+                    String tid = item == null ? "" : String.valueOf(item.optLong("id", 0L));
+                    if (item != null && ("0".equals(tid) || seen.add(tid))) { out.put(item); added++; }
+                }
+                if (added == 0) break;
+            }
+            return out;
         }
         if (!"kugou".equals(platform)) throw new IOException("未知平台");
         if (!album) {
-            Map<String,String> args = new LinkedHashMap<>();
-            args.put("author_id",id); args.put("area_code","all"); args.put("sort","1");
-            args.put("page","1"); args.put("pagesize","100"); args.put("replace_api_version","1");
-            args.put("mvdata_need","1"); args.put("show_audio_honor","1");
-            args.put("show_audio_tag","1"); args.put("replace_need","1");
-            JSONObject response = kugouUpstreamRequest("/openapi/kmr/v2/audio_group/author",args,null,null);
-            JSONArray rows = findFirstArray(response,"songs","songlist","list","info","audio","data");
-            return parseKugouTracks(new JSONObject().put("list",rows));
+            JSONArray out = new JSONArray();
+            Set<String> seen = new HashSet<>();
+            for (int pg = 1; pg <= 3 && out.length() < 50; pg++) {
+                Map<String,String> args = new LinkedHashMap<>();
+                args.put("author_id",id); args.put("area_code","all"); args.put("sort","1");
+                args.put("page",String.valueOf(pg)); args.put("pagesize","50"); args.put("replace_api_version","1");
+                args.put("mvdata_need","1"); args.put("show_audio_honor","1");
+                args.put("show_audio_tag","1"); args.put("replace_need","1");
+                JSONObject response = kugouUpstreamRequest("/openapi/kmr/v2/audio_group/author",args,null,null);
+                JSONArray rows = findFirstArray(response,"songs","songlist","list","info","audio","data");
+                JSONArray batch = parseKugouTracks(new JSONObject().put("list",rows));
+                if (batch.length() == 0) break;
+                int added = 0;
+                for (int i = 0; i < batch.length(); i++) {
+                    JSONObject item = batch.optJSONObject(i);
+                    String tid = item == null ? "" : String.valueOf(item.optLong("id", 0L));
+                    if (item != null && ("0".equals(tid) || seen.add(tid))) { out.put(item); added++; }
+                }
+                if (added == 0) break;
+            }
+            return out;
         }
         JSONArray songs = new JSONArray();
         Set<String> seen = new HashSet<>();
@@ -3623,15 +3681,18 @@ final class ExtraPlatformAuth {
     JSONArray artistAlbums(String platform, String id, String name) throws Exception {
         if ("qishui".equals(platform)) {
             if (id == null || !id.matches("[0-9]{1,24}")) return new JSONArray();
-            Map<String, String> pr = new LinkedHashMap<>();
-            pr.put("aid", "386088");
-            pr.put("cursor", "");
-            pr.put("count", "60");
-            JSONObject page = qishuiGet("/luna/pc/artists/" + id + "/albums", pr, "", "LunaPC/3.3.0(359450208)");
-            JSONArray raw = page == null ? null : page.optJSONArray("albums");
             JSONArray out = new JSONArray();
-            if (raw != null) {
-                Set<String> seen = new HashSet<>();
+            Set<String> seen = new HashSet<>();
+            String cursor = "";
+            for (int p = 0; p < 20; p++) {
+                Map<String, String> pr = new LinkedHashMap<>();
+                pr.put("aid", "386088");
+                pr.put("cursor", cursor);
+                pr.put("count", "60");
+                JSONObject page = qishuiGet("/luna/pc/artists/" + id + "/albums", pr, "", "LunaPC/3.3.0(359450208)");
+                JSONArray raw = page == null ? null : page.optJSONArray("albums");
+                if (raw == null || raw.length() == 0) break;
+                int added = 0;
                 for (int i = 0; i < raw.length(); i++) {
                     JSONObject al = raw.optJSONObject(i);
                     if (al == null) continue;
@@ -3643,32 +3704,73 @@ final class ExtraPlatformAuth {
                     a.put("platform", "qishui");
                     a.put("name", aname);
                     a.put("picUrl", qishuiCoverUrl(al));
+                    long relSec = al.optLong("release_date", 0L);
+                    if (relSec > 0L) {
+                        a.put("publishTime", relSec < 1_000_000_000_000L ? relSec * 1000L : relSec);
+                    }
                     JSONArray arts = al.optJSONArray("artists");
                     String artistName = (arts != null && arts.length() > 0 && arts.optJSONObject(0) != null)
                         ? arts.optJSONObject(0).optString("name", name != null ? name : "")
                         : (name != null ? name : "");
                     a.put("artist", new JSONObject().put("name", artistName));
                     out.put(a);
+                    added++;
                 }
+                String nextCursor = page.optString("next_cursor", "").trim();
+                boolean hasMore = page.optBoolean("has_more", !nextCursor.isEmpty());
+                if (!hasMore || nextCursor.isEmpty() || nextCursor.equals(cursor) || added == 0) break;
+                cursor = nextCursor;
             }
             return out;
         }
         if ("bodian".equals(platform)) {
             if (id == null || !id.matches("[0-9]{1,24}")) return new JSONArray();
-            JSONObject page = bodianCall("/api/service/artist/album/" + id,
-                Map.of("pn", "0", "rn", "60"), null, "GET", false, false);
-            return parseBodianAlbums(page);
+            JSONArray out = new JSONArray();
+            Set<String> seen = new HashSet<>();
+            for (int pn = 0; pn < 20; pn++) {
+                JSONObject page = bodianCall("/api/service/artist/album/" + id,
+                    Map.of("pn", String.valueOf(pn), "rn", "60"), null, "GET", false, false);
+                JSONArray batch = parseBodianAlbums(page);
+                if (batch.length() == 0) break;
+                int added = 0;
+                for (int i = 0; i < batch.length(); i++) {
+                    JSONObject item = batch.optJSONObject(i);
+                    if (item == null) continue;
+                    String aid = item.optString("id", "").trim();
+                    if (!aid.isEmpty() && !seen.add(aid)) continue;
+                    out.put(item);
+                    added++;
+                }
+                if (added == 0 || batch.length() < 30) break;
+            }
+            return out;
         }
         if ("kugou".equals(platform)) {
             String kw = name == null ? "" : name.trim();
             if (kw.isEmpty()) return new JSONArray();
             JSONObject creds = credentialsForPlatform("kugou");
-            Map<String, String> pr = new LinkedHashMap<>();
-            pr.put("keyword", kw);
-            pr.put("page", "1");
-            pr.put("pagesize", "60");
-            JSONObject resp = kugouRequest("https://complexsearch.kugou.com", "/v1/search/album", pr, true, creds);
-            return parseKugouAlbums(resp);
+            JSONArray out = new JSONArray();
+            Set<String> seen = new HashSet<>();
+            for (int pg = 1; pg <= 5; pg++) {
+                Map<String, String> pr = new LinkedHashMap<>();
+                pr.put("keyword", kw);
+                pr.put("page", String.valueOf(pg));
+                pr.put("pagesize", "60");
+                JSONObject resp = kugouRequest("https://complexsearch.kugou.com", "/v1/search/album", pr, true, creds);
+                JSONArray batch = parseKugouAlbums(resp);
+                if (batch.length() == 0) break;
+                int added = 0;
+                for (int i = 0; i < batch.length(); i++) {
+                    JSONObject item = batch.optJSONObject(i);
+                    if (item == null) continue;
+                    String aid = item.optString("id", "").trim();
+                    if (!aid.isEmpty() && !seen.add(aid)) continue;
+                    out.put(item);
+                    added++;
+                }
+                if (added == 0 || batch.length() < 30) break;
+            }
+            return out;
         }
         return new JSONArray();
     }

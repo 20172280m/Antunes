@@ -815,6 +815,9 @@ struct AppleMusicNowPlayingView: View {
                 } label: {
                     Label("歌词显示", systemImage: "textformat.size")
                 }
+                Toggle(isOn: $settings.appleMusicPlayerEnabled) {
+                    Label("Apple Music 播放器", systemImage: "music.note")
+                }
                 Toggle(isOn: $artworkFlow) {
                     Label("背景流光", systemImage: "sparkles")
                 }

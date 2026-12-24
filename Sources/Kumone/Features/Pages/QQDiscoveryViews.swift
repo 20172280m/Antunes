@@ -469,7 +469,7 @@ struct QQAlbumDetailView: View {
         if let gradientStyle = CollectionGradientStyle(rawValue: styleKey) {
             GradientCollectionPage(
                 width: size.width,
-                rowsProvideClearance: true,
+                rowsProvideClearance: false,
                 landscapeLeftWidth: isLandscape ? heroWidth : nil,
                 coverURL: URL(string: album.coverURL),
                 style: gradientStyle,
@@ -594,13 +594,17 @@ struct QQArtistDetailView: View {
     private var player: PlayerService { PlayerService.shared }
     @State private var tab = 0
     @State private var detail: QQMusicAuth.ArtistDetail?
+    @State private var songs: [Track] = []
+    @State private var showAllSongs = false
+    @State private var hasMoreSongs = true
+    @State private var isLoadingAllSongs = false
     @State private var isLoading = true
     @State private var query = ""
     @State private var showSearch = false
 
     var body: some View {
         GeometryReader { geo in
-            let allSongs = detail?.hotSongs ?? []
+            let allSongs = songs.isEmpty ? (detail?.hotSongs ?? []) : songs
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             let visibleSongs = trimmed.isEmpty ? allSongs : allSongs.filter {
                 "\($0.name) \($0.artistNames)".localizedCaseInsensitiveContains(trimmed)
@@ -616,6 +620,7 @@ struct QQArtistDetailView: View {
                 style: .soft,
                 portraitSquareCover: true,
                 title: detail?.artist.name ?? artist.name,
+                artistLogoAliases: [],
                 author: "QQ 音乐歌手",
                 description: nil,
                 canPlay: !allSongs.isEmpty,
@@ -623,9 +628,13 @@ struct QQArtistDetailView: View {
                 shuffle: { player.playShuffled(tracks: allSongs, source: .none) },
                 searchLabel: "在热门歌曲内查找",
                 search: {
+                    if tab != 0 { tab = 0 }
                     showSearch.toggle()
                     if !showSearch { query = "" }
-                }
+                },
+                floatingSearchText: $query,
+                floatingSearchActive: $showSearch,
+                floatingSearchPlaceholder: "搜索歌手热门歌曲"
             ) {
                 HStack(spacing: 12) {
                     Picker("", selection: $tab) {
@@ -636,7 +645,7 @@ struct QQArtistDetailView: View {
                     .labelsHidden()
                     .frame(maxWidth: 200)
                     Spacer()
-                    Text(tab == 0 ? "\(allSongs.count) 首" : "\(detail?.albums.count ?? 0) 张专辑")
+                    Text(tab == 0 ? "\(!trimmed.isEmpty ? visibleSongs.count : max(detail?.totalSongCount ?? 0, visibleSongs.count)) 首" : "\(detail?.albums.count ?? 0) 张专辑")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -646,15 +655,35 @@ struct QQArtistDetailView: View {
                     if isLoading {
                         ProgressView().frame(maxWidth: .infinity, minHeight: 200)
                     } else if tab == 0 {
-                        if showSearch {
-                            AppInlineSearch(placeholder: "搜索歌手热门歌曲", text: $query)
-                                .padding(.horizontal, 16)
-                        }
                         if visibleSongs.isEmpty {
                             EmptyStateView(icon: "music.note", title: "暂无热门歌曲").frame(minHeight: 200)
                         } else {
-                            TrackListView(tracks: visibleSongs, source: .none, layout: .stack)
+                            let displayedSongs = (showAllSongs || !trimmed.isEmpty) ? visibleSongs : Array(visibleSongs.prefix(50))
+                            TrackListView(tracks: displayedSongs, source: .none, layout: .stack)
                                 .padding(.horizontal, Theme.Layout.contentInset - 10)
+                            if trimmed.isEmpty && ((!showAllSongs && (visibleSongs.count > 50 || hasMoreSongs)) || (showAllSongs && hasMoreSongs)) {
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        Task { await loadMoreQQSongs() }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            if isLoadingAllSongs {
+                                                ProgressView().controlSize(.small)
+                                            }
+                                            Text(isLoadingAllSongs ? "加载中…" : (showAllSongs ? "加载更多" : "查看全部"))
+                                                .font(.subheadline.weight(.medium))
+                                        }
+                                        .padding(.horizontal, 20)
+                                        .padding(.vertical, 9)
+                                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isLoadingAllSongs)
+                                    Spacer()
+                                }
+                                .padding(.top, 4)
+                            }
                         }
                     } else {
                         let albums = detail?.albums ?? []
@@ -667,7 +696,11 @@ struct QQArtistDetailView: View {
                                     NavigationLink {
                                         QQAlbumDetailView(album: alb)
                                     } label: {
-                                        CoverCardBody(coverURL: URL(string: alb.coverURL), title: alb.name)
+                                        CoverCardBody(
+                                            coverURL: URL(string: alb.coverURL),
+                                            title: alb.name,
+                                            subtitle: alb.publishYear.isEmpty ? nil : alb.publishYear
+                                        )
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -677,19 +710,66 @@ struct QQArtistDetailView: View {
                     }
                 }
             }
+            .toolbar {
+                if leftW == nil {
+                    GlassToolbarItem {
+                        Button {
+                            if tab != 0 { tab = 0 }
+                            showSearch.toggle()
+                            if !showSearch { query = "" }
+                        } label: {
+                            Label("在热门歌曲内查找", systemImage: "magnifyingglass")
+                        }
+                    }
+                }
+            }
             #else
             artistPortrait(songs: visibleSongs)
             #endif
         }
-        .navigationTitle("歌手")
         #if os(iOS)
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        #else
+        .navigationTitle("歌手")
         #endif
         .task(id: artist.mid) {
             isLoading = true
-            detail = await qqAuth.fetchArtistDetail(singerMid: artist.mid)
+            showAllSongs = false
+            isLoadingAllSongs = false
+            let loaded = await qqAuth.fetchArtistDetail(singerMid: artist.mid)
+            detail = loaded
+            songs = loaded?.hotSongs ?? []
+            hasMoreSongs = songs.count >= 30
             isLoading = false
         }
+    }
+
+    private func loadMoreQQSongs() async {
+        guard !isLoadingAllSongs else { return }
+        showAllSongs = true
+        guard hasMoreSongs else { return }
+        isLoadingAllSongs = true
+        defer { isLoadingAllSongs = false }
+        var seen = Set(songs.map(\.id))
+        var begin = songs.count
+        var more = false
+        for _ in 0..<3 {
+            let page = await qqAuth.fetchArtistSongs(singerMid: artist.mid, begin: begin, number: 100)
+            guard !page.songs.isEmpty else {
+                more = false
+                break
+            }
+            var added = 0
+            for song in page.songs where seen.insert(song.id).inserted {
+                songs.append(song)
+                added += 1
+            }
+            more = page.hasMore && added > 0
+            begin += page.songs.count
+            if !more { break }
+        }
+        hasMoreSongs = more
     }
 
     #if os(macOS)

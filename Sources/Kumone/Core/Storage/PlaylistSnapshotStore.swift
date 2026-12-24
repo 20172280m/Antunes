@@ -124,6 +124,14 @@ actor PlaylistSnapshotStore {
         try write(snapshot, to: url)
     }
 
+    /// Persists a server-accepted track reorder. While a refresh owns the file, its own
+    /// completion writes the snapshot instead of racing this local edit.
+    func updateTrackOrder(_ snapshot: PlaylistSnapshot, scope: String) throws {
+        let url = file(id: snapshot.detail.id, scope: scope)
+        guard refreshes[url] == nil else { return }
+        try write(snapshot, to: url)
+    }
+
     func updateMetadata(id: Int, scope: String, description: String?, coverURL: String?) throws {
         let url = file(id: id, scope: scope)
         // A refresh that started before the server write must not erase it.

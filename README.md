@@ -26,6 +26,55 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 本项目基于 [missuo/kumone](https://github.com/missuo/kumone) 的 iOS 客户端改造而来，多平台聚合、Android 移植、双端界面统一与后续维护由 [Anyu](https://github.com/Anyu1014) 完成。
 
+### 歌手页艺术字 Logo
+
+歌手页自动加载并长期缓存透明艺术字 Logo，无图时自动回落为文字标题。以下截图每排三张，点击任意图片可查看原图。
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/38-artist-logo-bigbang.jpg"><img src="docs/screenshots/38-artist-logo-bigbang.jpg" width="220" alt="BIGBANG 歌手页艺术字 Logo"></a><br>
+      <sub>BIGBANG</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/39-artist-logo-exo.jpg"><img src="docs/screenshots/39-artist-logo-exo.jpg" width="220" alt="EXO 歌手页艺术字 Logo"></a><br>
+      <sub>EXO</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/40-artist-logo-michael-jackson.jpg"><img src="docs/screenshots/40-artist-logo-michael-jackson.jpg" width="220" alt="Michael Jackson 歌手页艺术字 Logo"></a><br>
+      <sub>Michael Jackson</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/41-artist-logo-kun.jpg"><img src="docs/screenshots/41-artist-logo-kun.jpg" width="220" alt="蔡徐坤歌手页艺术字 Logo"></a><br>
+      <sub>蔡徐坤</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/42-artist-logo-justin-bieber.jpg"><img src="docs/screenshots/42-artist-logo-justin-bieber.jpg" width="220" alt="Justin Bieber 歌手页艺术字 Logo"></a><br>
+      <sub>Justin Bieber</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/43-artist-logo-mayday.jpg"><img src="docs/screenshots/43-artist-logo-mayday.jpg" width="220" alt="五月天歌手页艺术字 Logo"></a><br>
+      <sub>五月天</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/44-artist-logo-leehom.jpg"><img src="docs/screenshots/44-artist-logo-leehom.jpg" width="220" alt="王力宏歌手页艺术字 Logo"></a><br>
+      <sub>王力宏</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/45-artist-logo-taylor-swift.jpg"><img src="docs/screenshots/45-artist-logo-taylor-swift.jpg" width="220" alt="Taylor Swift 歌手页艺术字 Logo"></a><br>
+      <sub>Taylor Swift</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/46-artist-logo-wang-sulong.jpg"><img src="docs/screenshots/46-artist-logo-wang-sulong.jpg" width="220" alt="汪苏泷歌手页艺术字 Logo"></a><br>
+      <sub>汪苏泷</sub>
+    </td>
+  </tr>
+</table>
+
 ## 界面预览
 
 整套界面围绕「轻量但不将就」来设计：底栏、迷你播放器与底栏歌词都能自由搭配，点击任意图片可查看原图。

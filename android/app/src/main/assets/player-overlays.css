@@ -134,14 +134,17 @@
   .now-playing.np-motion-active :is(.np-grab,.np-pager,.np-dots,.np-head,.np-seek,.np-controls,.np-error,.np-bottom){order:unset}
 }
 
-/* Platform accents are optional. Keep white labels legible on filled controls. */
+/* Platform accents are optional. Keep labels and toggle thumbs legible on filled controls. */
 :root[data-platform-colors=off]{--accent:#111;--accent-deep:#000;--accent-light:#444}
 :root[data-platform-colors=off][data-theme=dark]{--accent:#fff;--accent-deep:#eee;--accent-light:#bbb}
 :root[data-platform-colors=off] body [data-platform]{--c1:#444;--c2:#222;--c3:#000}
 :root[data-platform-colors=off] :is(.liked-row,.np-head,.feature) svg[data-icon=heartFill]{color:var(--accent)}
-:root[data-platform-colors=off][data-theme=dark] :is(.primary,.playlist-play,.chip.active:not([data-platform] .chip),.toggle:checked){color:#111;background:#fff}
-:root[data-platform-colors=off][data-theme=dark] .toggle:checked:before,
-:root[data-platform-colors=off][data-theme=dark] .toggle:checked:after{background:#111}
+:root[data-platform-colors=off] .toggle:checked{background:#1c1c1e}
+:root[data-platform-colors=off] .toggle:checked::after{background:#fff}
+:root[data-platform-colors=off][data-theme=dark] :is(.primary,.playlist-play,.chip.active:not([data-platform] .chip),.fm-controls .play-main,.badge,.bubble-row.out .bubble,.lyric-align-seg button.active,#chrome.dual-dock .deck-both,.playlist-picker-create button){color:#111;background:#fff}
+:root[data-platform-colors=off][data-theme=dark] .toggle:checked{background:#e5e5ea}
+:root[data-platform-colors=off][data-theme=dark] .toggle:checked::before,
+:root[data-platform-colors=off][data-theme=dark] .toggle:checked::after{background:#1c1c1e}
 .now-playing.np-apple-music .np-cover-wrap>button.np-am-art-btn.paused{transform:scale(.74)}
 .now-playing.np-apple-music .np-am-song,.now-playing.np-apple-music .np-head-meta strong{font-size:20px;font-weight:600}
 .now-playing.np-apple-music .np-am-sub,.now-playing.np-apple-music .np-head-meta small{font-size:20px;font-weight:400}

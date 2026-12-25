@@ -48,23 +48,45 @@ enum MusicAPI {
     }
 
     /// Sends an SMS verification code for phone-number login
-    /// (upstream: `/api/sms/captcha/sent`). Through the web API, with the
-    /// login it is for.
+    /// (upstream: `/weapi/sms/captcha/sent`). Uses encrypted weapi with
+    /// client version cookies so risk control sees a consistent session.
     static func sendSMSCode(phone: String, countryCode: String = "86", using client: MusicClient = .shared) async throws {
-        let data = try await client.api("/sms/captcha/sent",
-                                        ["ctcode": countryCode, "cellphone": phone,
-                                         "secrete": "music_middleuser_pclogin"])
+        let data = try await client.weapi("/sms/captcha/sent",
+                                          ["ctcode": countryCode, "cellphone": phone,
+                                           "secrete": "music_middleuser_pclogin"])
         _ = try client.decoded(CodeOnly.self, from: data)
     }
 
-    /// Phone-number login with an SMS code (upstream: `/api/w/login/cellphone`).
-    /// Auth cookies arrive via Set-Cookie. Through the web API: through the
-    /// eapi, the service refuses it with -460 before it checks the code.
+    /// Phone-number login with an SMS code (`/weapi/w/login/cellphone`, with
+    /// iOS `eapi` fallback when the web channel hits version/risk rejection).
     static func loginCellphone(phone: String, captcha: String, countryCode: String = "86", using client: MusicClient = .shared) async throws {
-        let data = try await client.api("/w/login/cellphone",
-                                        ["type": "1", "https": "true",
-                                         "phone": phone, "countrycode": countryCode,
-                                         "captcha": captcha, "remember": "true"])
+        let payload: [String: Any] = [
+            "type": "1",
+            "https": "true",
+            "phone": phone,
+            "countrycode": countryCode,
+            "captcha": captcha,
+            "remember": "true",
+            "rememberLogin": "true",
+        ]
+        var data = try await client.weapi("/w/login/cellphone", payload)
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let code = obj["code"] as? Int, code != 200 {
+            let msg = (obj["message"] as? String) ?? (obj["msg"] as? String) ?? ""
+            let shouldFallback = code == -460 || code == -462 || code == 8821 || code == 502
+                || msg.contains("升级新版本") || msg.contains("切换其他登录方式")
+            if shouldFallback {
+                let iosOverrides: [String: String] = [
+                    "os": "ios",
+                    "appver": "9.0.90",
+                    "osver": "16.2",
+                    "channel": "distribution",
+                ]
+                if let fallbackData = try? await client.eapi("/w/login/cellphone", payload, headerOverrides: iosOverrides) {
+                    data = fallbackData
+                }
+            }
+        }
         _ = try client.decoded(CodeOnly.self, from: data)
         guard client.isLoggedIn else {
             throw MusicAPIError.business(code: -1, message: String(localized: "登录失败，请重试"))

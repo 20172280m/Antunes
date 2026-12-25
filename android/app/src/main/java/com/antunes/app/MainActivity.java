@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
         safeNoBlur=getSharedPreferences("ui_guard",MODE_PRIVATE).getBoolean("no_blur",false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        try{getWindow().setNavigationBarContrastEnforced(false);}catch(Throwable ignored){}
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q){try{getWindow().setNavigationBarContrastEnforced(false);}catch(Throwable ignored){}}
         rootContainer=new android.widget.FrameLayout(this);
         setContentView(rootContainer);
         rootContainer.setOnApplyWindowInsetsListener((v,wi)->{applySafeAreaInsets(wi);return wi;});
@@ -917,6 +917,18 @@ public class MainActivity extends Activity {
                         break;
                     }
                     case "downloadQuality":getSharedPreferences("player",MODE_PRIVATE).edit().putString("download_quality",MusicApi.normalizeQuality(a.optString("value"))).apply();break;
+                    case "preloadCount":{
+                        int count=Math.max(1,Math.min(10,a.optInt("value",1)));
+                        getSharedPreferences("player",MODE_PRIVATE).edit().putInt("preload_count",count).apply();
+                        ui.post(()->{if(PlaybackService.current!=null)PlaybackService.current.host.each(PlaybackService.Engine::scheduleQueuePrefetch);});
+                        break;
+                    }
+                    case "preloadWifiOnly":{
+                        boolean wifiOnly=a.optBoolean("value",true);
+                        getSharedPreferences("player",MODE_PRIVATE).edit().putBoolean("preload_wifi_only",wifiOnly).apply();
+                        ui.post(()->{if(PlaybackService.current!=null)PlaybackService.current.host.each(PlaybackService.Engine::scheduleQueuePrefetch);});
+                        break;
+                    }
                     case "eq":
                         JSONArray bands=a.getJSONArray("bands");if(bands.length()!=10)throw new Exception("音效参数无效");for(int n=0;n<10;n++)if(Math.abs(bands.getInt(n))>12)throw new Exception("音效参数无效");
                         getSharedPreferences("player",MODE_PRIVATE).edit().putString("eq",bands.toString()).putBoolean("eqEnabled",a.optBoolean("enabled")).apply();ui.post(()->{if(PlaybackService.current!=null)PlaybackService.current.host.each(PlaybackService.Engine::applyEQ);});break;

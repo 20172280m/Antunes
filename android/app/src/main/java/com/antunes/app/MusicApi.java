@@ -608,6 +608,15 @@ final class MusicApi {
         }
         JSONObject candidate = loginCredentials(attempt, submittedSession);
         JSONObject result = transport(path, payload, candidate, -1, false, true);
+        if ("/w/login/cellphone".equals(path)) {
+            int code = result.optInt("code", 200);
+            String msg = result.optString("message", result.optString("msg", ""));
+            boolean shouldFallback = code != 200 && (code == -460 || code == -462 || code == 8821 || code == 502
+                || msg.contains("升级新版本") || msg.contains("切换其他登录方式"));
+            if (shouldFallback) {
+                result = transport(path, payload, candidate, -1, true, true);
+            }
+        }
         synchronized (this) {
             requireSession(submittedSession);
             requireLoginAttempt(attempt);
@@ -819,12 +828,13 @@ final class MusicApi {
                                  boolean forceEapi, boolean captureLogin, boolean webDetail, boolean fallbackPcMedia) throws Exception {
         JSONObject payloadCopy = new JSONObject(payload.toString());
         boolean retryDetail = !webDetail && !captureLogin && path.matches("/v1/(album|artist)/[0-9]+");
-        boolean plain = webDetail || Set.of("/sms/captcha/sent", "/w/login/cellphone", "/artist/sub", "/artist/unsub").contains(path);
-        boolean webEncrypted = !forceEapi && (path.equals("/nos/token/alloc") || path.equals("/playlist/cover/update"));
+        boolean plain = webDetail || Set.of("/artist/sub", "/artist/unsub").contains(path);
+        boolean webEncrypted = !forceEapi && (path.equals("/nos/token/alloc") || path.equals("/playlist/cover/update")
+            || path.equals("/sms/captcha/sent") || path.equals("/w/login/cellphone"));
         boolean web = plain || webEncrypted;
         String host = web ? "music.163.com" : "interface.music.163.com";
         boolean media = path.startsWith("/song/enhance/");
-        boolean useIosMediaProfile = media && !fallbackPcMedia;
+        boolean useIosMediaProfile = (media && !fallbackPcMedia) || (forceEapi && path.equals("/w/login/cellphone"));
         JSONObject header = new JSONObject()
             .put("osver", useIosMediaProfile ? "16.2" : "Microsoft-Windows-10-Professional-build-19045-64bit")
             .put("deviceId", prefs.getString("device", ""))
@@ -875,7 +885,7 @@ final class MusicApi {
             synchronized (this) {
                 if (generation >= 0 && generation != epoch) throw new IOException("登录状态已改变，请重试");
                 boolean identify = generation >= 0 && code == 200 && "/nuser/account/get".equals(path);
-                if (!webEncrypted && (generation >= 0 || captureLogin) && (code == 200 || code == 803)) {
+                if ((!webEncrypted || captureLogin) && (generation >= 0 || captureLogin) && (code == 200 || code == 803)) {
                     JSONObject next = captureLogin ? jar : new JSONObject(cookies.toString());
                     boolean changed = false;
                     for (Map.Entry<String, List<String>> field : con.getHeaderFields().entrySet()) if ("Set-Cookie".equalsIgnoreCase(field.getKey())) {

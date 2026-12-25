@@ -485,12 +485,21 @@ struct NowPlayingView: View {
             }
             .frame(maxWidth: .infinity)
 
-            // 横屏这一排和竖屏、紧凑版保持一致：漫游里"上一首"没有意义，
-            // 换成就地删除（不喜欢），把当前这首从漫游队列里剔掉。
             if player.isFMMode {
-                circleButton(icon: "trash", size: 16) { player.fmTrash() }
-                    .accessibilityLabel("不喜欢，换一首")
-                    .frame(maxWidth: .infinity)
+                Group {
+                    if let track = player.currentTrack {
+                        let liked = account.isLiked(track)
+                        favoriteCircleButton(track: track, liked: liked, size: 16)
+                            .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                    } else {
+                        Image(systemName: "heart")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.35))
+                            .frame(width: 40, height: 40)
+                            .background(.white.opacity(0.1), in: Circle())
+                    }
+                }
+                .frame(maxWidth: .infinity)
             } else {
                 circleButton(icon: "backward.fill", size: 16) { player.previous() }
                     .accessibilityLabel("上一首")
@@ -1366,10 +1375,19 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity)
 
             if player.isFMMode {
-                circleButton(icon: "trash", size: 14) {
-                    player.fmTrash()
+                Group {
+                    if let track = player.currentTrack {
+                        let liked = account.isLiked(track)
+                        favoriteCircleButton(track: track, liked: liked, size: 14)
+                            .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                    } else {
+                        Image(systemName: "heart")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.35))
+                            .frame(width: 40, height: 40)
+                            .background(.white.opacity(0.1), in: Circle())
+                    }
                 }
-                .accessibilityLabel("不喜欢")
                 .frame(maxWidth: .infinity)
             } else {
                 // All three queue orders on the one button; the cycle skips
@@ -2413,17 +2431,37 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
 
 private struct CompactTransportControls: View {
     @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
 
     var landscape = false
 
     var body: some View {
         HStack(spacing: 0) {
-            Button(action: player.isFMMode ? player.fmTrash : player.previous) {
-                Image(systemName: player.isFMMode ? "trash" : "backward.fill")
-                    .font(.system(size: landscape ? 21 : 25, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
+            if player.isFMMode {
+                if let track = player.currentTrack {
+                    let liked = account.isLiked(track)
+                    FavoriteAccountButton(track: track) {
+                        Image(systemName: liked ? "heart.fill" : "heart")
+                            .font(.system(size: landscape ? 21 : 25, weight: .semibold))
+                            .foregroundStyle(liked ? Theme.heartColor : .white)
+                            .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                } else {
+                    Image(systemName: "heart")
+                        .font(.system(size: landscape ? 21 : 25, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.35))
+                        .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
+                }
+            } else {
+                Button(action: player.previous) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: landscape ? 21 : 25, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
+                }
+                .accessibilityLabel("上一首")
             }
-            .accessibilityLabel(player.isFMMode ? "不喜欢" : "上一首")
 
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -3396,6 +3434,7 @@ private struct MinimalTrackInfoRow: View {
 
 private struct MinimalTransportControls: View {
     @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
     @Binding var showQueue: Bool
 
     var body: some View {
@@ -3411,12 +3450,31 @@ private struct MinimalTransportControls: View {
             .accessibilityIdentifier("immersivePlaylistButton")
                 .frame(maxWidth: .infinity)
 
-            Button(action: player.isFMMode ? player.fmTrash : player.previous) {
-                Image(systemName: player.isFMMode ? "trash" : "backward.fill")
-                    .font(.system(size: 25, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 58)
+            if player.isFMMode {
+                if let track = player.currentTrack {
+                    let liked = account.isLiked(track)
+                    FavoriteAccountButton(track: track) {
+                        Image(systemName: liked ? "heart.fill" : "heart")
+                            .font(.system(size: 25, weight: .semibold))
+                            .foregroundStyle(liked ? Theme.heartColor : .white)
+                            .frame(maxWidth: .infinity, minHeight: 58)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                } else {
+                    Image(systemName: "heart")
+                        .font(.system(size: 25, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.35))
+                        .frame(maxWidth: .infinity, minHeight: 58)
+                }
+            } else {
+                Button(action: player.previous) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 25, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 58)
+                }
+                .accessibilityLabel("上一首")
             }
-            .accessibilityLabel(player.isFMMode ? "不喜欢" : "上一首")
 
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")

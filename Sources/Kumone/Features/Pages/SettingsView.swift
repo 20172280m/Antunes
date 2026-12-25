@@ -181,6 +181,9 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         ]
         case .general: return [
             ("触控反馈", "振动"),
+            ("强制 120 帧", "高刷 120Hz 帧率 流畅"),
+            ("提前预加载", "预加载 缓存 队列"),
+            ("仅 Wi-Fi", "移动数据 流量 预加载 Wi-Fi"),
             ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
             ("CarPlay", "车载 车机"),
             ("iCloud 同步", "数据同步 登录同步")
@@ -1522,8 +1525,35 @@ struct SettingsView: View {
                     if enabled { AppTouchFeedback.perform() }
                 }
                 .id("触控反馈")
+            Toggle(isOn: $settings.force120Hz) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("强制 120 帧")
+                    Text("在支持 ProMotion 的设备上前台锁定高刷新率，关闭后交由系统自适应")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .id("强制 120 帧")
             Toggle("点击搜索自动弹出键盘", isOn: $settings.searchAutoKeyboard)
                 .id("点击搜索自动弹出键盘")
+            Stepper(value: $settings.preloadCount, in: SettingsManager.preloadCountRange) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("提前预加载：\(settings.preloadCount) 首")
+                    Text("默认 1 首（最后 20 秒加载下一首）；≥2 首时提前全量缓存后续曲目，24 小时内未被触发播放自动清除缓存")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .id("提前预加载")
+            Toggle(isOn: $settings.preloadWifiOnly) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("仅 Wi-Fi")
+                    Text("仅在使用 Wi-Fi 时提前预加载，使用数据流量时保持默认 1 首（20 秒）。建议打开此按钮，防止您的移动数据消耗过快。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .id("仅 Wi-Fi")
             carPlaySetting
                 .id("CarPlay")
         }

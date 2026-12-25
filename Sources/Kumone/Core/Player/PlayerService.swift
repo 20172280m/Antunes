@@ -2993,9 +2993,19 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    @Published private(set) var lyricsSourceVersion: Int = 0
+
+    func lyricsSource(for track: Track) -> LyricsSourcePreference {
+        _ = lyricsSourceVersion
+        return FallbackLyricsService.source(for: track)
+    }
+
     func selectLyricsSource(_ source: LyricsSourcePreference, for track: Track) {
-        FallbackLyricsService.setSource(source, for: track.id)
-        guard currentTrack?.id == track.id else {
+        FallbackLyricsService.setSource(source, for: track)
+        lyricsSourceVersion &+= 1
+        let targetKey = FallbackLyricsService.storageKey(for: track)
+        let currentKey = currentTrack.flatMap(FallbackLyricsService.storageKey(for:))
+        guard currentTrack?.id == track.id && (targetKey == nil || targetKey == currentKey) else {
             ToastCenter.shared.show("已设为：\(source.title)")
             return
         }
@@ -3018,7 +3028,7 @@ final class PlayerService: ObservableObject {
             }
         }
         let scope = offlineAccountScope
-        let source = FallbackLyricsService.source(for: track.id)
+        let source = FallbackLyricsService.source(for: track)
         if !forceReload && source == .auto, let scope,
            let saved = await OfflineMetadataStore.shared.lyrics(trackID: track.id, scope: scope),
            FallbackLyricsService.hasUsableLyrics(saved) {
@@ -3042,7 +3052,12 @@ final class PlayerService: ObservableObject {
                let matched = await FallbackLyricsService.resolveWithSource(for: track) {
                 guard !Task.isCancelled, generation == resolveGeneration else { return false }
                 response = matched.response
-                FallbackLyricsService.setSource(matched.source, for: track.id)
+                let trackKey = FallbackLyricsService.storageKey(for: track)
+                let activeKey = currentTrack.flatMap(FallbackLyricsService.storageKey(for:))
+                if trackKey != nil, trackKey == activeKey {
+                    FallbackLyricsService.setSource(matched.source, for: track)
+                    lyricsSourceVersion &+= 1
+                }
             }
         }
         guard !Task.isCancelled, generation == resolveGeneration else { return false }

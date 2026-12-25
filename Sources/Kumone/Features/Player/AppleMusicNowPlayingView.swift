@@ -582,17 +582,22 @@ struct AppleMusicNowPlayingView: View {
     private func transportControlsRow(height: CGFloat) -> some View {
         HStack(spacing: 0) {
             if player.isFMMode {
-                Button {
-                    player.fmTrash()
-                    registerActivity()
-                } label: {
-                    Image(systemName: "trash")
+                if let track = player.currentTrack {
+                    let liked = account.isLiked(track)
+                    FavoriteAccountButton(track: track) {
+                        Image(systemName: liked ? "heart.fill" : "heart")
+                            .font(.system(size: 26, weight: .medium))
+                            .foregroundStyle(liked ? Theme.heartColor : .white)
+                            .frame(maxWidth: .infinity, maxHeight: height)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                } else {
+                    Image(systemName: "heart")
                         .font(.system(size: 26, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.white.opacity(0.35))
                         .frame(maxWidth: .infinity, maxHeight: height)
                 }
-                .buttonStyle(.pressable)
-                .accessibilityLabel("不喜欢，换一首")
             } else {
                 Button {
                     player.previous()

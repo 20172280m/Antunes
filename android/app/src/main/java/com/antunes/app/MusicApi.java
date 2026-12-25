@@ -28,7 +28,7 @@ final class MusicApi {
     private JSONObject loginCandidate;
     private long epoch = 0;
     static final int MAX_COVER_BYTES = 768 * 1024;
-    private static final Set<String> PATHS = Set.of(
+    private static final Set<String> PATHS = Compat.setOf(
         "/personalized/playlist", "/v1/discovery/recommend/resource", "/v3/discovery/recommend/songs",
         "/homepage/block/page",
         "/top/song",
@@ -37,7 +37,7 @@ final class MusicApi {
         "/toplist", "/album/new", "/toplist/artist", "/playlist/list", "/playlist/highquality/list",
         "/v6/playlist/detail", "/v3/song/detail", "/cloudsearch/pc", "/search/suggest/web", "/search/defaultkeyword/get",
         "/search/hot/detail", "/search/hot",
-        "/song/enhance/player/url/v1", "/song/enhance/player/url", "/song/enhance/download/url/v1", "/song/lyric/v1", "/song/lyric",
+        "/song/enhance/player/url/v1", "/song/enhance/player/url", "/song/enhance/download/url/v1", "/song/lyric/v1", "/song/lyric", "/song/chorus",
         "/login/qrcode/unikey", "/login/qrcode/client/login", "/nuser/account/get", "/login/token/refresh",
         "/sms/captcha/sent", "/w/login/cellphone", "/logout", "/user/playlist", "/song/like/get",         "/album/sublist", "/artist/sublist", "/playmode/intelligence/list",
         "/playlist/create", "/playlist/desc/update", "/playlist/remove", "/playlist/subscribe", "/playlist/unsubscribe", "/playlist/manipulate/tracks",
@@ -307,7 +307,7 @@ final class MusicApi {
     }
 
     JSONObject savedPlaybackRequest(PlaybackSources.Account account, String path, JSONObject payload) throws Exception {
-        if (!"netease".equals(account.platform()) || !Set.of("/nuser/account/get","/cloudsearch/pc","/song/enhance/player/url/v1").contains(path))
+        if (!"netease".equals(account.platform()) || !Compat.setOf("/nuser/account/get","/cloudsearch/pc","/song/enhance/player/url/v1").contains(path))
             throw new IOException("无效的播放账号请求");
         return transport(path,payload,new JSONObject(account.credentials().toString()),-1,false,true);
     }
@@ -603,7 +603,7 @@ final class MusicApi {
     }
 
     JSONObject loginRequest(String path, JSONObject payload, String attempt, long submittedSession) throws Exception {
-        if (!Set.of("/login/qrcode/unikey", "/login/qrcode/client/login", "/sms/captcha/sent", "/w/login/cellphone").contains(path)) {
+        if (!Compat.setOf("/login/qrcode/unikey", "/login/qrcode/client/login", "/sms/captcha/sent", "/w/login/cellphone").contains(path)) {
             throw new IOException("无效的登录操作");
         }
         JSONObject candidate = loginCredentials(attempt, submittedSession);
@@ -633,7 +633,7 @@ final class MusicApi {
         JSONObject candidate = new JSONObject();
         for (String part : raw.split(";")) {
             String[] pair = part.trim().split("=", 2);
-            if (!Set.of("MUSIC_U", "__csrf").contains(pair[0])) continue;
+            if (!Compat.setOf("MUSIC_U", "__csrf").contains(pair[0])) continue;
             if (pair.length != 2 || candidate.has(pair[0]) || pair[1].isEmpty()) throw new Exception("Cookie 格式错误");
             for(char c:pair[1].toCharArray())if(c<0x21||c>0x7e||c=='"'||c==','||c=='\\')throw new Exception("Cookie 格式错误");
             candidate.put(pair[0], pair[1]);
@@ -828,7 +828,7 @@ final class MusicApi {
                                  boolean forceEapi, boolean captureLogin, boolean webDetail, boolean fallbackPcMedia) throws Exception {
         JSONObject payloadCopy = new JSONObject(payload.toString());
         boolean retryDetail = !webDetail && !captureLogin && path.matches("/v1/(album|artist)/[0-9]+");
-        boolean plain = webDetail || Set.of("/artist/sub", "/artist/unsub").contains(path);
+        boolean plain = webDetail || Compat.setOf("/artist/sub", "/artist/unsub").contains(path);
         boolean webEncrypted = !forceEapi && (path.equals("/nos/token/alloc") || path.equals("/playlist/cover/update")
             || path.equals("/sms/captcha/sent") || path.equals("/w/login/cellphone"));
         boolean web = plain || webEncrypted;
@@ -890,7 +890,7 @@ final class MusicApi {
                     boolean changed = false;
                     for (Map.Entry<String, List<String>> field : con.getHeaderFields().entrySet()) if ("Set-Cookie".equalsIgnoreCase(field.getKey())) {
                         for (String value : field.getValue()) for (HttpCookie c : HttpCookie.parse(value)) {
-                            if (Set.of("MUSIC_U", "__csrf", "NMTID").contains(c.getName()) && !c.getValue().isEmpty()) {
+                            if (Compat.setOf("MUSIC_U", "__csrf", "NMTID").contains(c.getName()) && !c.getValue().isEmpty()) {
                                 next.put(c.getName(), c.getValue());
                                 changed = true;
                             }
@@ -920,7 +920,7 @@ final class MusicApi {
     }
     /** 音质档位，从高到低；与 /song/enhance/player/url/v1 的 level 取值一致。 */
     static final java.util.List<String> QUALITY_LEVELS =
-            java.util.List.of("jymaster", "sky", "jyeffect", "hires", "lossless", "exhigh", "standard");
+            Compat.listOf("jymaster", "sky", "jyeffect", "hires", "lossless", "exhigh", "standard");
 
     static String normalizeQuality(String value) {
         if (value == null) return "exhigh";
@@ -984,7 +984,7 @@ final class MusicApi {
 
     /// 音质优先：只请求这一档，且不允许退回试听——拿不到就抛，交给外层降档。
     String audioURLAtLevel(long id, String level, long submittedSession) throws Exception {
-        return audioURLFromLevels(id, java.util.List.of(normalizeQuality(level)), submittedSession, false);
+        return audioURLFromLevels(id, Compat.listOf(normalizeQuality(level)), submittedSession, false);
     }
 
     private String audioURLFromLevels(long id, java.util.List<String> levels, long submittedSession, boolean allowPreview) throws Exception {
@@ -1122,7 +1122,7 @@ final class MusicApi {
 
     static String checkedMediaURL(String value) throws Exception {
         URI uri = URI.create(value); String host = uri.getHost();
-        if (host == null || !host.endsWith(".music.126.net") || uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443 && uri.getPort() != 80) || !Set.of("http", "https").contains(uri.getScheme())) throw new IOException("音频地址无效");
+        if (host == null || !host.endsWith(".music.126.net") || uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443 && uri.getPort() != 80) || !Compat.setOf("http", "https").contains(uri.getScheme())) throw new IOException("音频地址无效");
         return value.replaceFirst("^http:", "https:");
     }
 }

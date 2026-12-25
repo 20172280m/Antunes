@@ -1246,6 +1246,30 @@ enum MusicAPI {
                               ["id": id, "lv": -1, "kv": -1, "tv": -1, "rv": -1])
     }
 
+    struct ChorusResponse: Decodable {
+        struct Entry: Decodable {
+            let startTime: Int?
+            let endTime: Int?
+        }
+        let chorus: [Entry]?
+        let data: [Entry]?
+    }
+
+    /// Fetches Netease chorus intervals (`/song/chorus`) in seconds.
+    static func songChorus(id: Int) async throws -> [ChorusSegment] {
+        guard id > 0 else { return [] }
+        let response = try await eapi(ChorusResponse.self, "/song/chorus", ["ids": "[\(id)]"])
+        let raw = response.chorus ?? response.data ?? []
+        var seen = Set<Int>()
+        return raw.compactMap { entry -> ChorusSegment? in
+            guard let startMS = entry.startTime, let endMS = entry.endTime,
+                  startMS >= 0, endMS > startMS else { return nil }
+            guard seen.insert(startMS).inserted else { return nil }
+            return ChorusSegment(startTime: Double(startMS) / 1000.0, endTime: Double(endMS) / 1000.0)
+        }
+        .sorted { $0.startTime < $1.startTime }
+    }
+
     struct FMResponse: Decodable {
         let data: [Track]?
     }

@@ -766,6 +766,13 @@ struct NowPlayingView: View {
                 .opacity(showLyricsOnMobile ? 1 : 0)
                 .allowsHitTesting(showLyricsOnMobile)
                 .accessibilityHidden(!showLyricsOnMobile)
+                .overlay(alignment: .bottom) {
+                    if showLyricsOnMobile && !transportCollapsed {
+                        LyricsQuickDisplayToggles()
+                            .padding(.bottom, 6)
+                            .transition(.opacity)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -2484,6 +2491,102 @@ private struct CompactTransportControls: View {
 }
 
 #if os(iOS)
+/// 歌词页右下角的快捷翻译 / 发音开关：按当前歌词内容自动识别显示，无翻译/发音时不占位。
+private struct LyricsQuickDisplayToggles: View {
+    @Environment(\.playerBackdropInk) private var backdropInk
+    @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var settings: SettingsManager
+
+    private var hasTranslation: Bool {
+        player.lyrics?.lines.contains {
+            guard let t = $0.translation else { return false }
+            return !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } == true
+    }
+
+    private var hasRomaji: Bool {
+        player.lyrics?.lines.contains {
+            guard let r = $0.romaji else { return false }
+            return !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } == true
+    }
+
+    private var hasFurigana: Bool {
+        player.lyrics?.lines.contains { $0.furigana != nil } == true
+    }
+
+    private var hasPronunciation: Bool { hasRomaji || hasFurigana }
+
+    private var pronunciationEnabled: Bool {
+        switch settings.lyricsAnnotation {
+        case .off: return false
+        case .romaji: return hasRomaji
+        case .furigana: return hasFurigana
+        }
+    }
+
+    var body: some View {
+        if hasPronunciation || hasTranslation {
+            let ink = backdropInk ?? .white
+            let align = settings.lyricsAlignment
+            HStack(spacing: 8) {
+                switch align {
+                case .left:
+                    Spacer(minLength: 0)
+                    if hasPronunciation { pronunciationButton(ink: ink) }
+                    if hasTranslation { translationButton(ink: ink) }
+                case .center:
+                    if hasPronunciation { pronunciationButton(ink: ink) }
+                    Spacer(minLength: 0)
+                    if hasTranslation { translationButton(ink: ink) }
+                case .right:
+                    if hasTranslation { translationButton(ink: ink) }
+                    if hasPronunciation { pronunciationButton(ink: ink) }
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .animation(.easeInOut(duration: 0.18), value: pronunciationEnabled)
+            .animation(.easeInOut(duration: 0.18), value: settings.showLyricsTranslation)
+            .animation(.easeInOut(duration: 0.2), value: align)
+        }
+    }
+
+    private func pronunciationButton(ink: Color) -> some View {
+        quickButton(title: "音", isOn: pronunciationEnabled, ink: ink,
+                    label: pronunciationEnabled ? "隐藏发音" : "显示发音") {
+            AppTouchFeedback.perform()
+            if pronunciationEnabled {
+                settings.lyricsAnnotation = .off
+            } else {
+                settings.lyricsAnnotation = hasRomaji ? .romaji : .furigana
+            }
+        }
+    }
+
+    private func translationButton(ink: Color) -> some View {
+        quickButton(title: "译", isOn: settings.showLyricsTranslation, ink: ink,
+                    label: settings.showLyricsTranslation ? "隐藏翻译" : "显示翻译") {
+            AppTouchFeedback.perform()
+            settings.showLyricsTranslation.toggle()
+        }
+    }
+
+    private func quickButton(title: String, isOn: Bool, ink: Color, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ink.opacity(isOn ? 1.0 : 0.46))
+                .frame(width: 30, height: 30)
+                .background(ink.opacity(isOn ? 0.22 : 0.10), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 private struct CompactVolumePopover: View {
     @EnvironmentObject private var player: PlayerService
     @State private var isDragging = false

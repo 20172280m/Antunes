@@ -1216,15 +1216,17 @@ private struct IOSPlaybackWindow: View {
     ) -> some View {
         let path = binding(for: tab)
         let isTabSwitching = departingTab != nil
+        let showsWallpaper = libraryGlassOn && (libraryWallpaperAllTabs || tab == .library)
         NavigationStack(path: path) {
             content()
                 .modifier(IOS16LargeTitleRootModifier())
+                .modifier(IOS16TransparentWallpaperNavBarModifier(enabled: showsWallpaper))
                 .appDestinations()
                 .background {
                     // 在导航栈内把壁纸放在不透明底色上，否则底色会盖住壁纸。
                     ZStack {
                         pageBackground(tab)
-                        if libraryGlassOn && (libraryWallpaperAllTabs || tab == .library) {
+                        if showsWallpaper {
                             // 仅在切换 Tab 时抵消 tabViewport 平移；同一 Tab 内进入/退出歌单（push/pop）
                             // 时保持 offset 为 0，避免把壁纸推离左侧露出白条。
                             GeometryReader { geo in
@@ -4157,6 +4159,20 @@ struct IOSLibraryView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// 仅作用于 iOS 16：开启玻璃/壁纸时隐藏滚动后的导航栏纯白底色，让壁纸自然贯通到顶部状态栏。
+private struct IOS16TransparentWallpaperNavBarModifier: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #unavailable(iOS 17.0), enabled {
+            content.toolbarBackground(.hidden, for: .navigationBar)
+        } else {
+            content
         }
     }
 }

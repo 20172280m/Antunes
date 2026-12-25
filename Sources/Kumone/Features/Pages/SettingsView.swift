@@ -155,6 +155,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("锁屏全屏封面", "锁屏封面"),
             ("系统播放器歌词", "锁屏歌词 控制中心歌词"),
             ("Apple Music播放器", "AppleMusic 播放器风格"),
+            ("副歌定位", "副歌 高潮 定位点 区域 进度条"),
             ("底部常用功能管理", "底部按钮 液态按钮 扁平化"),
             ("竖屏歌单封面风格", "经典 渐变"),
             ("横屏歌单封面风格", "Cover Flow 流光")
@@ -647,6 +648,7 @@ struct SettingsView: View {
         #endif
     }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
+    private var matchesChorusPositioningRow: Bool { matchesSearch("副歌定位", "副歌", "高潮", "定位点", "区域", "进度条") }
     private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局", "液态按钮", "扁平化") }
     #if os(iOS)
     private var carPlaySetting: some View {
@@ -683,7 +685,7 @@ struct SettingsView: View {
     #endif
 
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
     }
     private var matchesCustomGlassRow: Bool {
         #if os(iOS)
@@ -1279,30 +1281,38 @@ struct SettingsView: View {
     @ViewBuilder private var playbackSection: some View {
         Section {
             if matchesSearch("播放与音效", "播放") || matchesPlaybackSourceRow {
-            HStack(spacing: 4) {
-                Text("播放来源")
-                Button {
-                    playbackSourcesInfoPresented = true
-                } label: {
-                    Text("!")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color.accentColor.opacity(0.14)))
-                        .padding(.horizontal, 4)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("查看全部播放来源说明")
-                .accessibilityIdentifier("settingsPlaybackSourcesInfoButton")
-                Spacer(minLength: 8)
+            LabeledContent {
                 Picker("播放来源", selection: playbackSourceMode) {
                     ForEach(PlaybackSources.Mode.allCases, id: \.rawValue) { mode in
-                        Text(mode.title).tag(mode.rawValue)
+                        Text(mode.title)
+                            .lineLimit(1)
+                            .tag(mode.rawValue)
                     }
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            } label: {
+                HStack(spacing: 4) {
+                    Text("播放来源")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Button {
+                        playbackSourcesInfoPresented = true
+                    } label: {
+                        Text("!")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 18, height: 18)
+                            .background(Circle().fill(Color.accentColor.opacity(0.14)))
+                            .padding(.horizontal, 4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看全部播放来源说明")
+                    .accessibilityIdentifier("settingsPlaybackSourcesInfoButton")
+                }
             }
             .id("播放来源")
             }
@@ -1631,6 +1641,14 @@ struct SettingsView: View {
                 }
             }
             .id("Apple Music播放器")
+            }
+            if matchesSearch("播放器") || matchesChorusPositioningRow {
+            Picker("副歌定位", selection: $settings.chorusDisplayMode) {
+                ForEach(ChorusDisplayMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .id("副歌定位")
             }
             if matchesSearch("播放器") || matchesBottomActionsRow {
             bottomActionsLink

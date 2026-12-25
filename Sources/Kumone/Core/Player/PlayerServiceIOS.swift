@@ -137,6 +137,7 @@ final class PlayerService: ObservableObject {
     /// surfaced as "Recently Played" in the Dock menu.
     @Published private(set) var recentContexts: [PlayContext] = []
     @Published private(set) var lyrics: ParsedLyrics?
+    @Published private(set) var chorusSegments: [ChorusSegment] = []
     @Published private(set) var isLoadingLyrics = false
     @Published var activePanel: RightPanel?
     @Published var showNowPlaying = false
@@ -1157,8 +1158,8 @@ final class PlayerService: ObservableObject {
         customSourcePlatform = nil
         isTrial = false
         lyrics = nil
+        chorusSegments = []
         scrobbled = false
-        startScrobbled = false
         isPlaying = true
         isSwitchingTrack = !isPromotedMix
         lyricsCursor.activeIndex = nil
@@ -1202,6 +1203,9 @@ final class PlayerService: ObservableObject {
         #endif
         Task {
             await loadLyrics(for: track, generation: generation)
+        }
+        Task {
+            await loadChorus(for: track, generation: generation)
         }
         if isFMMode, !fmPlayingInsertion, radioMetadataPlatform(for: track) == .netease,
            track.album.picUrl?.isEmpty != false {
@@ -2593,6 +2597,12 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    private func loadChorus(for track: Track, generation: Int) async {
+        let segments = await ChorusService.shared.segments(for: track)
+        guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+        chorusSegments = segments
+    }
+
     @discardableResult
     private func loadLyrics(for track: Track, generation: Int, forceReload: Bool = false) async -> Bool {
         isLoadingLyrics = true
@@ -3228,6 +3238,9 @@ final class PlayerService: ObservableObject {
                 Task {
                     await loadLyrics(for: session.currentTrack, generation: resolveGeneration)
                 }
+                Task {
+                    await loadChorus(for: session.currentTrack, generation: resolveGeneration)
+                }
             } catch { ToastCenter.shared.show(error.localizedDescription) }
             return
         }
@@ -3246,6 +3259,9 @@ final class PlayerService: ObservableObject {
             restoreCachedLyricsSynchronously(for: activeQueue[idx])
             Task {
                 await loadLyrics(for: activeQueue[idx], generation: resolveGeneration)
+            }
+            Task {
+                await loadChorus(for: activeQueue[idx], generation: resolveGeneration)
             }
         }
     }

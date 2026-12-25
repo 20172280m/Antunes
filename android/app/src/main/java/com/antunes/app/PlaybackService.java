@@ -1332,7 +1332,7 @@ public class PlaybackService extends Service {
     }
 
     private void startRadio(String platform, String sceneMode, int sceneId) {
-        if (platform == null || !java.util.Set.of("netease","qq","kugou","qishui","bodian").contains(platform)) return;
+        if (platform == null || !Compat.setOf("netease","qq","kugou","qishui","bodian").contains(platform)) return;
         generation++;
         releasePlayer();
         queue = new JSONArray();

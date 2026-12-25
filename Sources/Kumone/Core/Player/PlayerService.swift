@@ -176,6 +176,7 @@ final class PlayerService: ObservableObject {
     /// surfaced as "Recently Played" in the Dock menu.
     @Published private(set) var recentContexts: [PlayContext] = []
     @Published private(set) var lyrics: ParsedLyrics?
+    @Published private(set) var chorusSegments: [ChorusSegment] = []
     @Published private(set) var isLoadingLyrics = false
     @Published var activePanel: RightPanel?
     @Published var showNowPlaying = false
@@ -1116,6 +1117,7 @@ final class PlayerService: ObservableObject {
         isTrial = false
         lyrics = nil
         currentLyricLRC = nil
+        chorusSegments = []
         scrobbled = false
         startScrobbled = false
         isPlaying = true
@@ -1135,6 +1137,9 @@ final class PlayerService: ObservableObject {
         }
         lyricsTask = Task {
             await loadLyrics(for: track, generation: generation)
+        }
+        Task {
+            await loadChorus(for: track, generation: generation)
         }
     }
 
@@ -2959,6 +2964,7 @@ final class PlayerService: ObservableObject {
         duration = engine.duration(of: deck) ?? next.duration
         lyrics = nil
         currentLyricLRC = nil
+        chorusSegments = []
         pendingTransitionTrack = nil
         prefetchedNext = nil
         // A hand-over is as much a "new track" as a manual start: without this
@@ -2981,6 +2987,7 @@ final class PlayerService: ObservableObject {
         NowPlayingManager.shared.updateElapsed(progress, rate: 1)
         persistState()
         lyricsTask = Task { await loadLyrics(for: next, generation: generation) }
+        Task { await loadChorus(for: next, generation: generation) }
 
         if isFMMode, fmUpcoming.count <= 2 {
             let sceneSnapshot = activeQishuiScene
@@ -3017,6 +3024,12 @@ final class PlayerService: ObservableObject {
             guard !Task.isCancelled, self.resolveGeneration == generation, self.currentTrack?.id == track.id else { return }
             ToastCenter.shared.show(loaded ? "歌词来源已切换为：\(source.title)" : "\(source.title) 未找到该歌曲歌词")
         }
+    }
+
+    private func loadChorus(for track: Track, generation: Int) async {
+        let segments = await ChorusService.shared.segments(for: track)
+        guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+        chorusSegments = segments
     }
 
     @discardableResult
@@ -4267,6 +4280,9 @@ final class PlayerService: ObservableObject {
             NowPlayingManager.shared.updateMetadata(for: activeQueue[idx], duration: duration)
             lyricsTask = Task {
                 await loadLyrics(for: activeQueue[idx], generation: resolveGeneration)
+            }
+            Task {
+                await loadChorus(for: activeQueue[idx], generation: resolveGeneration)
             }
         }
     }

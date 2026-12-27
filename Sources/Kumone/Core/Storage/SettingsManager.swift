@@ -370,6 +370,12 @@ final class SettingsManager: ObservableObject {
         static let localPlaylistsInLibraryMigrated = "settings.localPlaylistsInLibraryMigrated"
         static let showSearch = "settings.showSearch"
         static let searchAutoKeyboard = "settings.searchAutoKeyboard"
+        static let preferLocal = "settings.preferLocal"
+        static let durationReportEnabled = "settings.durationReportEnabled"
+        static let durationReportNetease = "settings.durationReportNetease"
+        static let durationReportQQ = "settings.durationReportQQ"
+        static let durationReportQishui = "settings.durationReportQishui"
+        static let durationReportKugou = "settings.durationReportKugou"
         static let preloadCount = "settings.preloadCount"
         static let preloadWifiOnly = "settings.preloadWifiOnly"
         #if os(iOS)
@@ -545,6 +551,45 @@ final class SettingsManager: ObservableObject {
 
     @Published var showSearch: Bool {
         didSet { UserDefaults.standard.set(showSearch, forKey: Keys.showSearch) }
+    }
+
+    @Published var preferLocal: Bool {
+        didSet { UserDefaults.standard.set(preferLocal, forKey: Keys.preferLocal) }
+    }
+
+    @Published var durationReportEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(durationReportEnabled, forKey: Keys.durationReportEnabled)
+            if oldValue != durationReportEnabled { DurationReporter.shared.settingsChanged(for: nil) }
+        }
+    }
+
+    @Published var durationReportNetease: Bool {
+        didSet {
+            UserDefaults.standard.set(durationReportNetease, forKey: Keys.durationReportNetease)
+            if oldValue != durationReportNetease { DurationReporter.shared.settingsChanged(for: .netease) }
+        }
+    }
+
+    @Published var durationReportQQ: Bool {
+        didSet {
+            UserDefaults.standard.set(durationReportQQ, forKey: Keys.durationReportQQ)
+            if oldValue != durationReportQQ { DurationReporter.shared.settingsChanged(for: .qq) }
+        }
+    }
+
+    @Published var durationReportQishui: Bool {
+        didSet {
+            UserDefaults.standard.set(durationReportQishui, forKey: Keys.durationReportQishui)
+            if oldValue != durationReportQishui { DurationReporter.shared.settingsChanged(for: .qishui) }
+        }
+    }
+
+    @Published var durationReportKugou: Bool {
+        didSet {
+            UserDefaults.standard.set(durationReportKugou, forKey: Keys.durationReportKugou)
+            if oldValue != durationReportKugou { DurationReporter.shared.settingsChanged(for: .kugou) }
+        }
     }
 
     /// 提前预加载曲目数（1–10）：1 为默认行为（最后 20 秒加载下一首）；≥2 时提前全量缓存后续 N 首，切歌时自动补齐第 N 首。
@@ -1250,6 +1295,20 @@ final class SettingsManager: ObservableObject {
         let vSearch = defaults.object(forKey: Keys.showSearch) as? Bool ?? false
         showSearch = vSearch
         searchAutoKeyboard = defaults.object(forKey: Keys.searchAutoKeyboard) as? Bool ?? false
+        preferLocal = defaults.bool(forKey: Keys.preferLocal)
+        // 上报改为主动开启。仅迁移从未手动设置的安装，回滚时只撤销未手选的默认值。
+        let reportMigration = "settings.durationReportOptInV1"
+        if !defaults.bool(forKey: reportMigration) {
+            if defaults.object(forKey: Keys.durationReportEnabled) == nil {
+                defaults.set(false, forKey: Keys.durationReportEnabled)
+            }
+            defaults.set(true, forKey: reportMigration)
+        }
+        durationReportEnabled = defaults.bool(forKey: Keys.durationReportEnabled)
+        durationReportNetease = defaults.object(forKey: Keys.durationReportNetease) as? Bool ?? true
+        durationReportQQ = defaults.object(forKey: Keys.durationReportQQ) as? Bool ?? true
+        durationReportQishui = defaults.object(forKey: Keys.durationReportQishui) as? Bool ?? true
+        durationReportKugou = defaults.object(forKey: Keys.durationReportKugou) as? Bool ?? true
         let savedPreloadCount = defaults.object(forKey: Keys.preloadCount) as? Int ?? 1
         preloadCount = min(max(savedPreloadCount, Self.preloadCountRange.lowerBound), Self.preloadCountRange.upperBound)
         preloadWifiOnly = defaults.object(forKey: Keys.preloadWifiOnly) as? Bool ?? true

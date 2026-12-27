@@ -143,7 +143,7 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
   </tr>
 </table>
 
-### 全平台收藏歌单
+### 全平台收藏➕歌单
 
 <p>把所有已登录账号的收藏汇进一个歌单，按账号筛选，也能移进自己的歌单继续整理。</p>
 
@@ -156,6 +156,16 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
     <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/08-favorites-all-accounts.jpg"><img src="docs/screenshots/08-favorites-all-accounts.jpg" width="250" alt="全平台收藏歌单列表页"></a><br>
       <sub>全部账号 · 统一管理</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/50-all-platform-playlists.jpg"><img src="docs/screenshots/50-all-platform-playlists.jpg" width="250" alt="各平台歌单在同一列表"></a><br>
+      <sub>各平台歌单 · 同一列表</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/51-other-accounts-playlists.jpg"><img src="docs/screenshots/51-other-accounts-playlists.jpg" width="250" alt="展示其他已登录账号的歌单设置"></a><br>
+      <sub>展示其他已登录账号的歌单</sub>
     </td>
   </tr>
 </table>

@@ -125,20 +125,20 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 <table>
   <tr>
     <td align="center" valign="top">
-      <a href="docs/screenshots/47-player-bar-progress.jpg"><img src="docs/screenshots/47-player-bar-progress.jpg" width="620" alt="播放控制条 · 进度填充与歌词标题"></a><br>
-      <sub>进度填充 · 歌词作标题</sub>
+      <a href="docs/screenshots/47-player-bar-progress.jpg"><img src="docs/screenshots/47-player-bar-progress.jpg" width="620" alt="进度填充➕歌词显示➕隐藏切歌按钮➕竖式底栏"></a><br>
+      <sub>进度填充➕歌词显示➕隐藏切歌按钮➕竖式底栏</sub>
     </td>
   </tr>
   <tr>
     <td align="center" valign="top">
-      <a href="docs/screenshots/48-player-bar-dock.jpg"><img src="docs/screenshots/48-player-bar-dock.jpg" width="620" alt="播放控制条 · 搭配底栏"></a><br>
-      <sub>搭配底栏 · 左右圆钮</sub>
+      <a href="docs/screenshots/48-player-bar-dock.jpg"><img src="docs/screenshots/48-player-bar-dock.jpg" width="620" alt="进度填充➕歌词显示➕隐藏切歌按钮➕Safari底栏"></a><br>
+      <sub>进度填充➕歌词显示➕隐藏切歌按钮➕Safari底栏</sub>
     </td>
   </tr>
   <tr>
     <td align="center" valign="top">
-      <a href="docs/screenshots/49-player-bar-lyrics.jpg"><img src="docs/screenshots/49-player-bar-lyrics.jpg" width="620" alt="播放控制条 · 切歌按钮与底栏歌词"></a><br>
-      <sub>切歌按钮 · 底栏歌词</sub>
+      <a href="docs/screenshots/49-player-bar-lyrics.jpg"><img src="docs/screenshots/49-player-bar-lyrics.jpg" width="620" alt="进度填充➕歌词底栏"></a><br>
+      <sub>进度填充➕歌词底栏</sub>
     </td>
   </tr>
 </table>

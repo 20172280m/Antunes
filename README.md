@@ -120,6 +120,29 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
   </tr>
 </table>
 
+### 播放控制条美化•搭配多样底栏
+
+<table>
+  <tr>
+    <td align="center" valign="top">
+      <a href="docs/screenshots/47-player-bar-progress.jpg"><img src="docs/screenshots/47-player-bar-progress.jpg" width="620" alt="播放控制条 · 进度填充与歌词标题"></a><br>
+      <sub>进度填充 · 歌词作标题</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <a href="docs/screenshots/48-player-bar-dock.jpg"><img src="docs/screenshots/48-player-bar-dock.jpg" width="620" alt="播放控制条 · 搭配底栏"></a><br>
+      <sub>搭配底栏 · 左右圆钮</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <a href="docs/screenshots/49-player-bar-lyrics.jpg"><img src="docs/screenshots/49-player-bar-lyrics.jpg" width="620" alt="播放控制条 · 切歌按钮与底栏歌词"></a><br>
+      <sub>切歌按钮 · 底栏歌词</sub>
+    </td>
+  </tr>
+</table>
+
 ### 全平台收藏歌单
 
 <p>把所有已登录账号的收藏汇进一个歌单，按账号筛选，也能移进自己的歌单继续整理。</p>

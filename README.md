@@ -333,6 +333,12 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
       <sub>默认纯色</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" valign="top" colspan="3">
+      <a href="docs/screenshots/48-large-image-mode.jpg"><img src="docs/screenshots/48-large-image-mode.jpg" width="240" alt="大图模式"></a><br>
+      <sub>大图模式</sub>
+    </td>
+  </tr>
 </table>
 
 

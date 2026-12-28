@@ -320,21 +320,21 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 <table>
   <tr>
-    <td align="center" valign="top" width="33%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/35-style-custom-frosted-glass.jpg"><img src="docs/screenshots/35-style-custom-frosted-glass.jpg" width="240" alt="自建磨砂玻璃界面风格"></a><br>
       <sub>自建磨砂玻璃 · 可调透明度与背景</sub>
     </td>
-    <td align="center" valign="top" width="33%">
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/36-style-native-liquid-glass.jpg"><img src="docs/screenshots/36-style-native-liquid-glass.jpg" width="240" alt="全界面原生满血液态玻璃界面风格"></a><br>
       <sub>原生满血液态玻璃 · 背景可改，横竖屏分别设置</sub>
     </td>
-    <td align="center" valign="top" width="33%">
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/37-style-default-solid-color.jpg"><img src="docs/screenshots/37-style-default-solid-color.jpg" width="240" alt="默认纯色界面风格"></a><br>
       <sub>默认纯色</sub>
     </td>
-  </tr>
-  <tr>
-    <td align="center" valign="top" colspan="3">
+    <td align="center" valign="top" width="50%" colspan="3">
       <a href="docs/screenshots/48-large-image-mode.jpg"><img src="docs/screenshots/48-large-image-mode.jpg" width="240" alt="大图模式"></a><br>
       <sub>大图模式</sub>
     </td>

@@ -88,8 +88,8 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
       <sub>仅板块底栏</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/02-bottom-miniplayer-lyrics.jpg"><img src="docs/screenshots/02-bottom-miniplayer-lyrics.jpg" width="360" alt="歌词底栏"></a><br>
-      <sub>歌词底栏</sub>
+      <a href="docs/screenshots/47-solid-bottom-bar.jpg"><img src="docs/screenshots/47-solid-bottom-bar.jpg" width="360" alt="实体底栏 · 贴底全宽材质与实体圆角迷你播放条"></a><br>
+      <sub>实体底栏 · 贴底材质与迷你播放条</sub>
     </td>
   </tr>
   <tr>
@@ -120,8 +120,8 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
   </tr>
   <tr>
     <td colspan="2" align="center" valign="top">
-      <a href="docs/screenshots/47-solid-bottom-bar.jpg"><img src="docs/screenshots/47-solid-bottom-bar.jpg" width="620" alt="实体底栏 · 贴底全宽材质与实体圆角迷你播放条"></a><br>
-      <sub>实体底栏 · 贴底材质与迷你播放条</sub>
+      <a href="docs/screenshots/02-bottom-miniplayer-lyrics.jpg"><img src="docs/screenshots/02-bottom-miniplayer-lyrics.jpg" width="620" alt="歌词底栏"></a><br>
+      <sub>歌词底栏</sub>
     </td>
   </tr>
 </table>

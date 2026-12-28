@@ -176,6 +176,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         ]
         case .appearance: return [
             ("主题", "浅色 深色 跟随系统"),
+            ("主页风格", "列表主页 大图主页 我的页风格"),
             ("全局玻璃以及壁纸", "液态玻璃 我的页玻璃"),
             ("壁纸", "壁纸库 浅色壁纸 深色壁纸 自定义壁纸 图片 横屏壁纸 竖屏壁纸 壁纸用于其他板块页"),
             ("自建玻璃", "Anyu 磨砂强度 透明度"),
@@ -184,7 +185,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("全局字体大小", "缩放")
         ]
         case .sections: return [
-            ("底栏风格", "板块管理 底栏管理 双播放器底栏 竖式底栏 Safari底栏 歌词底栏 仅板块底栏"),
+            ("底栏风格", "板块管理 底栏管理 双播放器底栏 竖式底栏 实体底栏 实体材质底栏 非悬浮底栏 Safari底栏 歌词底栏 仅板块底栏"),
             ("底栏图标粗细", ""),
             ("底栏文字", ""),
             ("底栏歌词对齐", ""),
@@ -202,6 +203,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("提前预加载", "预加载 缓存 队列"),
             ("仅 Wi-Fi", "移动数据 流量 预加载 Wi-Fi"),
             ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
+            ("播放时播放器页面屏幕常亮", "常亮 息屏 锁屏"),
             ("CarPlay", "车载 车机"),
             ("iCloud 同步", "数据同步 登录同步")
         ]
@@ -409,16 +411,18 @@ struct SettingsView: View {
     @AppStorage("bottomBarLyrics") private var bottomBarLyrics = true
     @AppStorage("safariTabBar") private var safariTabBar = false
     @AppStorage("verticalTabBar") private var verticalTabBar = false
+    @AppStorage("solidTabBar") private var solidTabBar = false
 
     #if os(iOS)
     @AppStorage("dualPlayerBar") private var dualPlayerBar = false
-    private enum BottomBarStyle: Hashable { case sections, lyrics, safari, vertical, dual }
+    private enum BottomBarStyle: Hashable { case sections, lyrics, safari, vertical, dual, solid }
 
     // Keep existing per-account choices and use the original keys for older clients.
     private var bottomBarStyle: Binding<BottomBarStyle> {
         Binding(get: {
             if dualPlayerBar { return .dual }
             if verticalTabBar { return .vertical }
+            if solidTabBar { return .solid }
             if #available(iOS 26.0, *), safariTabBar { return .safari }
             return bottomBarLyrics ? .lyrics : .sections
         }, set: { style in
@@ -427,6 +431,7 @@ struct SettingsView: View {
             if style == .dual { return }
             if style == .sections || style == .lyrics { bottomBarLyrics = style == .lyrics }
             verticalTabBar = style == .vertical
+            solidTabBar = style == .solid
             safariTabBar = style == .safari
         })
     }
@@ -435,6 +440,7 @@ struct SettingsView: View {
     @AppStorage("customGlass") private var customGlass = false
     #endif
     @AppStorage("libraryGlass") private var libraryGlassOn = false
+    @AppStorage("libraryLayoutStyle") private var libraryLayoutStyle = "list"
     @AppStorage("lyricBarAlignment") private var lyricBarAlignment = "center"
     @AppStorage("tabOrder") private var tabOrder = "home,explore,fm,search,library"
     @AppStorage("startTab") private var startTab = "library"
@@ -642,7 +648,7 @@ struct SettingsView: View {
     }
 
     private var matchesCustomSourcesSection: Bool { matchesSearch("自定义音源", "音源", "脚本", "导入") }
-    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏管理", "底栏风格", "双播放器底栏", "仅板块底栏", "歌词底栏", "竖式底栏", "长按切换账号", "底栏歌词", "Safari底栏", "Safari", "原生底栏", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
+    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏管理", "底栏风格", "双播放器底栏", "仅板块底栏", "歌词底栏", "竖式底栏", "非悬浮底栏", "实体材质底栏", "实体底栏", "长按切换账号", "底栏歌词", "Safari底栏", "Safari", "原生底栏", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
     private var matchesLibraryRowsGroup: Bool { matchesSearch("我的音乐板块", "我喜欢的音乐", "每日推荐", "最近播放", "我的收藏", "我的下载", "音乐云盘", "听歌排行", "板块管理") }
     private var matchesLibraryPlaylistsGroup: Bool { matchesSearch("主页歌单展示", "展示创建的歌单", "展示收藏的歌单", "我喜欢的音乐显示在创建的歌单", "展示其他已登录账号的歌单", "板块管理") }
     private var matchesRecommendedSectionsGroup: Bool { matchesSearch("推荐页板块", "推荐板块", "分组方式", "全屏分组", "不分组", "横屏分组", "网易云", "QQ音乐", "酷狗", "汽水", "波点", "板块管理") }
@@ -1466,6 +1472,7 @@ struct SettingsView: View {
                     }
                     Text("竖式底栏").tag(BottomBarStyle.vertical)
                     Text("双播放器底栏").tag(BottomBarStyle.dual)
+                    Text("实体底栏").tag(BottomBarStyle.solid)
                 }
                 .pickerStyle(.menu)
                 .moveDisabled(true)
@@ -1565,6 +1572,8 @@ struct SettingsView: View {
             .id("强制 120 帧")
             Toggle("点击搜索自动弹出键盘", isOn: $settings.searchAutoKeyboard)
                 .id("点击搜索自动弹出键盘")
+            Toggle("播放时播放器页面屏幕常亮", isOn: $settings.keepPlayerScreenOn)
+                .id("播放时播放器页面屏幕常亮")
             Toggle(isOn: $settings.preferLocal) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("本地优先")
@@ -1766,6 +1775,12 @@ struct SettingsView: View {
     @ViewBuilder private var appearanceSection: some View {
         Section("外观") {
             #if os(iOS)
+            Picker("主页风格", selection: $libraryLayoutStyle) {
+                Text("列表主页").tag("list")
+                Text("大图主页").tag("bigCover")
+            }
+            .pickerStyle(.menu)
+            .id("主页风格")
             if matchesLibraryGlassRow {
             Toggle(isOn: $libraryGlassOn) {
                 VStack(alignment: .leading, spacing: 2) {

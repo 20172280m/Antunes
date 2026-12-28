@@ -1951,6 +1951,7 @@ private struct IOSImmersiveLyricsColumn: View {
                     alignment: settings.lyricsAlignment.nsTextAlignment,
                     flow: flow
                 )
+                .background { if isActive { ActiveLyricPosition(lineID: line.id) } }
 
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
@@ -3303,6 +3304,7 @@ private struct IOSMinimalLyricsColumn: View {
                     alignment: settings.lyricsAlignment.nsTextAlignment,
                     flow: flow
                 )
+                .background { if isActive { ActiveLyricPosition(lineID: line.id) } }
                     .fixedSize(horizontal: false, vertical: true)
                     .scaleEffect(isActive ? 1.02 : 16.0 / 17.0, anchor: settings.lyricsAlignment.scaleAnchor)
 

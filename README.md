@@ -447,6 +447,7 @@ Antunes 5.6 发布分支，也是仓库默认分支。分支里放两样东西�
   - **界面组织**：首页、精选、搜索、歌单、正在播放与歌词在同一套 SwiftUI 结构下跨 Mac / iPhone / iPad 的排布方式。
   - **歌词滚动**：Apple Music 风格播放器的歌词滚动交互参考 Coda 适配，详见 [ThirdPartyNotices/Coda-LICENSE](ThirdPartyNotices/Coda-LICENSE)。
   Coda 以 AGPL-3.0-or-later 发布，相关实现的使用以其许可证为前提。
+- **[AuqarX](https://github.com/AuqarX)** —— [coda-duration-tweak](https://github.com/AuqarX/coda-duration-tweak) 作者。本项目的听歌时长同步（网易云 / QQ 音乐 / 汽水音乐 / 酷狗音乐上报与断网补报）参考了该插件的思路。
 - **[lyswhut](https://github.com/lyswhut)** —— [LX Music（洛雪音乐）](https://github.com/lyswhut/lx-music-desktop) 作者。自定义音源脚本的 `lx` 宿主接口与事件协议遵循 LX Music 2.0 规范。
 - **node-qrcode**（Ryan Day、Soldair、Enrico La Monica）—— 二维码渲染，MIT License。
 

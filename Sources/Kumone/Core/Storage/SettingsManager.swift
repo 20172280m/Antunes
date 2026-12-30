@@ -403,6 +403,7 @@ final class SettingsManager: ObservableObject {
         static let playerBottomLiquidButtons = "player.bottomLiquidButtons"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
         static let showTranslation = "settings.showLyricsTranslation"
+        static let showLyricsTimeLine = "settings.showLyricsTimeLine"
         static let showRomaji = "settings.showLyricsRomaji"  // migrated to `annotation`
         static let annotation = "settings.lyricsAnnotation"
         static let verbatimLyrics = "settings.verbatimLyrics"
@@ -763,6 +764,10 @@ final class SettingsManager: ObservableObject {
     }
     @Published var lyricsFlowTo: String {
         didSet { UserDefaults.standard.set(lyricsFlowTo, forKey: Keys.lyricsFlowTo) }
+    }
+    /// 滑动歌词时在基准线上显示对应时间与快速跳转播放按钮（默认关闭）。
+    @Published var showLyricsTimeLine: Bool {
+        didSet { UserDefaults.standard.set(showLyricsTimeLine, forKey: Keys.showLyricsTimeLine) }
     }
 
     static let defaultFlowFrom = "#FF8A5B"
@@ -1594,6 +1599,7 @@ final class SettingsManager: ObservableObject {
         lyricsFlowEnabled = defaults.bool(forKey: Keys.lyricsFlow)
         lyricsFlowFrom = defaults.string(forKey: Keys.lyricsFlowFrom) ?? Self.defaultFlowFrom
         lyricsFlowTo = defaults.string(forKey: Keys.lyricsFlowTo) ?? Self.defaultFlowTo
+        showLyricsTimeLine = defaults.object(forKey: Keys.showLyricsTimeLine) as? Bool ?? false
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
         // 自动续播默认关；「主动暂停就不续」默认开——这条是新功能的默认语义，
         // 用户打开自动续播时不必再想一遍「我上次是暂停还是被杀掉」。

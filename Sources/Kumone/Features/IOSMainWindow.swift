@@ -579,7 +579,7 @@ private struct IOSPlaybackWindow: View {
     private var customSafariDock: some View {
         let items = visibleTabItems
         let inline = customSafariCollapsed && player.miniPlayerTrack != nil
-        return VStack(spacing: 8) {
+        return VStack(spacing: customGlass ? 12 : 8) {
             if player.miniPlayerTrack != nil {
                 HStack(spacing: 8) {
                     if inline, let current = items.first(where: { $0.tab == activeTab }) {
@@ -593,8 +593,21 @@ private struct IOSPlaybackWindow: View {
                     }
                     KumoneSafariMiniPlayer(presentation: inline ? .inlineAccessory : .bottomAccessory)
                         .frame(height: 48)
-                        .background { AnyuGlassSurface(shape: Capsule()) }
+                        .background {
+                            ZStack {
+                                AnyuGlassSurface(shape: Capsule())
+                                Color.black.opacity(0.001).clipShape(Capsule())
+                            }
+                        }
+                        .contentShape(Capsule())
                         .nowPlayingTransitionSource(in: nowPlayingTransition)
+                        .background {
+                            // 自建玻璃外围边缘安全缓冲带：拦截边缘误触，避免同时点进播放器或穿透到底层列表。
+                            Color.black.opacity(0.001)
+                                .padding(-6)
+                                .contentShape(Capsule())
+                                .onTapGesture {}
+                        }
                     if inline, items.count > 1, let last = items.last {
                         Button {
                             selectedTab = last.tab
@@ -760,6 +773,7 @@ private struct IOSPlaybackWindow: View {
                                          morphNamespace: horizontal ? barGlass : nil)
                             .nowPlayingTransitionSource(in: nowPlayingTransition)
                             .frame(width: horizontal ? playerWidth : nil)
+                            .padding(.bottom, customGlass && !horizontal && showsBottomBar ? 4 : 0)
                             // 把播放条中线报给详情页，横屏封面据此决定高度。
                             .background {
                                 GeometryReader { proxy in
@@ -2221,8 +2235,6 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
 
     private var accessory: some View {
         IOSMiniPlayerAccessory(transitionNamespace: transitionNamespace, inline: $inline)
-            .environment(\.colorScheme, colorScheme)
-            .modifier(IOS26DockColorSync(colorScheme: colorScheme))
     }
 }
 
@@ -2635,6 +2647,7 @@ struct IOSMiniPlayerBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.ios26DockLockedColorScheme) private var dockScheme
     @Environment(\.openDestination) private var openDestination
+    @AppStorage("customGlass") private var customGlass = false
 
     private var primaryForeground: Color {
         guard let dockScheme else { return .primary }
@@ -2660,12 +2673,21 @@ struct IOSMiniPlayerBar: View {
         playerBarSurface
             .background {
                 // 胶囊里封面和控制按钮之外的留白，也算「轻点一次进入」，
-                // 免得点了条子却没反应。
-                Color.clear
-                    .contentShape(Rectangle())
+                // 免得点了条子却没反应；自建玻璃下使用极低不透明度底板防止触摸穿透到底层内容。
+                (customGlass && presentation.drawsBackground ? Color.black.opacity(0.001) : Color.clear)
+                    .contentShape(presentation == .legacyOverlay ? AnyShape(Capsule()) : AnyShape(Rectangle()))
                     .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture().onEnded { showNowPlaying() }))
             }
             .simultaneousGesture(expandGesture)
+            .background {
+                if customGlass && presentation == .legacyOverlay {
+                    // 自建玻璃播放控制条边缘安全保护带：拦截胶囊外围 6pt 误触，防止同时进入播放器与点到底下内容。
+                    Color.black.opacity(0.001)
+                        .padding(-6)
+                        .contentShape(Capsule())
+                        .onTapGesture {}
+                }
+            }
             .sheet(isPresented: $showPlaybackQueue) {
                 IOSPlaybackQueueView()
                     .modifier(OfflinePlaybackAlert(player: player, onDownloads: {
@@ -2689,7 +2711,7 @@ struct IOSMiniPlayerBar: View {
                     ZStack {
                         base
                         Theme.accent.opacity(colorScheme == .dark ? 0.14 : 0.08)
-                        MiniPlayerProgressFill(clock: player.clock, duration: player.duration, trackID: player.miniPlayerTrack?.id)
+                        MiniPlayerProgressFill(clock: player.clock, duration: player.duration, trackID: player.miniPlayerTrack?.id, cornerRadius: 12)
                     }
                 }
                 .clipShape(shape)
@@ -2945,6 +2967,7 @@ private struct MiniPlayerProgressFill: View {
     @ObservedObject var clock: PlaybackClock
     let duration: TimeInterval
     let trackID: Int?
+    var cornerRadius: CGFloat? = nil
     @ObservedObject private var settings = SettingsManager.shared
     @Environment(\.colorScheme) private var colorScheme
 
@@ -2956,7 +2979,10 @@ private struct MiniPlayerProgressFill: View {
                 .fill(Theme.accent.opacity(baseOpacity))
                 .animation(.linear(duration: 0.28), value: fraction)
                 .id(trackID)
-                .clipShape(Capsule())
+                .clipShape(
+                    cornerRadius.map { AnyShape(RoundedRectangle(cornerRadius: $0, style: .continuous)) }
+                        ?? AnyShape(Capsule())
+                )
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }

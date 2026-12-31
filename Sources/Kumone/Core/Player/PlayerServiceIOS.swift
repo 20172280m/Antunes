@@ -221,7 +221,8 @@ final class PlayerService: ObservableObject {
 
     /// 迷你条右滑预览的上一首（与 `previous()` 逻辑一致）。
     var previousPreviewTrack: Track? {
-        guard !isRadioSession, !activeQueue.isEmpty else { return nil }
+        if isRadioSession { return fmHistory.last }
+        guard !activeQueue.isEmpty else { return nil }
         let idx = currentIndex - 1
         if idx >= 0, idx < activeQueue.count { return activeQueue[idx] }
         if repeatMode == .all { return activeQueue.last }
@@ -717,6 +718,7 @@ final class PlayerService: ObservableObject {
         activeQishuiScene = nil
         qishuiFeedState = nil
         if !fmUpcoming.isEmpty { fmUpcoming = [] }
+        if !fmHistory.isEmpty { fmHistory = [] }
         finishCountedRepeat()
         playlistOrigin = origin
         queue = tracks
@@ -830,7 +832,20 @@ final class PlayerService: ObservableObject {
     func previous() {
         finishCountedRepeat()
         beginPlaybackIntent()
-        if isFMMode { return }
+        if isRadioSession {
+            guard !fmHistory.isEmpty else {
+                seek(to: 0)
+                return
+            }
+            let prev = fmHistory.removeLast()
+            if let current = currentTrack, current.id != prev.id {
+                fmUpcoming.insert(current, at: 0)
+            }
+            fmPlayingInsertion = false
+            pendingAutoAdvance = true
+            startPlaying(prev)
+            return
+        }
         // 「上一首」就是切到上一首：不再因为已经播了几秒就先回到本曲开头。
         if activeQueue.isEmpty {
             seek(to: 0)
@@ -1051,6 +1066,7 @@ final class PlayerService: ObservableObject {
     private var fmPlayingInsertion = false
     private var radioPlatform: MusicPlatform?
     private var fmRecent: [Int] = []
+    private var fmHistory: [Track] = []
     private var fmRejected: Set<Int> = []
     private var qishuiPlayed: [QishuiPlayedMedia] = []
 
@@ -1082,6 +1098,7 @@ final class PlayerService: ObservableObject {
         qishuiFeedState = nil
         qishuiPlayed = []
         fmRecent = []
+        fmHistory = []
         fmRejected = []
         fmUpcoming = []
         fmPlayingInsertion = false
@@ -1121,6 +1138,7 @@ final class PlayerService: ObservableObject {
         qishuiFeedState = nil
         qishuiPlayed = []
         fmRecent = []
+        fmHistory = []
         fmRejected = []
         fmUpcoming = []
         fmPlayingInsertion = false
@@ -1316,6 +1334,10 @@ final class PlayerService: ObservableObject {
             return
         }
         fmPlayingInsertion = false
+        if let current = currentTrack, fmHistory.last?.id != current.id {
+            fmHistory.append(current)
+            if fmHistory.count > 50 { fmHistory.removeFirst(fmHistory.count - 50) }
+        }
         let track = fmUpcoming.removeFirst()
         fmRecent.append(track.id)
         if fmRecent.count > 64 { fmRecent.removeFirst(fmRecent.count - 64) }
@@ -1444,7 +1466,8 @@ final class PlayerService: ObservableObject {
     func reloadCurrentTrackForSourceChange() {
         guard let track = currentTrack else { return }
         bypassLocalOnce = !PlaybackSources.shared.mode.isAutomatic
-        startPlaying(track, resumeAt: progress)
+        let resumePosition = max(progress, livePlaybackTime)
+        startPlaying(track, resumeAt: resumePosition)
     }
 
     private func trackSourcePlatform(_ track: Track) -> ProviderSongSource {
@@ -1538,6 +1561,7 @@ final class PlayerService: ObservableObject {
         pendingAudioResourceLoader?.cancel()
         pendingAudioResourceLoader = nil
         scrobbleIfNeeded(completed: false)
+        let isSameTrackReload = (currentTrack?.id == track.id && resumeAt > 0)
         currentTrack = track
         PrefetchExpiryStore.markPlayed(trackID: track.id)
         QQMusicAuth.shared.recordPlay(track: track)
@@ -1550,12 +1574,14 @@ final class PlayerService: ObservableObject {
         borrowedPlatform = nil
         customSourcePlatform = nil
         isTrial = false
-        lyrics = nil
-        catalogueChorus = []
+        if !isSameTrackReload {
+            lyrics = nil
+            catalogueChorus = []
+            lyricsCursor.activeIndex = nil
+        }
         scrobbled = false
         isPlaying = true
-        isSwitchingTrack = !isPromotedMix
-        lyricsCursor.activeIndex = nil
+        isSwitchingTrack = !isPromotedMix && !isSameTrackReload
         if !isPromotedMix {
             // Before the URL is even resolved: holds the bars still rather than
             // letting them fall back to the decorative animation for the moment it
@@ -3489,6 +3515,7 @@ final class PlayerService: ObservableObject {
         offlineActivatedScope = scope
         finishStationRequest()
         if !fmUpcoming.isEmpty { fmUpcoming = [] }
+        if !fmHistory.isEmpty { fmHistory = [] }
         offlineScan?.cancel()
         offlineScan = nil
         offlineScanID = UUID()

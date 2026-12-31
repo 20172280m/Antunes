@@ -21,10 +21,18 @@ final class DurationReporter {
         case kugou
     }
 
-    /// 返回给设置页展示的平台今日上报时长与最近上报时间摘要。
+    /// 返回给设置页展示的平台今日上报时长、待补报时长与最近上报时间摘要。
     func reportedTimeSummary(for platform: Platform) -> String {
         let seconds = DurationReporterStorage.dailyReportedSeconds(for: platform)
+        let pending = DurationReporterStorage.pendingSeconds(for: platform)
         let lastDate = DurationReporterStorage.lastReportedAt(for: platform)
+        if pending > 0 {
+            let pendingText = "待补报 \(Self.formatDuration(pending))"
+            if seconds > 0 {
+                return "\(Self.formatDuration(seconds)) · \(pendingText)"
+            }
+            return pendingText
+        }
         if seconds > 0 {
             let durationText = Self.formatDuration(seconds)
             if let lastDate {
@@ -36,6 +44,41 @@ final class DurationReporter {
             return Self.formatPastDate(lastDate)
         }
         return String(localized: "未上报")
+    }
+
+    struct ManualRefreshSummary: Sendable {
+        let uploadedSegments: Int
+        let uploadedSeconds: Int
+        let remainingSegments: Int
+        let remainingSeconds: Int
+    }
+
+    /// 手动刷新歌曲上报：先结算当前正在播放曲目的增量时长，再立即对所有已开启平台
+    /// 强制补报本地队列中的待上报记录（忽略退避冷却与单次条数上限）。
+    func manualRefreshAndFlush() async -> ManualRefreshSummary {
+        if isPlaying && !sessionClosed && current != nil {
+            accumulateListening()
+            settleCurrentSegment(final: false, completed: false)
+        }
+        var uploadedSegments = 0
+        var uploadedSeconds = 0
+        var remainingSegments = 0
+        var remainingSeconds = 0
+        for platform in Platform.allCases where isEnabled(for: platform) {
+            let creds = credentialsSnapshot(for: platform)
+            let res = await worker.flush(platform: platform, credentials: creds, force: true)
+            uploadedSegments += res.uploadedSegments
+            uploadedSeconds += res.uploadedSeconds
+            remainingSegments += res.remainingSegments
+            remainingSeconds += res.remainingSeconds
+        }
+        NotificationCenter.default.post(name: Self.statsDidChangeNotification, object: nil)
+        return ManualRefreshSummary(
+            uploadedSegments: uploadedSegments,
+            uploadedSeconds: uploadedSeconds,
+            remainingSegments: remainingSegments,
+            remainingSeconds: remainingSeconds
+        )
     }
 
     private static func formatDuration(_ totalSeconds: Int) -> String {
@@ -607,8 +650,21 @@ private enum DurationReporterStorage {
     }
 
     static func saveQueue(_ list: [PendingSegment], for platform: DurationReporter.Platform) {
-        guard let data = try? JSONEncoder().encode(list) else { return }
-        try? data.write(to: queueURL(for: platform), options: .atomic)
+        let url = queueURL(for: platform)
+        if list.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+        } else if let data = try? JSONEncoder().encode(list) {
+            try? data.write(to: url, options: .atomic)
+        }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: DurationReporter.statsDidChangeNotification, object: nil)
+        }
+    }
+
+    static func pendingSeconds(for platform: DurationReporter.Platform) -> Int {
+        loadQueue(for: platform)
+            .filter { $0.kind == "duration" && $0.seconds > 0 }
+            .reduce(0) { $0 + $1.seconds }
     }
 }
 
@@ -638,26 +694,48 @@ private actor DurationReporterWorker {
         await flush(platform: segment.platform, credentials: credentials)
     }
 
-    func flush(platform: DurationReporter.Platform, credentials: [String: String]) async {
-        guard !flushing.contains(platform) else { return }
+    struct FlushResult: Sendable {
+        let uploadedSegments: Int
+        let uploadedSeconds: Int
+        let remainingSegments: Int
+        let remainingSeconds: Int
+    }
+
+    @discardableResult
+    func flush(platform: DurationReporter.Platform, credentials: [String: String], force: Bool = false) async -> FlushResult {
+        guard !flushing.contains(platform) else {
+            let rem = DurationReporterStorage.loadQueue(for: platform).filter { $0.kind == "duration" && $0.seconds > 0 }
+            return FlushResult(uploadedSegments: 0, uploadedSeconds: 0, remainingSegments: rem.count, remainingSeconds: rem.reduce(0) { $0 + $1.seconds })
+        }
         flushing.insert(platform)
         defer { flushing.remove(platform) }
 
         let now = Int64(Date().timeIntervalSince1970)
         var list = DurationReporterStorage.loadQueue(for: platform)
-        // Drop segments whose process died mid-flight (attempted == true) or expired (> 7 days).
-        let cleaned = list.filter { !$0.attempted && (now - $0.queuedAt <= 7 * 24 * 3600) }
-        if cleaned.count != list.count {
-            list = cleaned
+        // 清理过期记录（> 7 天）；之前未完成发送的 attempted 记录在手动刷新或重启后恢复为可补报，不静默丢弃。
+        var changed = false
+        list = list.compactMap { seg in
+            guard now - seg.queuedAt <= 7 * 24 * 3600 else { changed = true; return nil }
+            if seg.attempted {
+                var copy = seg
+                copy.attempted = false
+                changed = true
+                return copy
+            }
+            return seg
+        }
+        if changed {
             DurationReporterStorage.saveQueue(list, for: platform)
         }
 
-        let maxPerFlush = platform == .netease ? 5 : 3
+        let maxPerFlush = force ? 50 : (platform == .netease ? 5 : 3)
         var tried = 0
+        var uploadedSegments = 0
+        var uploadedSeconds = 0
         while tried < maxPerFlush {
             guard await DurationReporter.shared.isEnabled(for: platform) else { break }
             list = DurationReporterStorage.loadQueue(for: platform)
-            guard let index = list.firstIndex(where: { !$0.attempted && $0.nextAttemptAt <= now }) else {
+            guard let index = list.firstIndex(where: { !$0.attempted && (force || $0.nextAttemptAt <= now) }) else {
                 break
             }
             var segment = list[index]
@@ -698,18 +776,25 @@ private actor DurationReporterWorker {
                 if platform == .qishui {
                     scheduleQishuiRetry(afterSeconds: delay)
                 }
-                return
+                let rem = list.filter { $0.kind == "duration" && $0.seconds > 0 }
+                return FlushResult(uploadedSegments: uploadedSegments, uploadedSeconds: uploadedSeconds,
+                                   remainingSegments: rem.count, remainingSeconds: rem.reduce(0) { $0 + $1.seconds })
             case .accepted:
                 if let idx = foundIndex { list.remove(at: idx) }
                 DurationReporterStorage.saveQueue(list, for: platform)
                 if segment.kind == "duration" && segment.seconds > 0 {
                     DurationReporterStorage.addDailyReportedSeconds(segment.seconds, for: platform)
+                    uploadedSegments += 1
+                    uploadedSeconds += segment.seconds
                 }
             case .drop:
                 if let idx = foundIndex { list.remove(at: idx) }
                 DurationReporterStorage.saveQueue(list, for: platform)
             }
         }
+        let rem = DurationReporterStorage.loadQueue(for: platform).filter { $0.kind == "duration" && $0.seconds > 0 }
+        return FlushResult(uploadedSegments: uploadedSegments, uploadedSeconds: uploadedSeconds,
+                           remainingSegments: rem.count, remainingSeconds: rem.reduce(0) { $0 + $1.seconds })
     }
 
     // MARK: - 1. NetEase NCBL v3
@@ -1278,14 +1363,15 @@ private actor DurationReporterWorker {
         await ensureQQQIMEI()
 
         // Session-expiry probe (expired sessions return code=0 on imusic_tj without crediting time).
+        // 只有明确探测成功 (code == 0) 才继续上报，否则保留在本地待补报队列，避免官方未计入却虚增本地已上报时长。
         let probe = await qqMusicu(module: "music.soundPower.SoundPowerSvr", method: "QueryLevelDetailPage",
                                    param: [:], creds: creds, includeAuth: true)
-        if [1000, 4000, 104400, 104401].contains(probe.code) { return .preSendFailed }
+        guard probe.code == 0 else { return .preSendFailed }
 
         guard let session = await ensureQQSession() else { return .preSendFailed }
         guard let identity = await resolveQQIdentity(segment: segment, creds: creds) else { return .preSendFailed }
         guard let vkey = await fetchQQVKey(songMid: segment.qqMid, mediaMid: identity.mediaMid, creds: creds) else {
-            return .drop
+            return .preSendFailed
         }
 
         let optime = Int64(Date().timeIntervalSince1970)
@@ -1347,7 +1433,7 @@ private actor DurationReporterWorker {
 
         let (data, status, err) = await Self.ephemeralRequest(.qq, req)
         guard err == nil, status == 200, let data, Self.parseQQReportCode(data) == 0 else {
-            return .drop
+            return .preSendFailed
         }
         if segment.first {
             _ = await qqMusicu(

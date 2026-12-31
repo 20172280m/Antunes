@@ -489,108 +489,179 @@ final class DurationReporter {
     }
 
     private void flushPlatform(String platform) {
-        if (!isEnabled(platform)) return;
-        synchronized (flushing) {
-            if (flushing.contains(platform)) return;
-            flushing.add(platform);
+        flushPlatform(platform, false);
+    }
+
+    JSONObject manualRefreshAndFlushSync() {
+        synchronized (this) {
+            if (playing && !sessionClosed && current != null) {
+                accumulateListening();
+                settleCurrentSegment(false, false);
+            }
         }
+        int uploadedSegments = 0;
+        int uploadedSeconds = 0;
+        int remainingSegments = 0;
+        int remainingSeconds = 0;
+        for (String p : new String[]{"netease", "qq", "qishui", "kugou"}) {
+            if (!isEnabled(p)) continue;
+            int[] res = flushPlatformSync(p, true);
+            uploadedSegments += res[0];
+            uploadedSeconds += res[1];
+            remainingSegments += res[2];
+            remainingSeconds += res[3];
+        }
+        JSONObject out = new JSONObject();
+        try {
+            out.put("uploadedSegments", uploadedSegments);
+            out.put("uploadedSeconds", uploadedSeconds);
+            out.put("remainingSegments", remainingSegments);
+            out.put("remainingSeconds", remainingSeconds);
+            out.put("summaries", reportedSummaries(context));
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private void flushPlatform(String platform, boolean force) {
+        if (!isEnabled(platform)) return;
         ExecutorService exec = executors.get(platform);
         if (exec == null) return;
-        exec.execute(() -> {
-            try {
-                Object lock = queueLocks.get(platform);
-                long now = System.currentTimeMillis() / 1000L;
+        exec.execute(() -> flushPlatformSync(platform, force));
+    }
+
+    private int[] flushPlatformSync(String platform, boolean force) {
+        if (!isEnabled(platform)) return new int[]{0, 0, 0, 0};
+        synchronized (flushing) {
+            if (flushing.contains(platform)) {
+                int[] rem = countPending(platform);
+                return new int[]{0, 0, rem[0], rem[1]};
+            }
+            flushing.add(platform);
+        }
+        int uploadedSegments = 0;
+        int uploadedSeconds = 0;
+        try {
+            Object lock = queueLocks.get(platform);
+            long now = System.currentTimeMillis() / 1000L;
+            synchronized (lock) {
+                JSONArray list = loadQueue(platform);
+                JSONArray kept = new JSONArray();
+                boolean changed = false;
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject seg = list.optJSONObject(i);
+                    if (seg == null || now - seg.optLong("queuedAt", 0) > 7L * 24 * 3600) {
+                        changed = true;
+                        continue;
+                    }
+                    if (seg.optBoolean("attempted", false)) {
+                        seg.put("attempted", false);
+                        changed = true;
+                    }
+                    kept.put(seg);
+                }
+                if (changed) saveQueue(platform, kept);
+            }
+
+            int maxPerFlush = force ? 50 : ("netease".equals(platform) ? 5 : 3);
+            int tried = 0;
+            while (tried < maxPerFlush && isEnabled(platform)) {
+                JSONObject picked = null;
                 synchronized (lock) {
                     JSONArray list = loadQueue(platform);
-                    JSONArray kept = new JSONArray();
                     for (int i = 0; i < list.length(); i++) {
-                        JSONObject seg = list.optJSONObject(i);
-                        if (seg == null || seg.optBoolean("attempted", false)) continue;
-                        if (now - seg.optLong("queuedAt", 0) > 7L * 24 * 3600) continue;
-                        kept.put(seg);
-                    }
-                    if (kept.length() != list.length()) saveQueue(platform, kept);
-                }
-
-                int maxPerFlush = "netease".equals(platform) ? 5 : 3;
-                int tried = 0;
-                while (tried < maxPerFlush && isEnabled(platform)) {
-                    JSONObject picked = null;
-                    synchronized (lock) {
-                        JSONArray list = loadQueue(platform);
-                        for (int i = 0; i < list.length(); i++) {
-                            JSONObject cand = list.optJSONObject(i);
-                            if (cand != null && !cand.optBoolean("attempted", false)
-                                    && cand.optLong("nextAttemptAt", 0) <= now) {
-                                cand.put("attempted", true);
-                                saveQueue(platform, list);
-                                picked = new JSONObject(cand.toString());
-                                break;
-                            }
-                        }
-                    }
-                    if (picked == null) break;
-                    tried++;
-
-                    int outcome;
-                    switch (platform) {
-                        case "netease":
-                            outcome = uploadNCBL("_pld", picked.optLong("neteaseTrackID"),
-                                    picked.optLong("neteaseSourceID"), picked.optInt("duration"),
-                                    picked.optInt("fee"), picked.optInt("seconds"),
-                                    picked.optBoolean("interrupted"));
-                            break;
-                        case "qq":
-                            outcome = sendQQSegment(picked);
-                            break;
-                        case "qishui":
-                            outcome = sendQishuiSegment(picked);
-                            break;
-                        case "kugou":
-                            outcome = sendKugouSegment(picked);
-                            break;
-                        default:
-                            outcome = OUTCOME_DROP;
-                    }
-
-                    synchronized (lock) {
-                        JSONArray list = loadQueue(platform);
-                        String id = picked.optString("id");
-                        int found = -1;
-                        for (int i = 0; i < list.length(); i++) {
-                            JSONObject cand = list.optJSONObject(i);
-                            if (cand != null && id.equals(cand.optString("id"))) { found = i; break; }
-                        }
-                        if (outcome == OUTCOME_PRE_SEND_FAILED) {
-                            int attempts = picked.optInt("attemptCount", 0) + 1;
-                            long delay;
-                            if ("qishui".equals(platform)) {
-                                delay = attempts <= 1 ? 10L
-                                        : (attempts == 2 ? 30L : Math.min(60L * (1L << Math.min(attempts - 3, 5)), 1800L));
-                            } else {
-                                delay = Math.min(60L * (1L << Math.min(attempts - 1, 5)), 1800L);
-                            }
-                            picked.put("attempted", false);
-                            picked.put("attemptCount", attempts);
-                            picked.put("nextAttemptAt", now + delay);
-                            picked.put("queuedAt", now);
-                            if (found >= 0) list.put(found, picked);
+                        JSONObject cand = list.optJSONObject(i);
+                        if (cand != null && !cand.optBoolean("attempted", false)
+                                && (force || cand.optLong("nextAttemptAt", 0) <= now)) {
+                            cand.put("attempted", true);
                             saveQueue(platform, list);
-                            if ("qishui".equals(platform)) scheduleQishuiRetry(delay);
+                            picked = new JSONObject(cand.toString());
                             break;
-                        }
-                        if (found >= 0) list.remove(found);
-                        saveQueue(platform, list);
-                        if (outcome == OUTCOME_ACCEPTED && "duration".equals(picked.optString("kind")) && picked.optInt("seconds") > 0) {
-                            addDailyReportedSeconds(platform, picked.optInt("seconds"));
                         }
                     }
                 }
-            } catch (Exception ignored) {
-            } finally {
-                synchronized (flushing) { flushing.remove(platform); }
+                if (picked == null) break;
+                tried++;
+
+                int outcome;
+                switch (platform) {
+                    case "netease":
+                        outcome = uploadNCBL("_pld", picked.optLong("neteaseTrackID"),
+                                picked.optLong("neteaseSourceID"), picked.optInt("duration"),
+                                picked.optInt("fee"), picked.optInt("seconds"),
+                                picked.optBoolean("interrupted"));
+                        break;
+                    case "qq":
+                        outcome = sendQQSegment(picked);
+                        break;
+                    case "qishui":
+                        outcome = sendQishuiSegment(picked);
+                        break;
+                    case "kugou":
+                        outcome = sendKugouSegment(picked);
+                        break;
+                    default:
+                        outcome = OUTCOME_DROP;
+                }
+
+                synchronized (lock) {
+                    JSONArray list = loadQueue(platform);
+                    String id = picked.optString("id");
+                    int found = -1;
+                    for (int i = 0; i < list.length(); i++) {
+                        JSONObject cand = list.optJSONObject(i);
+                        if (cand != null && id.equals(cand.optString("id"))) { found = i; break; }
+                    }
+                    if (outcome == OUTCOME_PRE_SEND_FAILED) {
+                        int attempts = picked.optInt("attemptCount", 0) + 1;
+                        long delay;
+                        if ("qishui".equals(platform)) {
+                            delay = attempts <= 1 ? 10L
+                                    : (attempts == 2 ? 30L : Math.min(60L * (1L << Math.min(attempts - 3, 5)), 1800L));
+                        } else {
+                            delay = Math.min(60L * (1L << Math.min(attempts - 1, 5)), 1800L);
+                        }
+                        picked.put("attempted", false);
+                        picked.put("attemptCount", attempts);
+                        picked.put("nextAttemptAt", now + delay);
+                        picked.put("queuedAt", now);
+                        if (found >= 0) list.put(found, picked);
+                        saveQueue(platform, list);
+                        if ("qishui".equals(platform)) scheduleQishuiRetry(delay);
+                        break;
+                    }
+                    if (found >= 0) list.remove(found);
+                    saveQueue(platform, list);
+                    if (outcome == OUTCOME_ACCEPTED && "duration".equals(picked.optString("kind")) && picked.optInt("seconds") > 0) {
+                        int sec = picked.optInt("seconds");
+                        addDailyReportedSeconds(platform, sec);
+                        uploadedSegments++;
+                        uploadedSeconds += sec;
+                    }
+                }
             }
-        });
+        } catch (Exception ignored) {
+        } finally {
+            synchronized (flushing) { flushing.remove(platform); }
+        }
+        int[] rem = countPending(platform);
+        return new int[]{uploadedSegments, uploadedSeconds, rem[0], rem[1]};
+    }
+
+    private int[] countPending(String platform) {
+        Object lock = queueLocks.get(platform);
+        if (lock == null) return new int[]{0, 0};
+        synchronized (lock) {
+            JSONArray list = loadQueue(platform);
+            int count = 0, secs = 0;
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject seg = list.optJSONObject(i);
+                if (seg != null && "duration".equals(seg.optString("kind")) && seg.optInt("seconds", 0) > 0) {
+                    count++;
+                    secs += seg.optInt("seconds", 0);
+                }
+            }
+            return new int[]{count, secs};
+        }
     }
 
     // MARK: - Credentials Lookup (Same-Platform, Active First)
@@ -1116,7 +1187,7 @@ final class DurationReporter {
 
         MusicuResult probe = qqMusicu("music.soundPower.SoundPowerSvr", "QueryLevelDetailPage",
                 new JSONObject(), creds, true);
-        if (probe.code == 1000 || probe.code == 4000 || probe.code == 104400 || probe.code == 104401) {
+        if (probe.code != 0) {
             return OUTCOME_PRE_SEND_FAILED;
         }
         String[] session = ensureQQSession();
@@ -1125,7 +1196,7 @@ final class DurationReporter {
         if (identity == null) return OUTCOME_PRE_SEND_FAILED;
         String songMid = segment.optString("qqMid");
         String vkey = fetchQQVKey(songMid, identity[1], creds);
-        if (vkey == null) return OUTCOME_DROP;
+        if (vkey == null) return OUTCOME_PRE_SEND_FAILED;
 
         try {
             long optime = System.currentTimeMillis() / 1000L;
@@ -1176,9 +1247,9 @@ final class DurationReporter {
             headers.put("Cookie", creds.cookie);
             HttpResult res = httpPost("qq", "https://stat6.y.qq.com/android/fcgi-bin/imusic_tj", headers,
                     gzipStored(xml.toString().getBytes(StandardCharsets.UTF_8)), 20000);
-            if (res.error != null || res.status != 200 || res.data == null) return OUTCOME_DROP;
+            if (res.error != null || res.status != 200 || res.data == null) return OUTCOME_PRE_SEND_FAILED;
             Integer code = parseQQReportCode(res.data);
-            if (code == null || code != 0) return OUTCOME_DROP;
+            if (code == null || code != 0) return OUTCOME_PRE_SEND_FAILED;
             if (segment.optBoolean("first", false)) {
                 JSONObject item = new JSONObject()
                         .put("id", identity[0]).put("type", 2)
@@ -2034,11 +2105,42 @@ final class DurationReporter {
         SimpleDateFormat clockFmt = new SimpleDateFormat("HH:mm", Locale.US);
         SimpleDateFormat dateFmt = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
         String[] platforms = {"netease", "qq", "qishui", "kugou"};
+        File qDir = new File(ctx.getApplicationContext().getFilesDir(), "duration-reporter");
         for (String p : platforms) {
             int sec = today.equals(sp.getString("dailyDate." + p, "")) ? sp.getInt("dailySec." + p, 0) : 0;
             long lastMs = sp.getLong("lastReportedAt." + p, 0L);
+            int pendingSec = 0;
+            try {
+                File f = new File(qDir, "pending-" + p + ".json");
+                if (f.exists()) {
+                    try (FileInputStream fis = new FileInputStream(f)) {
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[4096]; int n;
+                        while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+                        JSONArray arr = new JSONArray(bos.toString("UTF-8"));
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject seg = arr.optJSONObject(i);
+                            if (seg != null && "duration".equals(seg.optString("kind")) && seg.optInt("seconds", 0) > 0) {
+                                pendingSec += seg.optInt("seconds", 0);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
             String text;
-            if (sec > 0) {
+            if (pendingSec > 0) {
+                int ph = pendingSec / 3600, pm = (pendingSec % 3600) / 60, ps = pendingSec % 60;
+                String pd = ph > 0 ? (pm > 0 ? ph + "小时" + pm + "分" : ph + "小时")
+                        : (pm > 0 ? (ps > 0 ? pm + "分" + ps + "秒" : pm + "分") : ps + "秒");
+                if (sec > 0) {
+                    int h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60;
+                    String dur = h > 0 ? (m > 0 ? h + "小时" + m + "分" : h + "小时")
+                            : (m > 0 ? (s > 0 ? m + "分" + s + "秒" : m + "分") : s + "秒");
+                    text = dur + " · 待补报 " + pd;
+                } else {
+                    text = "待补报 " + pd;
+                }
+            } else if (sec > 0) {
                 int h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60;
                 String dur = h > 0 ? (m > 0 ? h + "小时" + m + "分" : h + "小时")
                         : (m > 0 ? (s > 0 ? m + "分" + s + "秒" : m + "分") : s + "秒");

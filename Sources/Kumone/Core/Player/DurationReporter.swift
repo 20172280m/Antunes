@@ -728,7 +728,7 @@ private actor DurationReporterWorker {
             DurationReporterStorage.saveQueue(list, for: platform)
         }
 
-        let maxPerFlush = force ? 50 : (platform == .netease ? 5 : 3)
+        let maxPerFlush = force ? 100 : (platform == .netease ? 5 : 3)
         var tried = 0
         var uploadedSegments = 0
         var uploadedSeconds = 0
@@ -1460,6 +1460,7 @@ private actor DurationReporterWorker {
     private static let qishuiPCUserAgent = "LunaPC/4.0.0(604844871)"
     private static let qishuiCronetUserAgent = "Cronet/TTNetVersion:992a646e 2026-06-12 QuicVersion:40cc763c 2025-07-01"
     private static let qishuiSignerURLKey = "antunes.dr.qishuiSignerURL"
+    private static let qishuiSignerURLsKey = "antunes.dr.qishuiSignerURLs"
     private static let qishuiSignerTokenKey = "antunes.dr.qishuiSignerToken"
     private static let qishuiSignerFetchedAtKey = "antunes.dr.qishuiSignerURLFetchedAt"
 
@@ -1554,6 +1555,46 @@ private actor DurationReporterWorker {
         return true
     }
 
+    private static func normalizeSignerURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              !host.isEmpty, host.contains("."),
+              host != "localhost", !host.hasSuffix(".local"),
+              url.user == nil, url.password == nil, url.port == nil,
+              url.path.isEmpty || url.path == "/" else {
+            return nil
+        }
+        return "https://\(host)"
+    }
+
+    private func qishuiSignerURLs() -> [String] {
+        let d = UserDefaults.standard
+        var urls: [String] = []
+        if let saved = d.stringArray(forKey: Self.qishuiSignerURLsKey) {
+            for item in saved {
+                if let clean = Self.normalizeSignerURL(item), !urls.contains(clean) {
+                    urls.append(clean)
+                }
+            }
+        }
+        if let single = d.string(forKey: Self.qishuiSignerURLKey),
+           let clean = Self.normalizeSignerURL(single),
+           !urls.contains(clean) {
+            urls.append(clean)
+        }
+        return urls
+    }
+
+    private func saveQishuiSignerURLs(_ urls: [String]) {
+        guard let first = urls.first else { return }
+        let d = UserDefaults.standard
+        d.set(urls, forKey: Self.qishuiSignerURLsKey)
+        d.set(first, forKey: Self.qishuiSignerURLKey)
+    }
+
     private func qishuiRefreshSignerConfig(force: Bool, overwriteToken: Bool) async -> Bool {
         let d = UserDefaults.standard
         let now = Date().timeIntervalSince1970
@@ -1590,8 +1631,9 @@ private actor DurationReporterWorker {
         sources.append("https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=\(ts)")
         sources.append("https://ghfast.top/https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=\(ts)")
 
-        var matchedHost = ""
-        var matchedFields: [String]? = nil
+        let tokenSet = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+        var matchedURLs: [String] = []
+        var matchedToken = ""
         for src in sources {
             guard let sourceURL = URL(string: src) else { continue }
             var req = URLRequest(url: sourceURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -1601,40 +1643,40 @@ private actor DurationReporterWorker {
                 req.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
             }
             let (data, status, err) = await Self.ephemeralRequest(.qishui, req)
-            guard err == nil, status == 200, let data, !data.isEmpty, data.count <= 512,
+            guard err == nil, status == 200, let data, !data.isEmpty, data.count <= 2048,
                   let text = String(data: data, encoding: .utf8) else { continue }
             let fields = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-            guard let candidate = fields.first, let url = URL(string: candidate),
-                  url.scheme?.lowercased() == "https",
-                  let host = url.host?.lowercased(),
-                  host.hasSuffix(".run.pinggy-free.link") || host.hasSuffix(".pinggy.link"),
-                  url.user == nil, url.password == nil, url.port == nil,
-                  url.path.isEmpty || url.path == "/" else { continue }
-            matchedHost = host
-            matchedFields = fields
+            var urls: [String] = []
+            var tokenCandidate = ""
+            for field in fields {
+                if let clean = Self.normalizeSignerURL(field) {
+                    if !urls.contains(clean) { urls.append(clean) }
+                } else if tokenCandidate.isEmpty,
+                          !field.contains("://"),
+                          field.count >= 16, field.count <= 128,
+                          field.unicodeScalars.allSatisfy({ tokenSet.contains($0) }) {
+                    tokenCandidate = field
+                }
+            }
+            guard !urls.isEmpty else { continue }
+            matchedURLs = urls
+            matchedToken = tokenCandidate
             break
         }
 
-        guard let fields = matchedFields else {
+        guard !matchedURLs.isEmpty else {
             return qishuiFillBuiltInTokenIfNeeded()
         }
         var changed = false
-        let clean = "https://\(matchedHost)"
-        if d.string(forKey: Self.qishuiSignerURLKey) != clean {
-            d.set(clean, forKey: Self.qishuiSignerURLKey)
+        if qishuiSignerURLs() != matchedURLs {
+            saveQishuiSignerURLs(matchedURLs)
             changed = true
         }
-        if fields.count > 1 {
-            let remoteToken = fields[1]
-            let tokenSet = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
-            let tokenOK = remoteToken.count >= 16 && remoteToken.count <= 128
-                && remoteToken.unicodeScalars.allSatisfy { tokenSet.contains($0) }
-            if tokenOK {
-                let oldToken = d.string(forKey: Self.qishuiSignerTokenKey) ?? ""
-                if remoteToken != oldToken && (overwriteToken || oldToken.isEmpty) {
-                    d.set(remoteToken, forKey: Self.qishuiSignerTokenKey)
-                    changed = true
-                }
+        if !matchedToken.isEmpty {
+            let oldToken = d.string(forKey: Self.qishuiSignerTokenKey) ?? ""
+            if matchedToken != oldToken && (overwriteToken || oldToken.isEmpty) {
+                d.set(matchedToken, forKey: Self.qishuiSignerTokenKey)
+                changed = true
             }
         }
         if qishuiFillBuiltInTokenIfNeeded() { changed = true }
@@ -1643,14 +1685,13 @@ private actor DurationReporterWorker {
 
     private func qishuiApplySignature(to request: inout URLRequest, bodyData: Data, allowRefresh: Bool, retried: Bool) async -> Bool {
         let d = UserDefaults.standard
-        var base = (d.string(forKey: Self.qishuiSignerURLKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let bases = qishuiSignerURLs()
         let token = d.string(forKey: Self.qishuiSignerTokenKey) ?? ""
-        if (base.isEmpty || token.isEmpty), !retried, allowRefresh {
+        if (bases.isEmpty || token.isEmpty), !retried, allowRefresh {
             _ = await qishuiRefreshSignerConfig(force: true, overwriteToken: false)
             return await qishuiApplySignature(to: &request, bodyData: bodyData, allowRefresh: allowRefresh, retried: true)
         }
-        guard !base.isEmpty, !token.isEmpty else { return false }
-        while base.hasSuffix("/") { base.removeLast() }
+        guard !bases.isEmpty, !token.isEmpty else { return false }
         let bodyStr = String(data: bodyData, encoding: .utf8) ?? ""
         let payload: [String: Any] = [
             "url": request.url?.absoluteString ?? "",
@@ -1658,34 +1699,45 @@ private actor DurationReporterWorker {
             "body": bodyStr,
             "deviceId": qishuiDeviceID(),
         ]
-        guard let signURL = URL(string: "\(base)/sign"),
-              let payloadData = try? JSONSerialization.data(withJSONObject: payload) else { return false }
-        var signReq = URLRequest(url: signURL)
-        signReq.httpMethod = "POST"
-        signReq.timeoutInterval = allowRefresh ? 20 : 8
-        signReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        signReq.setValue(token, forHTTPHeaderField: "x-signer-token")
-        signReq.httpBody = payloadData
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: payload) else { return false }
+        let timeout: TimeInterval = allowRefresh ? 15 : 8
 
-        let (data, status, err) = await Self.ephemeralRequest(.qishui, signReq)
-        let parsed = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        let headers = parsed?["headers"] as? [String: Any]
-        let helios = headers?["X-Helios"] as? String ?? ""
-        let medusa = headers?["X-Medusa"] as? String ?? ""
-        if err != nil || status != 200 || helios.isEmpty || medusa.isEmpty {
-            if allowRefresh, !retried, await qishuiRefreshSignerConfig(force: true, overwriteToken: true) {
-                return await qishuiApplySignature(to: &request, bodyData: bodyData, allowRefresh: allowRefresh, retried: true)
-            }
-            return false
-        }
-        if let headers {
-            for (name, val) in headers {
-                if let strVal = val as? String {
-                    request.setValue(strVal, forHTTPHeaderField: name)
+        for (index, rawBase) in bases.enumerated() {
+            var base = rawBase.trimmingCharacters(in: .whitespacesAndNewlines)
+            while base.hasSuffix("/") { base.removeLast() }
+            guard let signURL = URL(string: "\(base)/sign") else { continue }
+            var signReq = URLRequest(url: signURL)
+            signReq.httpMethod = "POST"
+            signReq.timeoutInterval = timeout
+            signReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            signReq.setValue(token, forHTTPHeaderField: "x-signer-token")
+            signReq.httpBody = payloadData
+
+            let (data, status, err) = await Self.ephemeralRequest(.qishui, signReq)
+            let parsed = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let headers = parsed?["headers"] as? [String: Any]
+            let helios = headers?["X-Helios"] as? String ?? ""
+            let medusa = headers?["X-Medusa"] as? String ?? ""
+            if err == nil, status == 200, !helios.isEmpty, !medusa.isEmpty, let headers {
+                for (name, val) in headers {
+                    if let strVal = val as? String, !strVal.isEmpty {
+                        request.setValue(strVal, forHTTPHeaderField: name)
+                    }
                 }
+                if index > 0 {
+                    var reordered = [bases[index]]
+                    for (j, item) in bases.enumerated() where j != index {
+                        reordered.append(item)
+                    }
+                    saveQishuiSignerURLs(reordered)
+                }
+                return true
             }
         }
-        return true
+        if allowRefresh, !retried, await qishuiRefreshSignerConfig(force: true, overwriteToken: true) {
+            return await qishuiApplySignature(to: &request, bodyData: bodyData, allowRefresh: allowRefresh, retried: true)
+        }
+        return false
     }
 
     private func sendQishuiSegment(segment: PendingSegment, credentials: [String: String]) async -> SendOutcome {

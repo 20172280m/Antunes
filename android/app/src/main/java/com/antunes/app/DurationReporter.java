@@ -562,7 +562,7 @@ final class DurationReporter {
                 if (changed) saveQueue(platform, kept);
             }
 
-            int maxPerFlush = force ? 50 : ("netease".equals(platform) ? 5 : 3);
+            int maxPerFlush = force ? 100 : ("netease".equals(platform) ? 5 : 3);
             int tried = 0;
             while (tried < maxPerFlush && isEnabled(platform)) {
                 JSONObject picked = null;
@@ -1271,6 +1271,7 @@ final class DurationReporter {
     private static final String QISHUI_PC_UA = "LunaPC/4.0.0(604844871)";
     private static final String QISHUI_CRONET_UA = "Cronet/TTNetVersion:992a646e 2026-06-12 QuicVersion:40cc763c 2025-07-01";
     private static final String KEY_QISHUI_SIGNER_URL = "qishuiSignerURL";
+    private static final String KEY_QISHUI_SIGNER_URLS = "qishuiSignerURLs";
     private static final String KEY_QISHUI_SIGNER_TOKEN = "qishuiSignerToken";
     private static final String KEY_QISHUI_SIGNER_FETCHED_AT = "qishuiSignerURLFetchedAt";
 
@@ -1381,6 +1382,52 @@ final class DurationReporter {
         return true;
     }
 
+    private static String normalizeSignerUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            URL u = new URL(raw.trim());
+            String scheme = u.getProtocol() != null ? u.getProtocol().toLowerCase(Locale.US) : "";
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+            String path = u.getPath() != null ? u.getPath() : "";
+            if (!"https".equals(scheme) || host.isEmpty() || !host.contains(".")
+                    || "localhost".equals(host) || host.endsWith(".local")
+                    || u.getUserInfo() != null || u.getPort() != -1
+                    || (!path.isEmpty() && !"/".equals(path))) {
+                return null;
+            }
+            return "https://" + host;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private List<String> qishuiSignerUrls() {
+        List<String> urls = new ArrayList<>();
+        String saved = statePrefs.getString(KEY_QISHUI_SIGNER_URLS, "");
+        if (saved != null && !saved.isEmpty()) {
+            for (String line : saved.split("\\s+")) {
+                String clean = normalizeSignerUrl(line);
+                if (clean != null && !urls.contains(clean)) urls.add(clean);
+            }
+        }
+        String single = normalizeSignerUrl(statePrefs.getString(KEY_QISHUI_SIGNER_URL, ""));
+        if (single != null && !urls.contains(single)) urls.add(single);
+        return urls;
+    }
+
+    private void saveQishuiSignerUrls(List<String> urls) {
+        if (urls == null || urls.isEmpty()) return;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < urls.size(); i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(urls.get(i));
+        }
+        statePrefs.edit()
+                .putString(KEY_QISHUI_SIGNER_URLS, sb.toString())
+                .putString(KEY_QISHUI_SIGNER_URL, urls.get(0))
+                .apply();
+    }
+
     private boolean qishuiRefreshSignerConfig(boolean force, boolean overwriteToken) {
         long nowSec = System.currentTimeMillis() / 1000L;
         long lastFetched = statePrefs.getLong(KEY_QISHUI_SIGNER_FETCHED_AT, 0L);
@@ -1413,8 +1460,8 @@ final class DurationReporter {
         sources.add("https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=" + nowSec);
         sources.add("https://ghfast.top/https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=" + nowSec);
 
-        String matchedHost = "";
-        List<String> matchedFields = null;
+        List<String> matchedUrls = null;
+        String matchedToken = "";
         for (String src : sources) {
             Map<String, String> reqHeaders = new HashMap<>();
             reqHeaders.put("Cache-Control", "no-cache");
@@ -1424,43 +1471,38 @@ final class DurationReporter {
             }
             HttpResult res = httpGet("qishui", src, reqHeaders, 20000);
             if (res.error != null || res.status != 200 || res.data == null
-                    || res.data.length == 0 || res.data.length > 512) continue;
+                    || res.data.length == 0 || res.data.length > 2048) continue;
             String text = new String(res.data, StandardCharsets.UTF_8);
             String[] parts = text.split("\\s+");
-            List<String> fields = new ArrayList<>();
-            for (String p : parts) if (!p.isEmpty()) fields.add(p);
-            if (fields.isEmpty()) continue;
-            try {
-                URL u = new URL(fields.get(0));
-                String scheme = u.getProtocol() != null ? u.getProtocol().toLowerCase(Locale.US) : "";
-                String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
-                boolean hostOk = host.endsWith(".run.pinggy-free.link") || host.endsWith(".pinggy.link");
-                String path = u.getPath() != null ? u.getPath() : "";
-                if (!"https".equals(scheme) || !hostOk || u.getUserInfo() != null
-                        || u.getPort() != -1 || (!path.isEmpty() && !"/".equals(path))) {
-                    continue;
+            List<String> urls = new ArrayList<>();
+            String tokenCandidate = "";
+            for (String p : parts) {
+                if (p == null || p.isEmpty()) continue;
+                String clean = normalizeSignerUrl(p);
+                if (clean != null) {
+                    if (!urls.contains(clean)) urls.add(clean);
+                } else if (tokenCandidate.isEmpty() && !p.contains("://") && isValidSignerToken(p)) {
+                    tokenCandidate = p;
                 }
-                matchedHost = host;
-                matchedFields = fields;
-                break;
-            } catch (Exception ignored) {}
+            }
+            if (urls.isEmpty()) continue;
+            matchedUrls = urls;
+            matchedToken = tokenCandidate;
+            break;
         }
 
-        if (matchedFields == null) return qishuiFillBuiltInTokenIfNeeded();
+        if (matchedUrls == null || matchedUrls.isEmpty()) return qishuiFillBuiltInTokenIfNeeded();
         boolean changed = false;
-        String clean = "https://" + matchedHost;
-        if (!clean.equals(statePrefs.getString(KEY_QISHUI_SIGNER_URL, ""))) {
-            statePrefs.edit().putString(KEY_QISHUI_SIGNER_URL, clean).apply();
+        List<String> oldUrls = qishuiSignerUrls();
+        if (!matchedUrls.equals(oldUrls)) {
+            saveQishuiSignerUrls(matchedUrls);
             changed = true;
         }
-        if (matchedFields.size() > 1) {
-            String remoteToken = matchedFields.get(1);
-            if (isValidSignerToken(remoteToken)) {
-                String oldToken = statePrefs.getString(KEY_QISHUI_SIGNER_TOKEN, "");
-                if (!remoteToken.equals(oldToken) && (overwriteToken || oldToken.isEmpty())) {
-                    statePrefs.edit().putString(KEY_QISHUI_SIGNER_TOKEN, remoteToken).apply();
-                    changed = true;
-                }
+        if (!matchedToken.isEmpty()) {
+            String oldToken = statePrefs.getString(KEY_QISHUI_SIGNER_TOKEN, "");
+            if (!matchedToken.equals(oldToken) && (overwriteToken || oldToken.isEmpty())) {
+                statePrefs.edit().putString(KEY_QISHUI_SIGNER_TOKEN, matchedToken).apply();
+                changed = true;
             }
         }
         if (qishuiFillBuiltInTokenIfNeeded()) changed = true;
@@ -1469,16 +1511,14 @@ final class DurationReporter {
 
     private boolean qishuiApplySignature(String requestUrl, Map<String, String> headers, byte[] bodyBytes,
                                          boolean allowRefresh, boolean retried) {
-        String base = statePrefs.getString(KEY_QISHUI_SIGNER_URL, "");
-        base = base != null ? base.trim() : "";
+        List<String> bases = qishuiSignerUrls();
         String token = statePrefs.getString(KEY_QISHUI_SIGNER_TOKEN, "");
         token = token != null ? token : "";
-        if ((base.isEmpty() || token.isEmpty()) && !retried && allowRefresh) {
+        if ((bases.isEmpty() || token.isEmpty()) && !retried && allowRefresh) {
             qishuiRefreshSignerConfig(true, false);
             return qishuiApplySignature(requestUrl, headers, bodyBytes, allowRefresh, true);
         }
-        if (base.isEmpty() || token.isEmpty()) return false;
-        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        if (bases.isEmpty() || token.isEmpty()) return false;
         try {
             JSONObject payload = new JSONObject()
                     .put("url", requestUrl)
@@ -1489,26 +1529,41 @@ final class DurationReporter {
             Map<String, String> signHeaders = new HashMap<>();
             signHeaders.put("Content-Type", "application/json");
             signHeaders.put("x-signer-token", token);
-            HttpResult res = httpPost("qishui", base + "/sign", signHeaders, payloadBytes, allowRefresh ? 20000 : 8000);
-            JSONObject signedHeaders = null;
-            if (res.error == null && res.status == 200 && res.data != null && res.data.length > 0) {
-                JSONObject parsed = new JSONObject(new String(res.data, StandardCharsets.UTF_8));
-                signedHeaders = parsed.optJSONObject("headers");
-            }
-            if (signedHeaders == null || signedHeaders.optString("X-Helios").isEmpty()
-                    || signedHeaders.optString("X-Medusa").isEmpty()) {
-                if (allowRefresh && !retried && qishuiRefreshSignerConfig(true, true)) {
-                    return qishuiApplySignature(requestUrl, headers, bodyBytes, allowRefresh, true);
+            int timeoutMs = allowRefresh ? 15000 : 8000;
+            for (int i = 0; i < bases.size(); i++) {
+                String base = bases.get(i).trim();
+                while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+                HttpResult res = httpPost("qishui", base + "/sign", signHeaders, payloadBytes, timeoutMs);
+                JSONObject signedHeaders = null;
+                if (res.error == null && res.status == 200 && res.data != null && res.data.length > 0) {
+                    try {
+                        JSONObject parsed = new JSONObject(new String(res.data, StandardCharsets.UTF_8));
+                        signedHeaders = parsed.optJSONObject("headers");
+                    } catch (Exception ignored) {}
                 }
-                return false;
+                if (signedHeaders != null && !signedHeaders.optString("X-Helios").isEmpty()
+                        && !signedHeaders.optString("X-Medusa").isEmpty()) {
+                    Iterator<String> it = signedHeaders.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        String v = signedHeaders.optString(k, "");
+                        if (!v.isEmpty()) headers.put(k, v);
+                    }
+                    if (i > 0) {
+                        List<String> reordered = new ArrayList<>();
+                        reordered.add(bases.get(i));
+                        for (int j = 0; j < bases.size(); j++) {
+                            if (j != i) reordered.add(bases.get(j));
+                        }
+                        saveQishuiSignerUrls(reordered);
+                    }
+                    return true;
+                }
             }
-            Iterator<String> it = signedHeaders.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                String v = signedHeaders.optString(k, "");
-                if (!v.isEmpty()) headers.put(k, v);
+            if (allowRefresh && !retried && qishuiRefreshSignerConfig(true, true)) {
+                return qishuiApplySignature(requestUrl, headers, bodyBytes, allowRefresh, true);
             }
-            return true;
+            return false;
         } catch (Exception e) {
             return false;
         }

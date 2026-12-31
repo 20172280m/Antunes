@@ -183,7 +183,7 @@ public class MainActivity extends Activity {
                 }
                 if(path.equals("/"))path="/index.html";
                 try{
-                    String mime=(path.endsWith(".js")||path.endsWith(".mjs"))?"text/javascript":path.endsWith(".css")?"text/css":path.endsWith(".png")?"image/png":path.endsWith(".txt")?"text/plain":"text/html";
+                    String mime=(path.endsWith(".js")||path.endsWith(".mjs"))?"text/javascript":path.endsWith(".css")?"text/css":path.endsWith(".svg")?"image/svg+xml":path.endsWith(".png")?"image/png":(path.endsWith(".jpg")||path.endsWith(".jpeg"))?"image/jpeg":path.endsWith(".webp")?"image/webp":path.endsWith(".txt")?"text/plain":"text/html";
                     Map<String,String> headers=Compat.mapOf("Access-Control-Allow-Origin","https://app.kumone.local");
                     // 调试包优先读 files/hot/ 下的同名文件：改完资源 adb push 进这个目录再刷新页面即生效，不必重装
                     File hot=new File(new File(getFilesDir(),"hot"),path.substring(1));

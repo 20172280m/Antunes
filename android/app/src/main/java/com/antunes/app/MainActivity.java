@@ -1677,11 +1677,119 @@ public class MainActivity extends Activity {
         return "kugou".equals(p) || "qishui".equals(p) || "bodian".equals(p) || "spotify".equals(p) || "applemusic".equals(p);
     }
 
+    private android.app.Dialog showWebLoginDialog(
+            String title,
+            android.webkit.WebView wv,
+            Runnable onFinish,
+            Runnable onCancel) {
+        final float dp = getResources().getDisplayMetrics().density;
+        final boolean dark = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        final int bg = dark ? 0xFF1C1C1E : 0xFFFFFFFF;
+        final int fg = dark ? 0xFFF2F2F7 : 0xFF111111;
+        final int sub = dark ? 0xFFAEAEB2 : 0xFF666666;
+        final int div = dark ? 0xFF2C2C2E : 0xFFE5E5EA;
+        final int accent = 0xFFFA2D48;
+
+        android.app.Dialog dlg = new android.app.Dialog(
+                MainActivity.this,
+                dark ? android.R.style.Theme_DeviceDefault_NoActionBar
+                     : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+
+        android.widget.LinearLayout root = new android.widget.LinearLayout(MainActivity.this);
+        root.setOrientation(android.widget.LinearLayout.VERTICAL);
+        root.setBackgroundColor(bg);
+        root.setFitsSystemWindows(true);
+        root.setLayoutParams(new android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+
+        android.widget.LinearLayout bar = new android.widget.LinearLayout(MainActivity.this);
+        bar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        bar.setPadding((int) (12 * dp), 0, (int) (12 * dp), 0);
+        bar.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                (int) (52 * dp)));
+
+        android.widget.TextView cancelBtn = new android.widget.TextView(MainActivity.this);
+        cancelBtn.setText(I18n.t("取消", "Cancel"));
+        cancelBtn.setTextColor(sub);
+        cancelBtn.setTextSize(15f);
+        cancelBtn.setPadding((int) (8 * dp), (int) (8 * dp), (int) (8 * dp), (int) (8 * dp));
+        cancelBtn.setOnClickListener(v -> {
+            if (dlg.isShowing()) dlg.dismiss();
+            onCancel.run();
+        });
+
+        android.widget.TextView titleView = new android.widget.TextView(MainActivity.this);
+        titleView.setText(title);
+        titleView.setTextColor(fg);
+        titleView.setTextSize(16f);
+        titleView.setTypeface(null, android.graphics.Typeface.BOLD);
+        titleView.setGravity(android.view.Gravity.CENTER);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleView.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
+                0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        android.widget.TextView doneBtn = new android.widget.TextView(MainActivity.this);
+        doneBtn.setText(I18n.t("完成登录", "Finish Sign-In"));
+        doneBtn.setTextColor(accent);
+        doneBtn.setTextSize(15f);
+        doneBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        doneBtn.setPadding((int) (8 * dp), (int) (8 * dp), (int) (8 * dp), (int) (8 * dp));
+        doneBtn.setOnClickListener(v -> {
+            onFinish.run();
+            if (dlg.isShowing()) dlg.dismiss();
+        });
+
+        bar.addView(cancelBtn);
+        bar.addView(titleView);
+        bar.addView(doneBtn);
+
+        android.view.View divider = new android.view.View(MainActivity.this);
+        divider.setBackgroundColor(div);
+        divider.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, (int) dp)));
+
+        wv.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        wv.setFocusable(true);
+        wv.setFocusableInTouchMode(true);
+        wv.setWebChromeClient(new android.webkit.WebChromeClient());
+
+        root.addView(bar);
+        root.addView(divider);
+        root.addView(wv);
+
+        dlg.setContentView(root);
+        dlg.setOnCancelListener(d -> onCancel.run());
+        dlg.setOnDismissListener(d -> {
+            try {
+                wv.stopLoading();
+                wv.destroy();
+            } catch (Throwable ignored) {}
+        });
+        dlg.show();
+        android.view.Window win = dlg.getWindow();
+        if (win != null) {
+            win.setLayout(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+            win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+                    | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            win.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        return dlg;
+    }
+
     private JSONObject runSpotifyWebLogin() throws Exception {
         final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
         final String[] capturedSpDc = new String[]{null};
         final boolean[] cancelled = new boolean[]{false};
-        final android.app.AlertDialog[] dialogRef = new android.app.AlertDialog[]{null};
+        final android.app.Dialog[] dialogRef = new android.app.Dialog[]{null};
 
         ui.post(() -> {
             android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
@@ -1690,9 +1798,14 @@ public class MainActivity extends Activity {
             android.webkit.WebSettings ws = wv.getSettings();
             ws.setJavaScriptEnabled(true);
             ws.setDomStorageEnabled(true);
+            ws.setUseWideViewPort(true);
+            ws.setLoadWithOverviewMode(true);
+            ws.setJavaScriptCanOpenWindowsAutomatically(true);
+            ws.setSupportMultipleWindows(false);
             cm.setAcceptThirdPartyCookies(wv, true);
 
             Runnable readSpDc = () -> {
+                try { cm.flush(); } catch (Throwable ignored) {}
                 String c1 = cm.getCookie("https://open.spotify.com");
                 String c2 = cm.getCookie("https://accounts.spotify.com");
                 String all = (c1 == null ? "" : c1) + "; " + (c2 == null ? "" : c2);
@@ -1710,36 +1823,18 @@ public class MainActivity extends Activity {
                 public void onPageFinished(android.webkit.WebView view, String url) {
                     readSpDc.run();
                     if (capturedSpDc[0] != null && url != null && url.startsWith("https://open.spotify.com")) {
-                        if (dialogRef[0] != null) dialogRef[0].dismiss();
+                        if (dialogRef[0] != null && dialogRef[0].isShowing()) dialogRef[0].dismiss();
                         latch.countDown();
                     }
                 }
             });
 
-            wv.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                (int) (getResources().getDisplayMetrics().heightPixels * 0.72f)
-            ));
             wv.loadUrl(SpotifyMusicApi.WEB_LOGIN_URL);
-
-            android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(MainActivity.this)
-                .setTitle(I18n.t("登录 Spotify", "Sign in to Spotify"))
-                .setView(wv)
-                .setPositiveButton(I18n.t("完成登录", "Finish Sign-In"), (d, w) -> {
-                    readSpDc.run();
-                    latch.countDown();
-                })
-                .setNegativeButton(I18n.t("取消", "Cancel"), (d, w) -> {
-                    cancelled[0] = true;
-                    latch.countDown();
-                })
-                .setOnCancelListener(d -> {
-                    cancelled[0] = true;
-                    latch.countDown();
-                })
-                .create();
-            dialogRef[0] = dlg;
-            dlg.show();
+            dialogRef[0] = showWebLoginDialog(
+                I18n.t("登录 Spotify", "Sign in to Spotify"),
+                wv,
+                () -> { readSpDc.run(); latch.countDown(); },
+                () -> { cancelled[0] = true; latch.countDown(); });
         });
 
         latch.await();
@@ -1754,7 +1849,7 @@ public class MainActivity extends Activity {
         final String[] capturedToken = new String[]{null};
         final String[] capturedCookie = new String[]{""};
         final boolean[] cancelled = new boolean[]{false};
-        final android.app.AlertDialog[] dialogRef = new android.app.AlertDialog[]{null};
+        final android.app.Dialog[] dialogRef = new android.app.Dialog[]{null};
 
         ui.post(() -> {
             android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
@@ -1763,9 +1858,14 @@ public class MainActivity extends Activity {
             android.webkit.WebSettings ws = wv.getSettings();
             ws.setJavaScriptEnabled(true);
             ws.setDomStorageEnabled(true);
+            ws.setUseWideViewPort(true);
+            ws.setLoadWithOverviewMode(true);
+            ws.setJavaScriptCanOpenWindowsAutomatically(true);
+            ws.setSupportMultipleWindows(false);
             cm.setAcceptThirdPartyCookies(wv, true);
 
             Runnable readToken = () -> {
+                try { cm.flush(); } catch (Throwable ignored) {}
                 String c1 = cm.getCookie("https://music.apple.com");
                 String c2 = cm.getCookie("https://amp-api.music.apple.com");
                 String all = (c1 == null ? "" : c1) + "; " + (c2 == null ? "" : c2);
@@ -1781,36 +1881,18 @@ public class MainActivity extends Activity {
                 public void onPageFinished(android.webkit.WebView view, String url) {
                     readToken.run();
                     if (capturedToken[0] != null) {
-                        if (dialogRef[0] != null) dialogRef[0].dismiss();
+                        if (dialogRef[0] != null && dialogRef[0].isShowing()) dialogRef[0].dismiss();
                         latch.countDown();
                     }
                 }
             });
 
-            wv.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                (int) (getResources().getDisplayMetrics().heightPixels * 0.72f)
-            ));
             wv.loadUrl(AppleMusicApi.WEB_LOGIN_URL);
-
-            android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(MainActivity.this)
-                .setTitle(I18n.t("登录 Apple Music", "Sign in to Apple Music"))
-                .setView(wv)
-                .setPositiveButton(I18n.t("完成登录", "Finish Sign-In"), (d, w) -> {
-                    readToken.run();
-                    latch.countDown();
-                })
-                .setNegativeButton(I18n.t("取消", "Cancel"), (d, w) -> {
-                    cancelled[0] = true;
-                    latch.countDown();
-                })
-                .setOnCancelListener(d -> {
-                    cancelled[0] = true;
-                    latch.countDown();
-                })
-                .create();
-            dialogRef[0] = dlg;
-            dlg.show();
+            dialogRef[0] = showWebLoginDialog(
+                I18n.t("登录 Apple Music", "Sign in to Apple Music"),
+                wv,
+                () -> { readToken.run(); latch.countDown(); },
+                () -> { cancelled[0] = true; latch.countDown(); });
         });
 
         latch.await();

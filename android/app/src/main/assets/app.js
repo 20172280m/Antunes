@@ -7574,7 +7574,7 @@ function startQrPolling(active,pollOnce,interval,initialDelay=interval){
   return cleanup;
 }
 function loginPlatformTabs(current){
-  return `<div class="segmented">${PLATFORM_IDS.map(id=>button(platformShortName(id),()=>{
+  return `<div class="segmented login-platforms">${PLATFORM_IDS.map(id=>button(platformShortName(id),()=>{
     if(id==='netease')openLogin('qr',true);
     else if(id==='qq')openQQLogin('qr',true);
     else openExtraLogin(id,'qr',true);
@@ -9103,7 +9103,7 @@ function syncLyriconLyrics(){
     }
     return;
   }
-  const hasLyrics=t.id===lyricID&&Array.isArray(lyrics)&&lyrics.length>0;
+  const hasLyrics=String(t.id)===String(lyricID)&&Array.isArray(lyrics)&&lyrics.length>0;
   const showTrans=prefs.translation!==false;
   const showRoma=prefs.annotation==='romaji'||prefs.annotation==='pinyin'||prefs.annotation==='jyutping';
   const key=[t.platform||'',t.id,hasLyrics?lyrics.length:0,translations.length,romaji.length,showTrans?1:0,showRoma?1:0].join(':');

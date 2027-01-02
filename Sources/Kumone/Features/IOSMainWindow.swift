@@ -143,6 +143,7 @@ private struct IOSPlaybackWindow: View {
             .tint(Theme.accent)
             .modifier(AppToggleStyleModifier())
             .preferredColorScheme(settings.appearance.colorScheme)
+            .environment(\.locale, settings.resolvedLocale)
             .environment(\.dynamicTypeSize, settings.uiDynamicTypeSize)
     }
 
@@ -158,6 +159,7 @@ private struct IOSPlaybackWindow: View {
             .tint(Theme.accent)
             .modifier(AppToggleStyleModifier())
             .preferredColorScheme(settings.appearance.colorScheme)
+            .environment(\.locale, settings.resolvedLocale)
             .environment(\.dynamicTypeSize, settings.uiDynamicTypeSize)
             .environment(\.openLogin, { showLogin = true })
             .environment(\.presentSettingsSheet, { showSettings = true })
@@ -244,6 +246,7 @@ private struct IOSPlaybackWindow: View {
                 .tint(Theme.accent)
                 .modifier(AppToggleStyleModifier())
                 .preferredColorScheme(settings.appearance.colorScheme)
+                .environment(\.locale, settings.resolvedLocale)
                 .environment(\.openLogin, { showLogin = true })
                 .environment(\.openDestination, openDestination)
                 .environment(\.replaceDestination, replaceDestination)
@@ -1533,11 +1536,11 @@ extension IOSPlaybackWindow {
     private var tabItems: [GlassTabBar.Item] {
         let bold = bottomBarIconWeight == "bold"
         return [
-            .init(tab: .home, title: "推荐", icon: bold ? "house.fill" : "house"),
-            .init(tab: .explore, title: account.activePlatform.isExtraPlatform ? "探索" : "精选", icon: bold ? "square.grid.2x2.fill" : "square.grid.2x2"),
-            .init(tab: .fm, title: "漫游", icon: bold ? "dot.radiowaves.right" : "dot.radiowaves.left.and.right"),
-            .init(tab: .search, title: "搜索", icon: "magnifyingglass"),
-            .init(tab: .library, title: "我的", icon: bold ? "person.crop.circle.fill" : "person"),
+            .init(tab: .home, title: String(localized: "推荐", bundle: AppLanguage.bundle), icon: bold ? "house.fill" : "house"),
+            .init(tab: .explore, title: account.activePlatform.isExtraPlatform ? String(localized: "探索", bundle: AppLanguage.bundle) : String(localized: "精选", bundle: AppLanguage.bundle), icon: bold ? "square.grid.2x2.fill" : "square.grid.2x2"),
+            .init(tab: .fm, title: String(localized: "漫游", bundle: AppLanguage.bundle), icon: bold ? "dot.radiowaves.right" : "dot.radiowaves.left.and.right"),
+            .init(tab: .search, title: String(localized: "搜索", bundle: AppLanguage.bundle), icon: "magnifyingglass"),
+            .init(tab: .library, title: String(localized: "我的", bundle: AppLanguage.bundle), icon: bold ? "person.crop.circle.fill" : "person"),
         ]
     }
 }
@@ -2015,6 +2018,13 @@ private struct VerticalBottomDock: View {
                     .padding(.bottom, railBottom)
 
                 if accounts {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { accounts = false }
+                        .gesture(DragGesture(minimumDistance: 0))
+                        .zIndex(0.9)
+
                     QuickAccountList(showQuickAccountPopover: $accounts, hugsContent: true)
                         .compatGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
                         .padding(.trailing, inset)
@@ -2675,7 +2685,7 @@ private struct KumoneSafariMiniPlayer: View {
     }
 
     private var accessibilityLabel: String {
-        let title = player.miniPlayerTrack?.name ?? String(localized: "正在播放")
+        let title = player.miniPlayerTrack?.name ?? String(localized: "正在播放", bundle: AppLanguage.bundle)
         guard let artist = player.miniPlayerTrack?.artistNames, !artist.isEmpty else {
             return title
         }
@@ -3012,7 +3022,7 @@ struct IOSMiniPlayerBar: View {
     }
 
     private var nowPlayingAccessibilityLabel: String {
-        let title = player.miniPlayerTrack?.name ?? String(localized: "正在播放")
+        let title = player.miniPlayerTrack?.name ?? String(localized: "正在播放", bundle: AppLanguage.bundle)
         guard let artist = player.miniPlayerTrack?.artistNames, !artist.isEmpty else {
             return title
         }
@@ -3235,11 +3245,17 @@ private struct QuickAccountList: View {
         .padding(6)
         let content = ViewThatFits(in: .vertical) {
             rows.fixedSize(horizontal: false, vertical: true)
-            ScrollView { rows }
+            if #available(iOS 16.4, *) {
+                ScrollView(.vertical, showsIndicators: true) { rows }
+                    .scrollBounceBehavior(.basedOnSize)
+            } else {
+                ScrollView(.vertical, showsIndicators: true) { rows }
+            }
         }
         .frame(width: 244)
         .frame(maxHeight: 340)
         .fixedSize(horizontal: true, vertical: hugsContent)
+        .contentShape(Rectangle())
 
         if #available(iOS 16.4, *) {
             content.presentationCompactAdaptation(.popover)
@@ -3303,7 +3319,7 @@ struct IOSLibraryView: View {
         switch platform {
         case .netease: accountID = account.authenticatedAccountID.map(String.init)
         case .qq: accountID = qqAuth.isLoggedIn ? qqAuth.uin : nil
-        case .kugou, .qishui, .bodian: accountID = extraAuth.activeAccountID
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic: accountID = extraAuth.activeAccountID
         }
         return OtherAccountPlaylistsModel.activeAccountKey(platform: platform, accountID: accountID)
     }
@@ -3370,12 +3386,12 @@ struct IOSLibraryView: View {
         @MainActor func sortItem(ownSource: String? = nil, canDelete: Bool = false) -> NamedPlaylist {
             switch self {
             case .allPlatformLiked:
-                return NamedPlaylist(id: key, name: "全平台收藏", trackCount: 0,
-                                     source: "本地聚合", subtitle: "自动汇总各平台收藏",
+                return NamedPlaylist(id: key, name: String(localized: "全平台收藏", bundle: AppLanguage.bundle), trackCount: 0,
+                                     source: String(localized: "本地聚合", bundle: AppLanguage.bundle), subtitle: String(localized: "自动汇总各平台收藏", bundle: AppLanguage.bundle),
                                      coverURL: AllPlatformLikedModel.shared.rowCoverURL, canDelete: false)
             case .local(let p):
                 return NamedPlaylist(id: key, name: p.name, trackCount: p.entries.count,
-                                     source: "本地聚合", coverURL: p.coverURL, canDelete: canDelete)
+                                     source: String(localized: "本地聚合", bundle: AppLanguage.bundle), coverURL: p.coverURL, canDelete: canDelete)
             case .own(let p):
                 return NamedPlaylist(id: key, name: p.name, trackCount: p.trackCount,
                                      source: ownSource, coverURL: p.coverURL?.resizedImageURL(80), canDelete: canDelete)
@@ -3836,6 +3852,7 @@ struct IOSLibraryView: View {
             libraryList(columns: .all)
             #endif
         }
+        .scrollDisabled(showQuickAccountPopover)
         .navigationTitle("我的")
         .task { allLikedModel.load() }
         .task(id: "\(libraryLayoutStyle)|\(account.offlineScope)") {
@@ -3905,7 +3922,7 @@ struct IOSLibraryView: View {
                     do {
                         try await MusicAPI.createPlaylist(name: name, isPrivate: false)
                         await account.refreshLibrary()
-                        ToastCenter.shared.show(String(localized: "歌单已创建"))
+                        ToastCenter.shared.show(String(localized: "歌单已创建", bundle: AppLanguage.bundle))
                     } catch {
                         ToastCenter.shared.show(error.localizedDescription)
                     }
@@ -4313,9 +4330,11 @@ struct IOSLibraryView: View {
                             VIPBadge()
                         }
                     }
+                    let fallbackBio = (profile.signature?.isEmpty == false)
+                        ? profile.signature!
+                        : (extraAuth.vipBadge.isEmpty ? "会员状态未知" : extraAuth.vipBadge)
                     let subtitle = extraAuth.activeOfflineScope.map {
-                        settings.displayedMembershipProfileBio(forKey: $0,
-                            vipBadge: extraAuth.vipBadge.isEmpty ? "会员状态未知" : extraAuth.vipBadge)
+                        settings.displayedMembershipProfileBio(forKey: $0, vipBadge: fallbackBio)
                     } ?? settings.displayedProfileBio(for: profile)
                     if let bio = subtitle, !bio.isEmpty {
                         Text(bio)
@@ -4561,9 +4580,11 @@ struct IOSLibraryView: View {
                                     VIPBadge()
                                 }
                             }
+                            let fallbackBio = (profile.signature?.isEmpty == false)
+                                ? profile.signature!
+                                : (extraAuth.vipBadge.isEmpty ? "会员状态未知" : extraAuth.vipBadge)
                             let subtitle = extraAuth.activeOfflineScope.map {
-                                settings.displayedMembershipProfileBio(forKey: $0,
-                                    vipBadge: extraAuth.vipBadge.isEmpty ? "会员状态未知" : extraAuth.vipBadge)
+                                settings.displayedMembershipProfileBio(forKey: $0, vipBadge: fallbackBio)
                             } ?? settings.displayedProfileBio(for: profile)
                             if let bio = subtitle, !bio.isEmpty {
                                 Text(bio)
@@ -4896,35 +4917,35 @@ struct IOSLibraryView: View {
             case "liked":
                 if isQQLibrary {
                     guard let liked = qqAuth.likedPlaylist else { return nil }
-                    return BigCoverQuickEntry(id: key, title: "喜欢 \(liked.trackCount)", icon: "heart.fill",
+                    return BigCoverQuickEntry(id: key, title: String(localized: "喜欢 \(liked.trackCount)", bundle: AppLanguage.bundle), icon: "heart.fill",
                                               tint: Theme.heartColor, destination: .createdQQPlaylist(liked))
                 } else {
                     guard let liked = account.likedSongsPlaylist else { return nil }
-                    return BigCoverQuickEntry(id: key, title: "喜欢 \(liked.trackCount)", icon: "heart.fill",
+                    return BigCoverQuickEntry(id: key, title: String(localized: "喜欢 \(liked.trackCount)", bundle: AppLanguage.bundle), icon: "heart.fill",
                                               tint: Theme.heartColor, destination: .playlist(liked.id))
                 }
             case "localPlaylists":
-                let label = localShelfCount > 0 ? "本地 \(localShelfCount)" : "本地聚合"
+                let label = localShelfCount > 0 ? String(localized: "本地 \(localShelfCount)", bundle: AppLanguage.bundle) : String(localized: "本地聚合", bundle: AppLanguage.bundle)
                 return BigCoverQuickEntry(id: key, title: label, icon: "square.stack.3d.up.fill",
                                           tint: nil, destination: .localPlaylists)
             case "downloads":
                 let count = downloadManager.downloadedTracks.count
-                let label = count > 0 ? "下载 \(count)" : "我的下载"
+                let label = count > 0 ? String(localized: "下载 \(count)", bundle: AppLanguage.bundle) : String(localized: "我的下载", bundle: AppLanguage.bundle)
                 return BigCoverQuickEntry(id: key, title: label, icon: "arrow.down.circle.fill",
                                           tint: nil, destination: .downloaded)
             case "collections":
-                return BigCoverQuickEntry(id: key, title: "收藏", icon: "star.fill",
+                return BigCoverQuickEntry(id: key, title: String(localized: "收藏", bundle: AppLanguage.bundle), icon: "star.fill",
                                           tint: nil, destination: .collections)
             case "daily":
                 if account.activePlatform == .qishui { return nil }
-                return BigCoverQuickEntry(id: key, title: "每日推荐", icon: "calendar",
+                return BigCoverQuickEntry(id: key, title: String(localized: "每日推荐", bundle: AppLanguage.bundle), icon: "calendar",
                                           tint: nil, destination: .daily)
             case "cloud":
                 guard account.activePlatform == .netease || account.activePlatform == .kugou else { return nil }
-                return BigCoverQuickEntry(id: key, title: "云盘", icon: "icloud.fill",
+                return BigCoverQuickEntry(id: key, title: String(localized: "云盘", bundle: AppLanguage.bundle), icon: "icloud.fill",
                                           tint: nil, destination: .cloud)
             case "rank":
-                return BigCoverQuickEntry(id: key, title: "排行", icon: "chart.bar.xaxis",
+                return BigCoverQuickEntry(id: key, title: String(localized: "排行", bundle: AppLanguage.bundle), icon: "chart.bar.xaxis",
                                           tint: nil, destination: .listeningRank)
             default:
                 return nil
@@ -4967,11 +4988,11 @@ struct IOSLibraryView: View {
     }
 
     private func bigCoverCreatedPlatformGroups(_ rows: [LibraryCreatedRow]) -> [(platform: String, rows: [LibraryCreatedRow])] {
-        let activeName = isGuestLibrary ? "本地聚合" : account.activePlatform.displayName
+        let activeName = isGuestLibrary ? String(localized: "本地聚合", bundle: AppLanguage.bundle) : account.activePlatform.displayName
         func groupName(for row: LibraryCreatedRow) -> String {
             switch row {
             case .own, .ownQQ: return activeName
-            case .local, .allPlatformLiked: return "本地聚合"
+            case .local, .allPlatformLiked: return String(localized: "本地聚合", bundle: AppLanguage.bundle)
             case .other(let entry): return entry.platform.displayName
             case .otherQQ: return MusicPlatform.qq.displayName
             }
@@ -5015,7 +5036,7 @@ struct IOSLibraryView: View {
             if groups.isEmpty {
                 sections.append(BigCoverPlaylistSection(
                     id: "created:\(activePlatformName)",
-                    title: "自建歌单 · \(activePlatformName)",
+                    title: String(localized: "自建歌单 · \(activePlatformName)", bundle: AppLanguage.bundle),
                     count: 0,
                     content: .created([])
                 ))
@@ -5023,7 +5044,7 @@ struct IOSLibraryView: View {
                 for group in groups {
                     sections.append(BigCoverPlaylistSection(
                         id: "created:\(group.platform)",
-                        title: "自建歌单 · \(group.platform)",
+                        title: String(localized: "自建歌单 · \(group.platform)", bundle: AppLanguage.bundle),
                         count: group.rows.count,
                         content: .created(group.rows)
                     ))
@@ -5034,14 +5055,14 @@ struct IOSLibraryView: View {
             if isQQLibrary && !qqAuth.collectedPlaylists.isEmpty {
                 sections.append(BigCoverPlaylistSection(
                     id: "collected:\(activePlatformName)",
-                    title: "收藏歌单 · \(activePlatformName)",
+                    title: String(localized: "收藏歌单 · \(activePlatformName)", bundle: AppLanguage.bundle),
                     count: qqAuth.collectedPlaylists.count,
                     content: .collectedQQ(qqAuth.collectedPlaylists)
                 ))
             } else if !isQQLibrary && !account.subscribedPlaylists.isEmpty {
                 sections.append(BigCoverPlaylistSection(
                     id: "collected:\(activePlatformName)",
-                    title: "收藏歌单 · \(activePlatformName)",
+                    title: String(localized: "收藏歌单 · \(activePlatformName)", bundle: AppLanguage.bundle),
                     count: account.subscribedPlaylists.count,
                     content: .collectedNetease(account.subscribedPlaylists)
                 ))
@@ -5585,11 +5606,11 @@ struct IOSLibraryView: View {
         let item = row.sortItem(ownSource: ownCreatedPlatformSource)
         let subtitle: String = {
             if let custom = item.subtitle, !custom.isEmpty { return custom }
-            return "\(item.trackCount) 首"
+            return String(localized: "\(item.trackCount) 首", bundle: AppLanguage.bundle)
         }()
         switch row {
         case .allPlatformLiked:
-            bigCoverPlaylistTile(title: "全平台收藏", subtitle: "本地聚合 · 自动汇总",
+            bigCoverPlaylistTile(title: String(localized: "全平台收藏", bundle: AppLanguage.bundle), subtitle: String(localized: "本地聚合 · 自动汇总", bundle: AppLanguage.bundle),
                                  coverURL: allLikedModel.rowCoverURL, destination: .allPlatformLiked,
                                  cardWidth: cardWidth, isPinkHeartFallback: true)
         case .local(let playlist):
@@ -6100,8 +6121,8 @@ private struct LyricStripPill: View {
     }
 
     private var placeholderText: String {
-        guard let lyrics = player.lyrics else { return "暂无歌词" }
-        return lyrics.lines.isEmpty ? "纯音乐，请欣赏" : "暂无歌词"
+        guard let lyrics = player.lyrics else { return String(localized: "暂无歌词", bundle: AppLanguage.bundle) }
+        return lyrics.lines.isEmpty ? String(localized: "纯音乐，请欣赏", bundle: AppLanguage.bundle) : String(localized: "暂无歌词", bundle: AppLanguage.bundle)
     }
 
     private var rowAlignment: Alignment {
@@ -6123,7 +6144,7 @@ private struct LyricStripPill: View {
     private var currentText: String {
         let lines = player.lyrics?.lines ?? []
         guard let index = lyricsCursor.activeIndex, lines.indices.contains(index) else {
-            return lines.isEmpty ? "暂无歌词" : (player.currentTrack?.name ?? "")
+            return lines.isEmpty ? String(localized: "暂无歌词", bundle: AppLanguage.bundle) : (player.currentTrack?.name ?? "")
         }
         return lines[index].text.isEmpty ? "…" : lines[index].text
     }

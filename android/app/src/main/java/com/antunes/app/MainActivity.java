@@ -12,6 +12,7 @@ import android.webkit.*;
 import org.json.*;
 import java.io.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -55,6 +56,9 @@ public class MainActivity extends Activity {
     private static final int LYRIC_FONT_REQUEST=44;
     // <input type=file> 的选图结果（壁纸等），回调对象是 WebView 给的 ValueCallback
     private static final int WEB_FILE_CHOOSER_REQUEST=45;
+    private static final int CONFIG_EXPORT_REQUEST=46;
+    private static final int CONFIG_IMPORT_REQUEST=47;
+    private String configExportRequest,configExportContent,configImportRequest;
     private String coverPickerRequest;
     private long coverPickerSession;
     private String customSourcePickerRequest;
@@ -69,6 +73,8 @@ public class MainActivity extends Activity {
     private File pendingFontFile(){return new File(getFilesDir(),"lyric-font.pending");}
     final BroadcastReceiver playback=new BroadcastReceiver(){public void onReceive(Context c,Intent i){emitState();}};
     @Override public void onCreate(Bundle saved){
+        I18n.init(this);
+        CarPlatforms.bind(this);
         super.onCreate(saved);
         // 启动时异步清理 6 小时前的残留临时文件
         network.execute(() -> {
@@ -98,7 +104,7 @@ public class MainActivity extends Activity {
                 api.deactivateForSwitch();
             }
             playbackSources.setScope(currentPlaybackScope());
-        }catch(Exception e){new AlertDialog.Builder(this).setMessage("登录存储读取失败，请重启后重试。原有数据已保留。").setPositiveButton("关闭",(d,w)->finish()).show();return;}
+        }catch(Exception e){new AlertDialog.Builder(this).setMessage(I18n.tr("登录存储读取失败，请重启后重试。原有数据已保留。","Failed to read sign-in storage. Please restart and try again. Your data has been preserved.")).setPositiveButton(I18n.tr("关闭","Close"),(d,w)->finish()).show();return;}
         safeNoBlur=getSharedPreferences("ui_guard",MODE_PRIVATE).getBoolean("no_blur",false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -161,7 +167,7 @@ public class MainActivity extends Activity {
                     pick.addCategory(Intent.CATEGORY_OPENABLE);
                     pick.setType("image/*");
                     pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,params.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);
-                    startActivityForResult(Intent.createChooser(pick,"选择图片"),WEB_FILE_CHOOSER_REQUEST);
+                    startActivityForResult(Intent.createChooser(pick,I18n.tr("选择图片","Choose Image")),WEB_FILE_CHOOSER_REQUEST);
                 }catch(Exception e){
                     webFileChooserCallback=null;
                     return false;
@@ -246,13 +252,13 @@ public class MainActivity extends Activity {
                     ui.post(()->{
                         if(destroyed||isFinishing())return;
                         new AlertDialog.Builder(MainActivity.this)
-                            .setMessage("页面渲染异常，请尝试重新加载。")
-                            .setPositiveButton("重新加载",(d,which)->{
+                            .setMessage(I18n.tr("页面渲染异常，请尝试重新加载。","Page rendering failed. Please try reloading."))
+                            .setPositiveButton(I18n.tr("重新加载","Reload"),(d,which)->{
                                 if(destroyed)return;
                                 renderCrashCount=0;
                                 recreateMainWebView();
                             })
-                            .setNegativeButton("关闭",(d,which)->finish())
+                            .setNegativeButton(I18n.tr("关闭","Close"),(d,which)->finish())
                             .show();
                     });
                 }
@@ -488,6 +494,7 @@ public class MainActivity extends Activity {
         }
         // Eight normalized meter values only; PCM never leaves the audio pipeline.
         @JavascriptInterface public String artworkLevels(){return ArtworkSpectrum.read();}
+        @JavascriptInterface public String systemLanguage(){return java.util.Locale.getDefault().toLanguageTag();}
         @JavascriptInterface public void setPlayerScreenOn(boolean requested) {
             ui.post(() -> {
                 if (destroyed) return;
@@ -708,6 +715,25 @@ public class MainActivity extends Activity {
                         result=new JSONObject().put("ok",true).put("imported",LoginTransfer.importJson(MainActivity.this,text));
                         break;
                     }
+                    case "configExport": {
+                        final String content=a.optString("content","");
+                        ui.post(()->saveSettingsConfigFile(id,content));
+                        return;
+                    }
+                    case "configImport": {
+                        ui.post(()->pickSettingsConfigFile(id));
+                        return;
+                    }
+                    case "playbackSourceDefault": {
+                        playbackSources.setImportedDefaultMode(a.optString("mode","path"));
+                        result=playbackSources.settings();
+                        break;
+                    }
+                    case "appLanguage": {
+                        I18n.setLanguage(MainActivity.this, a.optString("value","system"));
+                        result=new JSONObject().put("value",I18n.getLanguage());
+                        break;
+                    }
                     case "qqStatus":result=qqAuth.status();break;
                     case "qqRefreshNickname":result=qqAuth.refreshActiveNickname(a.optString("uin"));break;
                     case "qqWebEmbed":ui.post(()->embedQQWebView(id,a));return;
@@ -783,6 +809,16 @@ public class MainActivity extends Activity {
                         break;
                     }
                     case "extraCookieLogin":result=extraAuth.cookieLogin(a.getString("platform"),a.getString("cookie"),api.savedAccountCount()+qqAuth.savedCount());api.deactivateForSwitch();qqAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());break;
+                    case "spotifyWebLogin": {
+                        result=runSpotifyWebLogin();
+                        api.deactivateForSwitch();qqAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());
+                        break;
+                    }
+                    case "appleMusicWebLogin": {
+                        result=runAppleMusicWebLogin();
+                        api.deactivateForSwitch();qqAuth.deactivateForSwitch();ui.post(()->resetPlaybackAfterAccountChange());
+                        break;
+                    }
                     case "extraSmsSend": {
                         String p=a.getString("platform");
                         if("kugou".equals(p)){
@@ -892,7 +928,7 @@ public class MainActivity extends Activity {
                         int lim=a.optInt("limit",30);
                         JSONArray words=new JSONArray();
                         if("qq".equals(p)){words=qqAuth.hotSearch(lim);}
-                        else if("kugou".equals(p)||"qishui".equals(p)||"bodian".equals(p)){words=extraAuth.hotSearch(p,lim);}
+                        else if("kugou".equals(p)||"qishui".equals(p)||"bodian".equals(p)||"spotify".equals(p)||"applemusic".equals(p)){words=("spotify".equals(p)||"applemusic".equals(p))?new JSONArray():extraAuth.hotSearch(p,lim);}
                         else{
                             LinkedHashSet<String> seen=new LinkedHashSet<>();
                             try{
@@ -1143,7 +1179,7 @@ public class MainActivity extends Activity {
                         String delPlatform=a.optString("platform","");
                         if(delPlatform.isEmpty()&&extraAuth!=null&&extraAuth.isLoggedIn())delPlatform=extraAuth.activePlatform();
                         boolean qqDel="qq".equals(delPlatform)||(qqAuth!=null&&qqAuth.isLoggedIn());
-                        boolean extraDel="kugou".equals(delPlatform)||"qishui".equals(delPlatform)||"bodian".equals(delPlatform);
+                        boolean extraDel="kugou".equals(delPlatform)||"qishui".equals(delPlatform)||"bodian".equals(delPlatform)||"spotify".equals(delPlatform)||"applemusic".equals(delPlatform);
                         requireDownloadOwner(requestDownloadOwner,requestSession,requestDownloadRevision);
                         File delDir=OfflineDownload.directory(MainActivity.this,requestDownloadOwner);
                         String delKey=extraDel&&OfflineDownload.read(MainActivity.this,delDir,delPlatform+"_"+songId,requestDownloadOwner)!=null
@@ -1236,6 +1272,36 @@ public class MainActivity extends Activity {
             customSourcePickerRequest=request;
             startActivityForResult(picker,CUSTOM_SOURCE_PICK_REQUEST);
         }catch(ActivityNotFoundException e){customSourcePickerRequest=null;reply(request,null,"找不到文件选择器");}
+    }
+
+    private void saveSettingsConfigFile(String request,String content){
+        if(configExportRequest!=null){reply(request,null,I18n.tr("正在保存配置文件","Already saving configuration file"));return;}
+        Intent picker=new Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/json")
+            .putExtra(Intent.EXTRA_TITLE,"Antunes-Config.json");
+        try{
+            configExportRequest=request;
+            configExportContent=content!=null?content:"";
+            startActivityForResult(picker,CONFIG_EXPORT_REQUEST);
+        }catch(ActivityNotFoundException e){
+            configExportRequest=null;configExportContent=null;
+            reply(request,null,I18n.tr("找不到文件选择器","No file picker available"));
+        }
+    }
+
+    private void pickSettingsConfigFile(String request){
+        if(configImportRequest!=null){reply(request,null,I18n.tr("正在选择配置文件","Already choosing configuration file"));return;}
+        Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*");
+        try{
+            configImportRequest=request;
+            startActivityForResult(picker,CONFIG_IMPORT_REQUEST);
+        }catch(ActivityNotFoundException e){
+            configImportRequest=null;
+            reply(request,null,I18n.tr("找不到文件选择器","No file picker available"));
+        }
     }
 
     @Override protected void onActivityResult(int code,int result,Intent data){
@@ -1332,6 +1398,35 @@ public class MainActivity extends Activity {
             });
             return;
         }
+        if(code==CONFIG_EXPORT_REQUEST&&configExportRequest!=null){
+            String request=configExportRequest,content=configExportContent!=null?configExportContent:"";
+            configExportRequest=null;configExportContent=null;
+            if(result!=RESULT_OK||data==null||data.getData()==null){reply(request,new JSONObject(),null);return;}
+            final android.net.Uri uri=data.getData();
+            network.execute(()->{
+                try(java.io.OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IOException(I18n.tr("无法写入配置文件","Unable to write configuration file"));
+                    out.write(content.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    reply(request,new JSONObject().put("saved",true),null);
+                }catch(Exception e){reply(request,null,e.getMessage()!=null?e.getMessage():I18n.tr("导出失败","Export failed"));}
+            });
+            return;
+        }
+        if(code==CONFIG_IMPORT_REQUEST&&configImportRequest!=null){
+            String request=configImportRequest;configImportRequest=null;
+            if(result!=RESULT_OK||data==null||data.getData()==null){reply(request,new JSONObject(),null);return;}
+            final android.net.Uri uri=data.getData();
+            network.execute(()->{
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IOException(I18n.tr("无法读取配置文件","Unable to read configuration file"));
+                    byte[] bytes=CustomSourceManager.readBytes(in,1024*1024+1);
+                    if(bytes.length>1024*1024)throw new IOException(I18n.tr("配置文件过大","Configuration file is too large"));
+                    reply(request,new JSONObject().put("content",new String(bytes,StandardCharsets.UTF_8)),null);
+                }catch(Exception e){reply(request,null,e.getMessage()!=null?e.getMessage():I18n.tr("导入失败","Import failed"));}
+            });
+            return;
+        }
         if(code!=PLAYLIST_COVER_REQUEST||coverPickerRequest==null)return;
         String request=coverPickerRequest;long session=coverPickerSession;coverPickerRequest=null;
         if(result!=RESULT_OK||data==null||data.getData()==null){reply(request,null,null);return;}
@@ -1375,6 +1470,7 @@ public class MainActivity extends Activity {
         return "netease:" + (uid > 0 ? uid : 0);
     }
 
+    void carReset() { resetPlaybackAfterAccountChange(); }
     private void resetPlaybackAfterAccountChange() {
         downloadAccountRevision.incrementAndGet();
         playbackSources.setScope(currentPlaybackScope());
@@ -1450,7 +1546,7 @@ public class MainActivity extends Activity {
         if(action.equals("resumeStyle"))intent.putExtra("advance",a.optBoolean("advance"));
         if(action.equals("radio")){
             String platform=a.optString("platform");
-            if(!Compat.setOf("netease","qq","kugou","qishui","bodian").contains(platform))return;
+            if(!Compat.setOf("netease","qq","kugou","qishui","bodian","spotify","applemusic").contains(platform))return;
             intent.putExtra("radioPlatform",platform).putExtra("sceneMode",a.optString("sceneMode","default"))
                   .putExtra("sceneId",a.optInt("sceneId",-1));
         }
@@ -1578,7 +1674,150 @@ public class MainActivity extends Activity {
         return OfflineDownload.folderName(this,owner,api,qqAuth,extraAuth);
     }
     private static boolean isExtraPlatform(String p) {
-        return "kugou".equals(p) || "qishui".equals(p) || "bodian".equals(p);
+        return "kugou".equals(p) || "qishui".equals(p) || "bodian".equals(p) || "spotify".equals(p) || "applemusic".equals(p);
+    }
+
+    private JSONObject runSpotifyWebLogin() throws Exception {
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final String[] capturedSpDc = new String[]{null};
+        final boolean[] cancelled = new boolean[]{false};
+        final android.app.AlertDialog[] dialogRef = new android.app.AlertDialog[]{null};
+
+        ui.post(() -> {
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            android.webkit.WebView wv = new android.webkit.WebView(MainActivity.this);
+            android.webkit.WebSettings ws = wv.getSettings();
+            ws.setJavaScriptEnabled(true);
+            ws.setDomStorageEnabled(true);
+            cm.setAcceptThirdPartyCookies(wv, true);
+
+            Runnable readSpDc = () -> {
+                String c1 = cm.getCookie("https://open.spotify.com");
+                String c2 = cm.getCookie("https://accounts.spotify.com");
+                String all = (c1 == null ? "" : c1) + "; " + (c2 == null ? "" : c2);
+                for (String part : all.split(";")) {
+                    String kv = part.trim();
+                    if (kv.startsWith("sp_dc=")) {
+                        String val = kv.substring(6).trim();
+                        if (!val.isEmpty()) { capturedSpDc[0] = val; break; }
+                    }
+                }
+            };
+
+            wv.setWebViewClient(new android.webkit.WebViewClient() {
+                @Override
+                public void onPageFinished(android.webkit.WebView view, String url) {
+                    readSpDc.run();
+                    if (capturedSpDc[0] != null && url != null && url.startsWith("https://open.spotify.com")) {
+                        if (dialogRef[0] != null) dialogRef[0].dismiss();
+                        latch.countDown();
+                    }
+                }
+            });
+
+            wv.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                (int) (getResources().getDisplayMetrics().heightPixels * 0.72f)
+            ));
+            wv.loadUrl(SpotifyMusicApi.WEB_LOGIN_URL);
+
+            android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(MainActivity.this)
+                .setTitle(I18n.t("登录 Spotify", "Sign in to Spotify"))
+                .setView(wv)
+                .setPositiveButton(I18n.t("完成登录", "Finish Sign-In"), (d, w) -> {
+                    readSpDc.run();
+                    latch.countDown();
+                })
+                .setNegativeButton(I18n.t("取消", "Cancel"), (d, w) -> {
+                    cancelled[0] = true;
+                    latch.countDown();
+                })
+                .setOnCancelListener(d -> {
+                    cancelled[0] = true;
+                    latch.countDown();
+                })
+                .create();
+            dialogRef[0] = dlg;
+            dlg.show();
+        });
+
+        latch.await();
+        if (cancelled[0] && capturedSpDc[0] == null) {
+            throw new IOException(I18n.t("已取消登录", "Sign-in cancelled"));
+        }
+        return extraAuth.completeSpotifyLogin(null, null, capturedSpDc[0], api.savedAccountCount() + qqAuth.savedCount());
+    }
+
+    private JSONObject runAppleMusicWebLogin() throws Exception {
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final String[] capturedToken = new String[]{null};
+        final String[] capturedCookie = new String[]{""};
+        final boolean[] cancelled = new boolean[]{false};
+        final android.app.AlertDialog[] dialogRef = new android.app.AlertDialog[]{null};
+
+        ui.post(() -> {
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            android.webkit.WebView wv = new android.webkit.WebView(MainActivity.this);
+            android.webkit.WebSettings ws = wv.getSettings();
+            ws.setJavaScriptEnabled(true);
+            ws.setDomStorageEnabled(true);
+            cm.setAcceptThirdPartyCookies(wv, true);
+
+            Runnable readToken = () -> {
+                String c1 = cm.getCookie("https://music.apple.com");
+                String c2 = cm.getCookie("https://amp-api.music.apple.com");
+                String all = (c1 == null ? "" : c1) + "; " + (c2 == null ? "" : c2);
+                String tok = AppleMusicApi.extractMediaUserToken(all);
+                if (!tok.isEmpty()) {
+                    capturedToken[0] = tok;
+                    capturedCookie[0] = all;
+                }
+            };
+
+            wv.setWebViewClient(new android.webkit.WebViewClient() {
+                @Override
+                public void onPageFinished(android.webkit.WebView view, String url) {
+                    readToken.run();
+                    if (capturedToken[0] != null) {
+                        if (dialogRef[0] != null) dialogRef[0].dismiss();
+                        latch.countDown();
+                    }
+                }
+            });
+
+            wv.setLayoutParams(new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                (int) (getResources().getDisplayMetrics().heightPixels * 0.72f)
+            ));
+            wv.loadUrl(AppleMusicApi.WEB_LOGIN_URL);
+
+            android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(MainActivity.this)
+                .setTitle(I18n.t("登录 Apple Music", "Sign in to Apple Music"))
+                .setView(wv)
+                .setPositiveButton(I18n.t("完成登录", "Finish Sign-In"), (d, w) -> {
+                    readToken.run();
+                    latch.countDown();
+                })
+                .setNegativeButton(I18n.t("取消", "Cancel"), (d, w) -> {
+                    cancelled[0] = true;
+                    latch.countDown();
+                })
+                .setOnCancelListener(d -> {
+                    cancelled[0] = true;
+                    latch.countDown();
+                })
+                .create();
+            dialogRef[0] = dlg;
+            dlg.show();
+        });
+
+        latch.await();
+        if (cancelled[0] && capturedToken[0] == null) {
+            throw new IOException(I18n.t("已取消登录", "Sign-in cancelled"));
+        }
+        return extraAuth.completeAppleMusicLogin(capturedToken[0], capturedCookie[0], api.savedAccountCount() + qqAuth.savedCount());
     }
 
     synchronized JSONArray downloads() throws Exception{
